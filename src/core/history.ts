@@ -267,6 +267,14 @@ export class HistoryManager {
     }
   }
 
+  getHistorySignature(): string {
+    if (this.state.snapshots.length === 0) {
+      return ''
+    }
+    const currentId = this.state.snapshots[this.state.currentIndex]?.id ?? ''
+    return `${currentId}|${this.state.snapshots.map((snapshot) => snapshot.id).join(',')}`
+  }
+
   listSnapshots() {
     return this.state.snapshots.map((snapshot, index) => ({
       snapshotId: snapshot.id,

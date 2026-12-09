@@ -539,10 +539,13 @@ async function handleKeyDown(e: KeyboardEvent) {
     if (store.InitializationPhase) {
       return
     }
-    const confirmed = await notice.confirm('确定要重载页面吗？这将丢失未保存的进度')
-    if (confirmed) {
-      window.location.reload()
+    if (store.hasUnsavedWorkspaceChanges()) {
+      const confirmed = await notice.confirm('确定要重载页面吗？这将丢失未保存的进度')
+      if (!confirmed) {
+        return
+      }
     }
+    window.location.reload()
     return
   }
 

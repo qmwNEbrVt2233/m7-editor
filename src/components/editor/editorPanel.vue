@@ -388,6 +388,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
+import { resolveTimelineDragPreviewGeometry } from '@/core/timelineDragPreview'
 import {
   parseInput,
   applyOperation
@@ -512,10 +513,15 @@ const fieldSummary = computed(() => {
   let firstEasing = ''
   let easingMixed = false
 
+  const dragPreview = store.timelineDragPreview
   for (let i = 0; i < list.length; i++) {
     const d = list[i]
-    pushNumericAgg(layerAgg, d.layer)
-    pushNumericAgg(startTimeAgg, d.startTime)
+    const previewItem = dragPreview?.items.get(d.id)
+    const previewGeom = previewItem && dragPreview
+      ? resolveTimelineDragPreviewGeometry(previewItem, dragPreview)
+      : null
+    pushNumericAgg(layerAgg, previewGeom ? previewGeom.layer : d.layer)
+    pushNumericAgg(startTimeAgg, previewGeom ? previewGeom.startTime : d.startTime)
     pushNumericAgg(sizeAgg, d.content?.size)
     pushNumericAgg(startXAgg, d.transform?.start?.x)
     pushNumericAgg(startYAgg, d.transform?.start?.y)
@@ -525,7 +531,7 @@ const fieldSummary = computed(() => {
     pushNumericAgg(yRotateAgg, d.transform?.yRotate)
     pushNumericAgg(opacityFromAgg, d.opacity?.from)
     pushNumericAgg(opacityToAgg, d.opacity?.to)
-    pushNumericAgg(durationAgg, d.animation?.duration)
+    pushNumericAgg(durationAgg, previewGeom ? previewGeom.duration : d.animation?.duration)
     pushNumericAgg(moveDurationAgg, d.animation?.moveDuration)
     pushNumericAgg(delayAgg, d.animation?.delay)
 

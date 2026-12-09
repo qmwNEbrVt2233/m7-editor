@@ -380,6 +380,7 @@
 import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import { useHelpStore } from '@/store/help'
+import { loadProject } from '@/localStorage/projectStorage'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { normalizeColor } from '@/utils/validation'
 import {
@@ -675,7 +676,7 @@ async function importMedia() {
 }
 
 async function importProject() {
-  if (!store.InitializationPhase) {
+  if (store.hasUnsavedWorkspaceChanges()) {
     const confirmed = await notice.confirm('确定要加载工程吗？这将丢失未保存的进度')
     if (!confirmed) {
       return
@@ -685,7 +686,7 @@ async function importProject() {
 }
 
 async function importXml() {
-  if (!store.InitializationPhase) {
+  if (store.hasUnsavedWorkspaceChanges()) {
     const confirmed = await notice.confirm('确定要加载 XML 弹幕文件吗？这将丢失未保存的进度')
     if (!confirmed) {
       return
@@ -745,7 +746,7 @@ function saveCache() {
 }
 
 async function loadCache() {
-  if (!store.InitializationPhase && store.danmakus.length > 0) {
+  if (store.hasUnsavedWorkspaceChanges() && loadProject()) {
     const confirmed = await notice.confirm('确定要从本地缓存加载工程吗？这将丢失当前未保存的进度')
     if (!confirmed) return
   }

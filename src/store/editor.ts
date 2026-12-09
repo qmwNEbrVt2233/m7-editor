@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { markRaw } from 'vue'
 import { useNoticeStore } from './notice'
 import { writeText, readText } from '@tauri-apps/plugin-clipboard-manager'
 import type { DanmakuItem } from '@/core/danmaku'
@@ -13,6 +14,13 @@ import {
   saveWebProject
 } from '@/localStorage/webProjectStorage'
 import { historyManager } from '@/core/history'
+import {
+  buildMediaBaseline,
+  captureWorkspaceProgressBaseline,
+  hasWorkspaceProgressChanges,
+  type WorkspaceProgressBaseline
+} from '@/core/workspaceProgress'
+import type { TimelineDragPreview } from '@/core/timelineDragPreview'
 import { parseXML, toXML } from '@/core/converter'
 import { applyEditorApi, rotatedBox, type EditorApiMethod, type EditorApiResult } from '@/core/editorApi'
 import { measureDanmakus } from '@/core/danmakuMeasurement'
@@ -388,6 +396,7 @@ async function waitForPromiseWithTimeout<T>(promise: Promise<T>, timeoutMs: numb
 }
 
 let editorApiQueue: Promise<void> = Promise.resolve()
+let savedWorkspaceBaseline: WorkspaceProgressBaseline | null = null
 
 async function withEditorOperationLock<T>(task: () => Promise<T>): Promise<T> {
   const previousOperation = editorApiQueue
@@ -435,12 +444,12 @@ export async function saveBlobWithFallback(
   blob: Blob,
   filename: string,
   acceptType: SavePickerAcceptType
-) {
+): Promise<boolean> {
   const savePickerWindow = window as SavePickerWindow
 
   if (typeof savePickerWindow.showSaveFilePicker !== 'function') {
     triggerBlobDownload(blob, filename)
-    return
+    return true
   }
 
   try {
@@ -451,13 +460,15 @@ export async function saveBlobWithFallback(
     const writable = await fileHandle.createWritable()
     await writable.write(blob)
     await writable.close()
+    return true
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
-      return
+      return false
     }
 
     useNoticeStore().log(`'[保存] File System Access API 保存失败，回退到 Blob 下载'`, 'warn', error)
     triggerBlobDownload(blob, filename)
+    return true
   }
 }
 
@@ -843,6 +854,8 @@ export const useEditorStore = defineStore('editor', {
       danmakuColorForBlock: false,
       // 导入完成时间戳：用于触发缓冲池重构
       importTimestamp: 0,
+      // 时间轴拖动/缩放期间的轻量实时预览覆盖层（markRaw，避免触发 danmakus 深度响应式）
+      timelineDragPreview: null as TimelineDragPreview | null,
       // _applyDeepPatch 防抖计时器
       _applyDeepPatchDebounceTimer: null as ReturnType<typeof setTimeout> | null,
       // moveSelectedLayers 防抖计时器
@@ -2097,6 +2110,7 @@ export const useEditorStore = defineStore('editor', {
             } else {
               this.setMediaSource('', '')
             }
+            this.syncSavedMediaBaseline()
           }
         }
         const fsState = await this.refreshFileSystemState()
@@ -2170,6 +2184,7 @@ export const useEditorStore = defineStore('editor', {
       await this.applyProject(project)
       historyManager.clear()
       historyManager.recordSnapshot(this.danmakus, `导入工程(${this.danmakus.length}条弹幕)`, true)
+      this.markWorkspaceSaved()
       // 标记导入完成，触发缓冲池重构
       this.importTimestamp = Date.now()
       if (options.closeManager) {
@@ -2220,6 +2235,7 @@ export const useEditorStore = defineStore('editor', {
       await this.enterSingleFileMode(false)
       historyManager.clear()
       historyManager.recordSnapshot(this.danmakus, `导入 XML (${danmakus.length}条弹幕)`, true)
+      this.markWorkspaceSaved()
 
       if (errors.length > 0) {
         console.warn(`[XML 导入] 共跳过 ${errors.length} 条异常弹幕`)
@@ -2404,6 +2420,57 @@ export const useEditorStore = defineStore('editor', {
       }
     },
 
+    setTimelineDragPreview(preview: TimelineDragPreview | null) {
+      this.timelineDragPreview = preview ? markRaw(preview) : null
+    },
+
+    markWorkspaceSaved() {
+      savedWorkspaceBaseline = captureWorkspaceProgressBaseline({
+        projectMode: this.projectMode,
+        danmakus: this.danmakus,
+        mediaFilePath: this.mediaFilePath,
+        mediaUrl: this.mediaUrl,
+        pendingFolderMediaPath: this.pendingFolderMediaPath,
+        screenWidth: this.screenWidth,
+        screenHeight: this.screenHeight,
+        maxLayers: this.maxLayers,
+        allowNegativeValues: this.allowNegativeValues,
+        showSpectrogram: this.showSpectrogram,
+        spectrogramColorScheme: this.spectrogramColorScheme,
+        spectrogramCustomColor: this.spectrogramCustomColor,
+        danmakuColorForBlock: this.danmakuColorForBlock,
+        historySignature: historyManager.getHistorySignature()
+      })
+    },
+
+    syncSavedMediaBaseline() {
+      if (!savedWorkspaceBaseline) return
+      savedWorkspaceBaseline = {
+        ...savedWorkspaceBaseline,
+        media: buildMediaBaseline(this)
+      }
+    },
+
+    hasUnsavedWorkspaceChanges(): boolean {
+      if (this.InitializationPhase) return false
+      return hasWorkspaceProgressChanges({
+        projectMode: this.projectMode,
+        danmakus: this.danmakus,
+        mediaFilePath: this.mediaFilePath,
+        mediaUrl: this.mediaUrl,
+        pendingFolderMediaPath: this.pendingFolderMediaPath,
+        screenWidth: this.screenWidth,
+        screenHeight: this.screenHeight,
+        maxLayers: this.maxLayers,
+        allowNegativeValues: this.allowNegativeValues,
+        showSpectrogram: this.showSpectrogram,
+        spectrogramColorScheme: this.spectrogramColorScheme,
+        spectrogramCustomColor: this.spectrogramCustomColor,
+        danmakuColorForBlock: this.danmakuColorForBlock,
+        historySignature: historyManager.getHistorySignature()
+      }, savedWorkspaceBaseline)
+    },
+
     saveToLocal() {
       const notice = useNoticeStore()
       if (this.projectMode === 'folder') {
@@ -2414,8 +2481,10 @@ export const useEditorStore = defineStore('editor', {
         return
       }
 
+      this._flushPendingHistoryTimers()
       const project = this.exportProject()
       if (saveProject(project)) {
+        this.markWorkspaceSaved()
         console.log('已保存到本地')
       } else {
         notice.alert('保存到本地缓存失败（可能超出浏览器存储空间限制），请使用导出 JSON 文件保存工程', 'error', '保存失败')
@@ -2442,11 +2511,12 @@ export const useEditorStore = defineStore('editor', {
       this._clearPendingEditTimers()
       await this.applyProject(project)
       historyManager.recordSnapshot(this.danmakus, `加载工程(${this.danmakus.length}条弹幕)`, true)
+      this.markWorkspaceSaved()
 
       console.log('加载完成')
     },
 
-    async exportProjectJsonFile() {
+    async exportProjectJsonFile(): Promise<boolean> {
       const project: Record<string, any> = this.exportProject()
       const activeName = this.projectMode === 'folder' ? this.activeFolderProjectConfig?.name : ''
       if (activeName) {
@@ -2464,7 +2534,7 @@ export const useEditorStore = defineStore('editor', {
         { type: 'application/json' }
       )
 
-      await saveBlobWithFallback(blob, sanitizeJsonExportFilename(activeName), {
+      return saveBlobWithFallback(blob, sanitizeJsonExportFilename(activeName), {
         description: 'JSON 工程文件',
         accept: {
           'application/json': ['.json']
@@ -2485,7 +2555,11 @@ export const useEditorStore = defineStore('editor', {
         return
       }
 
-      await this.exportProjectJsonFile()
+      this._flushPendingHistoryTimers()
+      const saved = await this.exportProjectJsonFile()
+      if (saved) {
+        this.markWorkspaceSaved()
+      }
     },
 
     async downloadXml() {
@@ -2796,6 +2870,7 @@ export const useEditorStore = defineStore('editor', {
           historyManager.clear()
           historyManager.recordSnapshot(this.danmakus, `加载工程(${this.danmakus.length}条弹幕)`, true)
         }
+        this.markWorkspaceSaved()
       }
     },
 
@@ -2821,6 +2896,7 @@ export const useEditorStore = defineStore('editor', {
         `${isTauriRuntime() ? '加载文件夹工程' : '加载工程'}(${this.danmakus.length}条弹幕)`,
         true
       )
+      this.markWorkspaceSaved()
       this.importTimestamp = Date.now()
     },
 
@@ -2845,6 +2921,7 @@ export const useEditorStore = defineStore('editor', {
               this.version
             )
             this.activeFolderProjectConfig = payload.config
+            this.markWorkspaceSaved()
             void this.refreshFileSystemState().catch((err) => console.warn('[工程] 刷新工程列表失败:', err))
             notice.log(`[工程] 工程已保存：${payload.config.name}`, 'success')
           } catch (error) {
@@ -2878,6 +2955,8 @@ export const useEditorStore = defineStore('editor', {
         notice.log('[工程] 单文件工程不支持文件夹备份', 'warn')
         return
       }
+
+      this._flushPendingHistoryTimers()
 
       try {
         const payload = await backupFolderProject(

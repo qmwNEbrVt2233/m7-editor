@@ -63,7 +63,7 @@
         >
           <!-- 宽度过小时隐藏文字 -->
           <span
-            v-if="(Number(d.animation?.duration) || 0) * scale >= 10"
+            v-if="getBlockDisplayGeometry(d).duration * scale >= 10"
             class="block-text"
             :style="getBlockTextStyle(d)"
           >
@@ -92,10 +92,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, toRaw } from 'vue'
 import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import { historyManager } from '@/core/history'
+import {
+  resolveTimelineDragPreviewGeometry,
+  type TimelineDragMode,
+  type TimelineDragPreview,
+  type TimelineDragPreviewItem
+} from '@/core/timelineDragPreview'
 import { normalizeColor } from '@/utils/validation'
 import { blendColor } from '@/utils/parser'
 import { useHelpStore } from '@/store/help'
@@ -671,9 +677,15 @@ onUnmounted(() => {
   window.removeEventListener('wheel', handleWheelZoom)
   window.removeEventListener('resize', handleWindowResize)
   clearSuppressClick()
+  cancelPendingMoveFrame()
   draggingDanmakusMap.clear()
-  dragInitialStates.value.clear()
-  cachedSnapTargets = []
+  dragInitialStates.clear()
+  dragPreviewItems.clear()
+  draggingIdSet.clear()
+  dragPreview.value = null
+  store.setTimelineDragPreview(null)
+  dragCachesPrepared = false
+  cachedSnapTargets = new Float64Array(0)
   if (offsetAnimationFrame !== null) {
     cancelAnimationFrame(offsetAnimationFrame)
     offsetAnimationFrame = null
@@ -791,9 +803,7 @@ function getBlockStyle(d: any, danmakuColorForBlock: boolean, selected: boolean)
   if (selected && !useOriginalColorWhenSelect.value) {
     backgroundcolor = blendColor(backgroundcolor, '#FFFFFF', 0.2)
   }
-  const duration = Math.max(0, Number(d.animation?.duration) || 0)
-  const startTime = Number(d.startTime) || 0
-  const layer = Math.max(0, Math.min(store.maxLayers - 1, Number(d.layer) || 0))
+  const { startTime, duration, layer } = getBlockDisplayGeometry(d)
   return {
     position: 'absolute' as const,
     background: backgroundcolor,
@@ -815,7 +825,8 @@ function isLightColor(hexColor: string): boolean {
 }
 
 function getBlockTextStyle(d: any) {
-  const blockLeft = ((Number(d.startTime) || 0) - offset.value) * scale.value
+  const { startTime } = getBlockDisplayGeometry(d)
+  const blockLeft = (startTime - offset.value) * scale.value
   const backgroundcolor = store.danmakuColorForBlock ? toSafeHexColor(d.content?.color, '#4CAF50') : '#4CAF50'
 
   return {
@@ -825,7 +836,7 @@ function getBlockTextStyle(d: any) {
 }
 
 // ---------- 横向虚拟滚动 ----------
-const visibleDanmakusByLayer = computed(() => {
+const baseVisibleDanmakusByLayer = computed(() => {
   const map: Record<number, any[]> = {}
   if (!Array.isArray(store.danmakus) || !Number.isFinite(scale.value) || scale.value <= 0) return map
   const visStart = offset.value
@@ -843,6 +854,60 @@ const visibleDanmakusByLayer = computed(() => {
       map[layer].push(d)
     }
   }
+  return map
+})
+
+const visibleDanmakusByLayer = computed(() => {
+  const preview = dragPreview.value
+  const baseMap = baseVisibleDanmakusByLayer.value
+  if (!preview || draggingIdSet.size === 0) {
+    return baseMap
+  }
+  if (!Number.isFinite(scale.value) || scale.value <= 0) {
+    return baseMap
+  }
+
+  const layers = visibleLayers.value
+  if (layers.length === 0) {
+    return {}
+  }
+
+  const visStart = offset.value
+  const visEnd = offset.value + containerWidth.value / scale.value
+  const minVisibleLayer = layers[0] - 1
+  const maxVisibleLayer = layers[layers.length - 1] - 1
+  const map: Record<number, any[]> = {}
+
+  for (let i = 0; i < layers.length; i++) {
+    const layerIdx = layers[i] - 1
+    const source = baseMap[layerIdx]
+    if (!source || source.length === 0) continue
+    const filtered: any[] = []
+    for (let j = 0; j < source.length; j++) {
+      const item = source[j]
+      if (!draggingIdSet.has(item.id)) {
+        filtered.push(item)
+      }
+    }
+    if (filtered.length > 0) {
+      map[layerIdx] = filtered
+    }
+  }
+
+  for (let i = 0; i < draggingIds.value.length; i++) {
+    const id = draggingIds.value[i]
+    const d = draggingDanmakusMap.get(id)
+    const initial = dragInitialStates.get(id)
+    if (!d || !initial) continue
+
+    const geom = resolveTimelineDragPreviewGeometry(initial, preview)
+    if (geom.layer < minVisibleLayer || geom.layer > maxVisibleLayer) continue
+    if (geom.startTime + geom.duration >= visStart && geom.startTime <= visEnd) {
+      if (!map[geom.layer]) map[geom.layer] = []
+      map[geom.layer].push(d)
+    }
+  }
+
   return map
 })
 
@@ -907,19 +972,82 @@ const dragInteractionChanged = ref(false)
 const snappedGuideTime = ref<number | null>(null)
 
 // 记录拖动时所有选中弹幕的初始状态
-interface DragState {
-  startTime: number
-  layer: number
-  duration: number
+interface PendingPointerSnapshot {
+  clientX: number
+  clientY: number
+  pageX: number
+  pageY: number
 }
-const dragInitialStates = ref<Map<string, DragState>>(new Map())
+
+const dragInitialStates = new Map<string, TimelineDragPreviewItem>()
+const dragPreviewItems = new Map<string, TimelineDragPreviewItem>()
 const draggingDanmakusMap = new Map<string, any>()
-let cachedSnapTargets: number[] = []
+const draggingIdSet = new Set<string>()
+const dragPreview = ref<TimelineDragPreview | null>(null)
+let dragCachesPrepared = false
+let cachedSnapTargets: Float64Array = new Float64Array(0)
 let dragMinInitialStartTime = 0
 let dragMinInitialLayer = 0
 let dragMaxInitialLayer = 0
+let dragMoveRafId: number | null = null
+let pendingPointerSnapshot: PendingPointerSnapshot | null = null
 const dragStartPageX = ref(0)
 const dragStartPageY = ref(0)
+
+function publishDragPreview(
+  mode: TimelineDragMode,
+  deltaTime: number,
+  deltaLayer: number,
+  deltaDuration: number
+) {
+  const maxLayerIndex = Math.max(0, store.maxLayers - 1)
+  const prev = dragPreview.value
+  if (
+    prev &&
+    prev.mode === mode &&
+    prev.deltaTime === deltaTime &&
+    prev.deltaLayer === deltaLayer &&
+    prev.deltaDuration === deltaDuration &&
+    prev.maxLayerIndex === maxLayerIndex
+  ) {
+    return
+  }
+  const nextPreview: TimelineDragPreview = {
+    mode,
+    deltaTime,
+    deltaLayer,
+    deltaDuration,
+    maxLayerIndex,
+    minBlockDuration: MIN_BLOCK_DURATION,
+    items: dragPreviewItems
+  }
+  dragPreview.value = nextPreview
+  store.setTimelineDragPreview(nextPreview)
+}
+
+function getBlockDisplayGeometry(d: any) {
+  const preview = dragPreview.value
+  if (preview) {
+    const initial = dragInitialStates.get(d.id)
+    if (initial) {
+      return resolveTimelineDragPreviewGeometry(initial, preview)
+    }
+  }
+  const maxLayerIndex = Math.max(0, store.maxLayers - 1)
+  return {
+    startTime: Number(d.startTime) || 0,
+    duration: Math.max(0, Number(d.animation?.duration) || 0),
+    layer: Math.max(0, Math.min(maxLayerIndex, Number(d.layer) || 0))
+  }
+}
+
+function cancelPendingMoveFrame() {
+  if (dragMoveRafId !== null) {
+    cancelAnimationFrame(dragMoveRafId)
+    dragMoveRafId = null
+  }
+  pendingPointerSnapshot = null
+}
 
 // 当前操作的弹幕块ID（用于准确标识用户在拖动/resize哪个弹幕块）
 const activeBlockId = ref<string | null>(null)
@@ -992,7 +1120,12 @@ function animateOffsetTo(targetOffset: number) {
   offsetAnimationFrame = requestAnimationFrame(step)
 }
 
-function maybeAutoScrollDuringDrag(e: MouseEvent) {
+function maybeAutoScrollDuringDrag(
+  clientX: number,
+  clientY: number,
+  measuredTimelineRect?: DOMRect,
+  measuredTracksRect?: DOMRect
+) {
   if ((!dragMode.value && !isBoxSelectingMode.value) || !timelineRef.value || !tracksRef.value) {
     return
   }
@@ -1002,25 +1135,25 @@ function maybeAutoScrollDuringDrag(e: MouseEvent) {
     return
   }
 
-  const timelineRect = timelineRef.value.getBoundingClientRect()
-  const tracksRect = tracksRef.value.getBoundingClientRect()
+  const timelineRect = measuredTimelineRect ?? timelineRef.value.getBoundingClientRect()
+  const tracksRect = measuredTracksRect ?? tracksRef.value.getBoundingClientRect()
   let didScroll = false
 
-  if (e.clientX <= timelineRect.left + AUTO_SCROLL_X_TRIGGER_PX) {
+  if (clientX <= timelineRect.left + AUTO_SCROLL_X_TRIGGER_PX) {
     animateOffsetTo(offset.value - AUTO_SCROLL_X_STEP_PX / scale.value)
     didScroll = true
-  } else if (e.clientX >= timelineRect.right - AUTO_SCROLL_X_TRIGGER_PX) {
+  } else if (clientX >= timelineRect.right - AUTO_SCROLL_X_TRIGGER_PX) {
     animateOffsetTo(offset.value + AUTO_SCROLL_X_STEP_PX / scale.value)
     didScroll = true
   }
 
-  if (e.clientY <= tracksRect.top + AUTO_SCROLL_Y_TRIGGER_PX) {
+  if (clientY <= tracksRect.top + AUTO_SCROLL_Y_TRIGGER_PX) {
     const nextTop = Math.max(0, tracksRef.value.scrollTop - AUTO_SCROLL_Y_STEP_PX)
     if (nextTop !== tracksRef.value.scrollTop) {
       tracksRef.value.scrollTo({ top: nextTop, behavior: 'smooth' })
       didScroll = true
     }
-  } else if (e.clientY >= tracksRect.bottom - AUTO_SCROLL_Y_TRIGGER_PX) {
+  } else if (clientY >= tracksRect.bottom - AUTO_SCROLL_Y_TRIGGER_PX) {
     const maxScrollTop = Math.max(0, tracksRef.value.scrollHeight - tracksRef.value.clientHeight)
     const nextTop = Math.min(maxScrollTop, tracksRef.value.scrollTop + AUTO_SCROLL_Y_STEP_PX)
     if (nextTop !== tracksRef.value.scrollTop) {
@@ -1035,28 +1168,50 @@ function maybeAutoScrollDuringDrag(e: MouseEvent) {
 }
 
 function prepareDragCaches(selectedIds: string[]) {
-  dragInitialStates.value.clear()
+  dragInitialStates.clear()
+  dragPreviewItems.clear()
   draggingDanmakusMap.clear()
-  const draggingSet = new Set(selectedIds)
-  const snapPoints: number[] = []
+  draggingIdSet.clear()
+  for (let i = 0; i < selectedIds.length; i++) {
+    draggingIdSet.add(selectedIds[i])
+  }
+
+  const reactiveList = store.danmakus as any[]
+  const rawList = toRaw(store.danmakus) as any[]
+  const count = rawList.length
+  const maxLayerIndex = Math.max(0, store.maxLayers - 1)
+  const rawSnapPoints = new Float64Array(count * 2)
+  let snapCount = 0
   let minStart = Infinity
   let minLayer = Infinity
   let maxLayer = -Infinity
 
-  for (const item of store.danmakus as any[]) {
-    if (!item || typeof item !== 'object') continue
-    if (draggingSet.has(item.id)) {
-      const startTime = Number.isFinite(item.startTime) ? item.startTime : 0
-      const layer = Math.max(0, Math.min(store.maxLayers - 1, Number(item.layer) || 0))
-      const duration = Math.max(0, Number(item.animation?.duration) || 0)
-      draggingDanmakusMap.set(item.id, item)
-      dragInitialStates.value.set(item.id, { startTime, layer, duration })
+  for (let i = 0; i < count; i++) {
+    const rawItem = rawList[i]
+    if (!rawItem || typeof rawItem !== 'object') continue
+    const id = rawItem.id
+    if (draggingIdSet.has(id)) {
+      const startTime = Number.isFinite(rawItem.startTime) ? rawItem.startTime : 0
+      const layer = Math.max(0, Math.min(maxLayerIndex, Number(rawItem.layer) || 0))
+      const rawDur = Number(rawItem.animation?.duration)
+      const duration = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0
+      const previewItem: TimelineDragPreviewItem = {
+        danmaku: rawItem,
+        initialStartTime: startTime,
+        initialLayer: layer,
+        initialDuration: duration
+      }
+      draggingDanmakusMap.set(id, reactiveList[i])
+      dragInitialStates.set(id, previewItem)
+      dragPreviewItems.set(id, previewItem)
       if (startTime < minStart) minStart = startTime
       if (layer < minLayer) minLayer = layer
       if (layer > maxLayer) maxLayer = layer
-    } else if (Number.isFinite(item.startTime)) {
-      const dur = Math.max(0, Number(item.animation?.duration) || 0)
-      snapPoints.push(item.startTime, item.startTime + dur)
+    } else if (Number.isFinite(rawItem.startTime)) {
+      const rawDur = Number(rawItem.animation?.duration)
+      const dur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0
+      rawSnapPoints[snapCount++] = rawItem.startTime
+      rawSnapPoints[snapCount++] = rawItem.startTime + dur
     }
   }
 
@@ -1064,14 +1219,21 @@ function prepareDragCaches(selectedIds: string[]) {
   dragMinInitialLayer = Number.isFinite(minLayer) ? minLayer : 0
   dragMaxInitialLayer = Number.isFinite(maxLayer) ? maxLayer : 0
 
-  snapPoints.sort((a, b) => a - b)
-  const deduped: number[] = []
-  for (let i = 0; i < snapPoints.length; i++) {
-    if (i === 0 || snapPoints[i] !== snapPoints[i - 1]) {
-      deduped.push(snapPoints[i])
+  if (snapCount > 0) {
+    const used = rawSnapPoints.subarray(0, snapCount)
+    used.sort()
+    let write = 1
+    for (let i = 1; i < snapCount; i++) {
+      if (used[i] !== used[write - 1]) {
+        used[write++] = used[i]
+      }
     }
+    cachedSnapTargets = used.subarray(0, write)
+  } else {
+    cachedSnapTargets = new Float64Array(0)
   }
-  cachedSnapTargets = deduped
+
+  dragCachesPrepared = true
 }
 
 function onBlockMouseDown(e: MouseEvent, d: any) {
@@ -1079,6 +1241,7 @@ function onBlockMouseDown(e: MouseEvent, d: any) {
     return
   }
   clearSuppressClick()
+  cancelPendingMoveFrame()
 
   const isCtrlPressed = e.ctrlKey || e.metaKey
   // Ctrl按下时不进入拖动模式，让onSelect处理多选
@@ -1097,15 +1260,12 @@ function onBlockMouseDown(e: MouseEvent, d: any) {
   }
 
   const selectedList = [...store.selectedIds]
-  prepareDragCaches(selectedList)
-  const activeDanmaku = draggingDanmakusMap.get(d.id)
-  if (!activeDanmaku) {
-    draggingDanmakusMap.clear()
-    dragInitialStates.value.clear()
-    cachedSnapTargets = []
+  if (!selectedList.includes(d.id)) {
     return
   }
 
+  dragCachesPrepared = false
+  dragPreview.value = null
   draggingBlock.value = d
   dragMode.value = 'move'
   hasRecordedSnapshotDuringDrag = false
@@ -1118,7 +1278,7 @@ function onBlockMouseDown(e: MouseEvent, d: any) {
 
   const tracksRect = tracksElement.getBoundingClientRect()
   const pointerTime = (e.clientX - timelineRect.left) / scale.value + offset.value
-  dragOffsetMs.value = pointerTime - (Number(activeDanmaku.startTime) || 0)
+  dragOffsetMs.value = pointerTime - (Number(d.startTime) || 0)
   dragStartLayer.value = clampLayer(Math.floor((e.clientY - tracksRect.top + tracksElement.scrollTop) / rowHeight))
 
   // 记录全局鼠标位置（用于计算多选拖动的delta）
@@ -1126,11 +1286,46 @@ function onBlockMouseDown(e: MouseEvent, d: any) {
   dragStartPageY.value = e.pageY
 }
 
+function commitDragPreview() {
+  const preview = dragPreview.value
+  if (!preview || draggingIds.value.length === 0) {
+    return
+  }
+  for (let i = 0; i < draggingIds.value.length; i++) {
+    const id = draggingIds.value[i]
+    const d = draggingDanmakusMap.get(id)
+    const initial = dragInitialStates.get(id)
+    if (!d || !initial) continue
+
+    const geom = resolveTimelineDragPreviewGeometry(initial, preview)
+    if (preview.mode === 'move') {
+      d.startTime = geom.startTime
+      d.layer = geom.layer
+    } else if (preview.mode === 'resize-left') {
+      d.startTime = geom.startTime
+      d.animation.duration = geom.duration
+    } else {
+      d.animation.duration = geom.duration
+    }
+  }
+}
+
 function finishBlockInteraction() {
+  if (dragMoveRafId !== null && pendingPointerSnapshot && dragMode.value) {
+    const lastPointer = pendingPointerSnapshot
+    cancelPendingMoveFrame()
+    applyBlockDragPointer(lastPointer)
+  } else {
+    cancelPendingMoveFrame()
+  }
+
   const completedMode = dragMode.value
   const hadChanges = dragInteractionChanged.value
 
   if (hadChanges && completedMode) {
+    commitDragPreview()
+    dragPreview.value = null
+    store.setTimelineDragPreview(null)
     historyManager.recordSnapshot(
       store.danmakus,
       completedMode === 'move' ? '拖动弹幕' : '调整弹幕时长'
@@ -1149,8 +1344,13 @@ function finishBlockInteraction() {
   activeBlockId.value = null
   draggingIds.value = []
   draggingDanmakusMap.clear()
-  dragInitialStates.value.clear()
-  cachedSnapTargets = []
+  dragInitialStates.clear()
+  dragPreviewItems.clear()
+  draggingIdSet.clear()
+  dragPreview.value = null
+  store.setTimelineDragPreview(null)
+  dragCachesPrepared = false
+  cachedSnapTargets = new Float64Array(0)
   dragInteractionChanged.value = false
   snappedGuideTime.value = null
   hasRecordedSnapshotDuringDrag = false
@@ -1266,6 +1466,7 @@ function onResizeStart(e: MouseEvent, d: any, side: 'left' | 'right') {
     return
   }
   clearSuppressClick()
+  cancelPendingMoveFrame()
 
   const timelineRect = timelineRef.value?.getBoundingClientRect()
   if (!timelineRect || !Number.isFinite(scale.value) || scale.value <= 0) {
@@ -1277,14 +1478,12 @@ function onResizeStart(e: MouseEvent, d: any, side: 'left' | 'right') {
   }
 
   const selectedList = [...store.selectedIds]
-  prepareDragCaches(selectedList)
-  if (!draggingDanmakusMap.has(d.id)) {
-    draggingDanmakusMap.clear()
-    dragInitialStates.value.clear()
-    cachedSnapTargets = []
+  if (!selectedList.includes(d.id)) {
     return
   }
 
+  dragCachesPrepared = false
+  dragPreview.value = null
   dragMode.value = side === 'left' ? 'resize-left' : 'resize-right'
   dragInteractionChanged.value = false
   hasRecordedSnapshotDuringResize = false
@@ -1401,32 +1600,12 @@ function snapMoveStartTime(startTime: number, duration: number): { startTime: nu
   }
 }
 
-function onMouseMove(e: MouseEvent) {
-  if ((isBoxSelectingMode.value || dragging.value || dragMode.value) && (e.buttons & 1) === 0) {
-    onMouseUp(e)
-    return
-  }
-
-  // 框选模式
-  if (isBoxSelectingMode.value) {
-    selectionBox.value.pointerClientX = e.clientX
-    selectionBox.value.pointerClientY = e.clientY
-    maybeAutoScrollDuringDrag(e)
-    return
-  }
-  
-  // 拖动播放头
-  if (dragging.value && !dragMode.value) {
-    updateTime(e)
-    return
-  }
-
-  // 拖动弹幕块
+function applyBlockDragPointer(pointer: PendingPointerSnapshot) {
   if (!dragMode.value) return
 
   // 计算位移距离，防止极其微小的抖动误触发
-  const dx = Math.abs(e.pageX - dragStartPageX.value)
-  const dy = Math.abs(e.pageY - dragStartPageY.value)
+  const dx = Math.abs(pointer.pageX - dragStartPageX.value)
+  const dy = Math.abs(pointer.pageY - dragStartPageY.value)
 
   if (dragMode.value === 'move' && (dx > DRAG_THRESHOLD_PX || dy > DRAG_THRESHOLD_PX) && !hasRecordedSnapshotDuringDrag) {
     hasRecordedSnapshotDuringDrag = true
@@ -1442,25 +1621,33 @@ function onMouseMove(e: MouseEvent) {
     return
   }
 
+  if (!dragCachesPrepared) {
+    prepareDragCaches(draggingIds.value)
+    if (!activeBlockId.value || !dragInitialStates.has(activeBlockId.value)) {
+      finishBlockInteraction()
+      return
+    }
+  }
+
   const tracksElement = tracksRef.value
   const currentTimeline = timelineRef.value
   if (!tracksElement || !currentTimeline || !Number.isFinite(scale.value) || scale.value <= 0) return
   const tracksRect = tracksElement.getBoundingClientRect()
   const timelineRect = currentTimeline.getBoundingClientRect()
 
-  const x = e.clientX - timelineRect.left
-  const y = e.clientY - tracksRect.top + tracksElement.scrollTop
+  const x = pointer.clientX - timelineRect.left
+  const y = pointer.clientY - tracksRect.top + tracksElement.scrollTop
 
   const rawTime = x / scale.value + offset.value
   const layer = clampLayer(Math.floor(y / rowHeight))
 
   if (dragMode.value === 'move') {
-    const activeInitial = dragInitialStates.value.get(activeBlockId.value!)
+    const activeInitial = dragInitialStates.get(activeBlockId.value!)
 
     if (activeInitial) {
       const rawStartTime = Math.max(0, rawTime - dragOffsetMs.value)
-      const snapped = snapMoveStartTime(rawStartTime, activeInitial.duration)
-      const proposedDeltaTime = snapped.startTime - activeInitial.startTime
+      const snapped = snapMoveStartTime(rawStartTime, activeInitial.initialDuration)
+      const proposedDeltaTime = snapped.startTime - activeInitial.initialStartTime
       const deltaTime = Math.max(-dragMinInitialStartTime, proposedDeltaTime)
       snappedGuideTime.value = deltaTime === proposedDeltaTime ? snapped.guide : null
 
@@ -1470,65 +1657,82 @@ function onMouseMove(e: MouseEvent) {
         Math.max(-dragMinInitialLayer, proposedDeltaLayer)
       )
 
-      // 应用delta给所有选中弹幕
-      draggingIds.value.forEach(id => {
-        const d = draggingDanmakusMap.get(id)
-        const initial = dragInitialStates.value.get(id)
-        if (!d || !initial) return
-
-        d.startTime = Math.max(0, initial.startTime + deltaTime)
-        d.layer = Math.max(0, Math.min(store.maxLayers - 1, initial.layer + deltaLayer))
-      })
+      publishDragPreview('move', deltaTime, deltaLayer, 0)
     }
   }
 
   if (dragMode.value === 'resize-left') {
     const snapped = snapTime(Math.max(0, rawTime))
     const leftTime = Math.max(0, snapped.time)
-    const activeInitial = dragInitialStates.value.get(activeBlockId.value!)
+    const activeInitial = dragInitialStates.get(activeBlockId.value!)
 
     if (activeInitial) {
-      const end = activeInitial.startTime + activeInitial.duration
+      const end = activeInitial.initialStartTime + activeInitial.initialDuration
       const newStartTime = Math.min(leftTime, end - MIN_BLOCK_DURATION)
-      const deltaStartTime = newStartTime - activeInitial.startTime
+      const deltaStartTime = newStartTime - activeInitial.initialStartTime
       snappedGuideTime.value = newStartTime === leftTime ? snapped.guide : null
 
-      // 将delta应用到所有选中弹幕
-      draggingIds.value.forEach(id => {
-        const d = draggingDanmakusMap.get(id)
-        const initial = dragInitialStates.value.get(id)
-        if (!d || !initial) return
-
-        const initialEnd = initial.startTime + initial.duration
-        const newStart = Math.max(0, initial.startTime + deltaStartTime)
-        d.startTime = Math.min(newStart, initialEnd - MIN_BLOCK_DURATION)
-        d.animation.duration = Math.max(MIN_BLOCK_DURATION, Math.round(initialEnd - d.startTime))
-      })
+      publishDragPreview('resize-left', deltaStartTime, 0, 0)
     }
   }
 
   if (dragMode.value === 'resize-right') {
     const snapped = snapTime(Math.max(0, rawTime))
     const rightTime = Math.max(0, snapped.time)
-    const activeInitial = dragInitialStates.value.get(activeBlockId.value!)
+    const activeInitial = dragInitialStates.get(activeBlockId.value!)
 
     if (activeInitial) {
-      const activeEnd = activeInitial.startTime + activeInitial.duration
+      const activeEnd = activeInitial.initialStartTime + activeInitial.initialDuration
       const deltaDuration = rightTime - activeEnd
-      snappedGuideTime.value = activeInitial.duration + deltaDuration >= MIN_BLOCK_DURATION ? snapped.guide : null
+      snappedGuideTime.value = activeInitial.initialDuration + deltaDuration >= MIN_BLOCK_DURATION ? snapped.guide : null
 
-      // 将delta应用到所有选中弹幕
-      draggingIds.value.forEach(id => {
-        const d = draggingDanmakusMap.get(id)
-        const initial = dragInitialStates.value.get(id)
-        if (!d || !initial) return
-
-        d.animation.duration = Math.max(MIN_BLOCK_DURATION, roundTime(initial.duration + deltaDuration))
-      })
+      publishDragPreview('resize-right', 0, 0, deltaDuration)
     }
   }
 
-  maybeAutoScrollDuringDrag(e)
+  maybeAutoScrollDuringDrag(pointer.clientX, pointer.clientY, timelineRect, tracksRect)
+}
+
+function onMouseMove(e: MouseEvent) {
+  if ((isBoxSelectingMode.value || dragging.value || dragMode.value) && (e.buttons & 1) === 0) {
+    onMouseUp(e)
+    return
+  }
+
+  // 框选模式
+  if (isBoxSelectingMode.value) {
+    selectionBox.value.pointerClientX = e.clientX
+    selectionBox.value.pointerClientY = e.clientY
+    maybeAutoScrollDuringDrag(e.clientX, e.clientY)
+    return
+  }
+  
+  // 拖动播放头
+  if (dragging.value && !dragMode.value) {
+    updateTime(e)
+    return
+  }
+
+  // 拖动弹幕块（按动画帧合并高频 mousemove）
+  if (!dragMode.value) return
+
+  pendingPointerSnapshot = {
+    clientX: e.clientX,
+    clientY: e.clientY,
+    pageX: e.pageX,
+    pageY: e.pageY
+  }
+
+  if (dragMoveRafId === null) {
+    dragMoveRafId = requestAnimationFrame(() => {
+      dragMoveRafId = null
+      const snapshot = pendingPointerSnapshot
+      pendingPointerSnapshot = null
+      if (snapshot && dragMode.value) {
+        applyBlockDragPointer(snapshot)
+      }
+    })
+  }
 }
 
 function onMouseUp(e?: MouseEvent) {

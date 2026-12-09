@@ -483,7 +483,7 @@ async function createProject() {
 
 async function loadProject(path: string) {
   if (isBusy.value) return
-  if (!store.InitializationPhase) {
+  if (store.hasUnsavedWorkspaceChanges()) {
     const confirmed = await notice.confirm('确定要加载工程吗？这将丢失未保存的进度')
     if (!confirmed) {
       return
@@ -585,7 +585,7 @@ async function onXmlFileChange(e: Event) {
 
 async function importProject() {
   if (isExitBusy.value) return
-  if (!store.InitializationPhase) {
+  if (store.hasUnsavedWorkspaceChanges()) {
     const confirmed = await notice.confirm('确定要加载工程吗？这将丢失未保存的进度')
     if (!confirmed) {
       return
@@ -596,7 +596,7 @@ async function importProject() {
 
 async function importXml() {
   if (isExitBusy.value) return
-  if (!store.InitializationPhase) {
+  if (store.hasUnsavedWorkspaceChanges()) {
     const confirmed = await notice.confirm('确定要加载 XML 弹幕文件吗？这将丢失未保存的进度')
     if (!confirmed) {
       return

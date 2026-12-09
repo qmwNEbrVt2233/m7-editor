@@ -203,6 +203,8 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 │   │   │   history.ts                        #快照管理
 │   │   │   player.ts                         #播放器播放状态
 │   │   │   spectrogram.worker.ts             #频谱图计算worker
+│   │   │   timelineDragPreview.ts            #拖动相关结构和状态
+│   │   │   workspaceProgress.ts              #工作区已保存基线比对
 │   │   │
 │   │   └───videoExport
 │   │           danmakuRenderer.ts            #视频导出的弹幕索引与WebGL渲染

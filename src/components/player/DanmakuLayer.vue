@@ -36,6 +36,11 @@
 import type { ComponentPublicInstance } from 'vue'
 import { shallowRef, computed, watch, nextTick, ref, onMounted, onBeforeUnmount } from 'vue'
 import type { DanmakuItem } from '@/core/danmaku'
+import {
+  resolveTimelineDragPreviewGeometry,
+  type TimelineDragPreview,
+  type TimelineDragPreviewItem
+} from '@/core/timelineDragPreview'
 import { TOOLBAR_MEASURE_EVENT } from '@/core/danmakuMeasurement'
 import type { ToolbarMeasure, ToolbarMeasureRequest, ToolbarMeasureEventDetail } from '@/core/danmakuMeasurement'
 import { useEditorStore } from '@/store/editor'
@@ -109,6 +114,7 @@ const ghostElements = new Map<string, HTMLDivElement>()
 let currentBufferStart = -1
 let currentBufferEnd = -1
 let playbackFrameId: number | null = null
+let playbackBuffer: DanmakuItem[] = []
 let playbackVisibleDanmakus: DanmakuItem[] = []
 let playbackNextStartIndex = 0
 let playbackLastTime = 0
@@ -178,6 +184,48 @@ function shouldRenderDanmaku(d: DanmakuItem) {
   return true
 }
 
+function buildPreviewOverlayDanmaku(
+  item: TimelineDragPreviewItem,
+  preview: TimelineDragPreview
+): DanmakuItem {
+  const geom = resolveTimelineDragPreviewGeometry(item, preview)
+  return {
+    ...item.danmaku,
+    startTime: geom.startTime,
+    layer: geom.layer,
+    animation: {
+      ...item.danmaku.animation,
+      duration: geom.duration
+    }
+  }
+}
+
+function getEffectivePlaybackBuffer(): DanmakuItem[] {
+  const preview = !isSnapshotRender.value ? store.timelineDragPreview : null
+  if (!preview || preview.items.size === 0) {
+    return activeBuffer.value
+  }
+
+  const includeStart = currentBufferStart - JITTER_TOLERANCE
+  const merged: DanmakuItem[] = []
+  const base = activeBuffer.value
+  for (let i = 0; i < base.length; i += 1) {
+    const d = base[i]
+    if (!preview.items.has(d.id)) {
+      merged.push(d)
+    }
+  }
+
+  preview.items.forEach((item) => {
+    const geom = resolveTimelineDragPreviewGeometry(item, preview)
+    if (geom.startTime + geom.duration >= includeStart && geom.startTime <= currentBufferEnd) {
+      merged.push(buildPreviewOverlayDanmaku(item, preview))
+    }
+  })
+
+  return sortDanmakus(merged)
+}
+
 function syncStandardRenderList(time: number) {
   if (isSnapshotRender.value) {
     const sorted = renderSource.value
@@ -195,9 +243,42 @@ function syncStandardRenderList(time: number) {
     return
   }
 
-  standardDanmakus.value = activeBuffer.value.filter((d: DanmakuItem) => {
-    return isVisibleAtTime(d, time) && shouldRenderDanmaku(d)
+  const preview = store.timelineDragPreview
+  if (!preview || preview.items.size === 0) {
+    standardDanmakus.value = activeBuffer.value.filter((d: DanmakuItem) => {
+      return isVisibleAtTime(d, time) && shouldRenderDanmaku(d)
+    })
+    return
+  }
+
+  const nextVisible: DanmakuItem[] = []
+  const base = activeBuffer.value
+  for (let i = 0; i < base.length; i += 1) {
+    const d = base[i]
+    if (preview.items.has(d.id)) continue
+    if (isVisibleAtTime(d, time) && shouldRenderDanmaku(d)) {
+      nextVisible.push(d)
+    }
+  }
+
+  let addedPreview = false
+  preview.items.forEach((item) => {
+    const geom = resolveTimelineDragPreviewGeometry(item, preview)
+    if (time >= geom.startTime && time <= geom.startTime + geom.duration && shouldRenderDanmaku(item.danmaku)) {
+      nextVisible.push({
+        ...item.danmaku,
+        startTime: geom.startTime,
+        layer: geom.layer,
+        animation: {
+          ...item.danmaku.animation,
+          duration: geom.duration
+        }
+      })
+      addedPreview = true
+    }
   })
+
+  standardDanmakus.value = addedPreview ? sortDanmakus(nextVisible) : nextVisible
 }
 
 function requestPlaybackResync() {
@@ -282,6 +363,20 @@ function scheduleBufferRebuild() {
     updateBuffer(renderTime.value)
   }, 200)
 }
+
+watch(() => store.timelineDragPreview, (next, prev) => {
+  if (isSnapshotRender.value) return
+  if (!next && prev) {
+    // 拖动结束提交后立即重建缓冲池，避免 200ms 防抖窗口造成的预览闪烁
+    updateBuffer(renderTime.value)
+    return
+  }
+  if (isAggressivePlaybackActive.value) {
+    requestPlaybackResync()
+    return
+  }
+  syncStandardRenderList(renderTime.value)
+})
 
 watch(() => store.danmakus, () => {
   if (isSnapshotRender.value) return
@@ -512,9 +607,10 @@ function clearPlaybackNodes() {
 
 function rebuildPlaybackNodes(time: number) {
   clearPlaybackNodes()
+  playbackBuffer = getEffectivePlaybackBuffer()
 
-  for (let index = 0; index < activeBuffer.value.length; index += 1) {
-    const danmaku = activeBuffer.value[index]
+  for (let index = 0; index < playbackBuffer.length; index += 1) {
+    const danmaku = playbackBuffer[index]
     if (!isVisibleAtTime(danmaku, time) || !shouldRenderDanmaku(danmaku)) {
       continue
     }
@@ -525,8 +621,8 @@ function rebuildPlaybackNodes(time: number) {
 
   playbackNextStartIndex = 0
   while (
-    playbackNextStartIndex < activeBuffer.value.length &&
-    activeBuffer.value[playbackNextStartIndex].startTime <= time
+    playbackNextStartIndex < playbackBuffer.length &&
+    playbackBuffer[playbackNextStartIndex].startTime <= time
   ) {
     playbackNextStartIndex += 1
   }
@@ -553,10 +649,10 @@ function syncPlaybackVisibility(time: number) {
   playbackVisibleDanmakus = nextVisibleDanmakus
 
   while (
-    playbackNextStartIndex < activeBuffer.value.length &&
-    activeBuffer.value[playbackNextStartIndex].startTime <= time
+    playbackNextStartIndex < playbackBuffer.length &&
+    playbackBuffer[playbackNextStartIndex].startTime <= time
   ) {
-    const danmaku = activeBuffer.value[playbackNextStartIndex]
+    const danmaku = playbackBuffer[playbackNextStartIndex]
     if (isVisibleAtTime(danmaku, time) && shouldRenderDanmaku(danmaku)) {
       mountPlaybackDanmaku(danmaku, playbackNextStartIndex, time)
       playbackVisibleDanmakus.push(danmaku)
