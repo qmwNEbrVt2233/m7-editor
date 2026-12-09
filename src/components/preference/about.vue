@@ -85,9 +85,11 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useHelpStore, docSections, filterVisibleDocSections, type DocSection } from '@/store/help'
 import { useEditorStore } from '@/store/editor'
+import { isTauriRuntime } from '@/utils/tauriBackend'
 
 const help = useHelpStore()
 const store = useEditorStore()
+const nativeRuntime = isTauriRuntime()
 const sectionSearch = ref('')
 const helpContentRef = ref<HTMLElement | null>(null)
 const visibleDocSections = computed(() => filterVisibleDocSections(docSections))
@@ -135,7 +137,8 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <p>开源地址：<a href="https://github.com/qmwNEbrVt2233/m7-editor" target="_blank" rel="noopener noreferrer">qmwNEbrVt2233/m7-editor</a></p>
   `,
 
-  'interface-project-manager': `
+  'interface-project-manager': nativeRuntime
+    ? `
     <subtitle>工程管理</subtitle>
     <img src="./oi2neu10df-92emusioa-2ei1jb.jpg" style="width: 100%;" class="no-select">
     <p style="color: #aaa; font-style: italic;">开启应用时你应该看到这个</p>
@@ -157,9 +160,27 @@ const sectionContents = computed<Record<string, string>>(() => ({
 
     <h3>兼容性</h3>
     <p>现版本向下兼容所有版本的工程，可随时转换</p>
+  `
+    : `
+    <subtitle>工程管理（网页版）</subtitle>
+    <img src="./oiqywn-eqp-12ugiejb12-0897.png" style="width: 100%;" class="no-select">
+    <p>网页版使用浏览器的本地存储（IndexedDB）管理多个工程，可随时新建、切换、重命名或删除工程。</p>
+    <ul>
+      <li><strong>无文件路径</strong>：网页版不依赖本地目录路径，所有工程以名称进行区分</li>
+      <li><strong>不保存媒体文件</strong>：本地工程仅保存弹幕、画布与时间轴配置，不存储视频/音频文件；重新打开工程后可再导入对应媒体</li>
+      <li><strong>随时打开</strong>：在编辑器内按下 <code>\`</code> 或点击文件菜单中的「工程管理」即可切换工程</li>
+    </ul>
+
+    <h3>保存与导出</h3>
+    <ul>
+      <li>编辑本地工程时，按下 <code>Ctrl + S</code>（或点击「保存工程」）直接保存到浏览器本地存储</li>
+      <li>如需长期备份或迁移到桌面端，可点击文件菜单中的「导出工程」下载 <code>.json</code> 文件</li>
+      <li>点击「跳过」可进入单文件模式，沿用旧版单文件导出与本地缓存</li>
+    </ul>
   `,
 
-  'interface-create-project': `
+  'interface-create-project': nativeRuntime
+    ? `
     <subtitle>新建工程</subtitle>
 
     <h3 style="margin-top: 0;">基本信息</h3>
@@ -227,9 +248,25 @@ const sectionContents = computed<Record<string, string>>(() => ({
   },
   description: string
 }</kbd>
+  `
+    : `
+    <subtitle>新建工程（网页版）</subtitle>
+
+    <h3 style="margin-top: 0;">基本信息</h3>
+    <ul>
+      <li><strong>工程名称</strong>：输入工程名称，不能与已有本地工程重名（忽略大小写）</li>
+      <li><strong>描述</strong>：可选，为工程添加一段文字描述，便于日后检索与区分</li>
+    </ul>
+
+    <h3>从已有内容创建</h3>
+    <ul>
+      <li><strong>从当前编辑内容创建</strong>（仅非初始化阶段可用）：将当前编辑器中的内容保存为一个新的本地工程（不包含媒体文件）</li>
+      <li><strong>从导入的工程创建</strong>：选择一个本地 <code>.json</code> 工程文件，将其内容导入为新的本地工程</li>
+    </ul>
   `,
 
-  'interface-edit-project-info': `
+  'interface-edit-project-info': nativeRuntime
+    ? `
     <subtitle>编辑现有工程信息</subtitle>
     <p>在工程列表中每个工程项右侧有"编辑"按钮，点击后展开编辑面板，可修改以下内容：</p>
 
@@ -295,6 +332,16 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li>每次刷新工程列表时，应用会自动检测注册的工程路径是否仍然有效</li>
       <li>若工程目录已被手动删除或 <code>project_config.json</code> 丢失，该注册项会被自动移除</li>
     </ul>
+  `
+    : `
+    <subtitle>编辑现有工程信息（网页版）</subtitle>
+    <p>在本地工程列表中点击工程右侧的「编辑」按钮，可修改以下信息：</p>
+    <ul>
+      <li><strong>重命名工程</strong>：修改工程名称，若与其他本地工程重名则会提示错误</li>
+      <li><strong>编辑描述</strong>：更新工程描述信息，方便搜索与识别</li>
+    </ul>
+    <h3>删除工程</h3>
+    <p>点击工程右侧的「删除」按钮会将其从浏览器本地存储永久移除；如仍需保留，请提前导出工程 JSON。</p>
   `,
 
   'interface-file': `

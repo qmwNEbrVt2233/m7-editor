@@ -30,7 +30,6 @@
     />
     <DanmakuTemplateManager v-if="editorReady && store.showTemplateManager && !store.screenRecordingMode" />
     <ProjectManager
-      v-if="nativeRuntime"
       :visible="store.showProjectManager"
       @close="store.showProjectManager = false"
       @loaded="editorReady = true"
@@ -80,7 +79,7 @@ let isUnmounted = false
 let stopTimelineResize: (() => void) | null = null
 let skippingProjectManager = false
 const showVideoExport = ref(false)
-const editorReady = ref(!nativeRuntime)
+const editorReady = ref(!store.InitializationPhase)
 
 function getMaxTimelineHeight() {
   return Math.max(100, window.innerHeight - 120)
@@ -503,15 +502,33 @@ async function handleKeyDown(e: KeyboardEvent) {
   const isShift = e.shiftKey
   const lowerKey = e.key.toLowerCase()
 
-  if (isTextEditingTarget(e.target)) {
-    return
-  }
-
   if (notice.isVisible) {
     return
   }
 
-  if (e.code === 'Backquote' && !isCtrl && !isAlt && !isShift && nativeRuntime && !store.InitializationPhase) {
+  // Ctrl+S 保存当前工程（或单文件模式下导出 JSON），即使焦点在输入框内也拦截浏览器默认保存网页
+  if ((e.code === 'KeyS' || lowerKey === 's') && isCtrl && !isAlt && !isShift) {
+    e.preventDefault()
+    if (
+      editorReady.value &&
+      !store.showProjectManager &&
+      !store.showTemplateManager &&
+      !help.isVisible &&
+      !store.showCreationTools
+    ) {
+      if (isTextEditingTarget(e.target) && e.target instanceof HTMLElement) {
+        e.target.blur()
+      }
+      void store.downloadProject()
+    }
+    return
+  }
+
+  if (isTextEditingTarget(e.target)) {
+    return
+  }
+
+  if (e.code === 'Backquote' && !isCtrl && !isAlt && !isShift && !store.InitializationPhase) {
     e.preventDefault()
     store.showProjectManager = !store.showProjectManager
     return
@@ -541,6 +558,12 @@ async function handleKeyDown(e: KeyboardEvent) {
     return
   }
 
+  if (e.key === 'Escape' && help.isVisible) {
+    e.preventDefault()
+    help.hide()
+    return
+  }
+
   if (!editorReady.value) {
     if (e.key === 'Escape' && store.showProjectManager && store.InitializationPhase && !skippingProjectManager) {
       e.preventDefault()
@@ -561,12 +584,6 @@ async function handleKeyDown(e: KeyboardEvent) {
     e.preventDefault()
     store.showTemplateManager = !store.showTemplateManager
     store.showCreationTools = false
-    help.hide()
-    return
-  }
-
-  if (e.key === 'Escape' && help.isVisible) {
-    e.preventDefault()
     help.hide()
     return
   }
@@ -654,14 +671,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     }
   }
   
-  // Ctrl+S 导出JSON
-  if (lowerKey === 's' && isCtrl && !isAlt && !isShift) {
-    e.preventDefault()
-    void store.downloadProject()
-    return
-  }
-
-  if (lowerKey === 's' && isCtrl && isAlt && !isShift) {
+  if ((e.code === 'KeyS' || lowerKey === 's') && isCtrl && isAlt && !isShift && nativeRuntime) {
     e.preventDefault()
     void store.backupActiveFolderProject()
     return
@@ -671,7 +681,6 @@ async function handleKeyDown(e: KeyboardEvent) {
   if (lowerKey === 'd' && isCtrl && !isAlt && !isShift) {
     e.preventDefault()
     store.saveToLocal()
-    notice.log('[快捷键] 保存工程')
     return
   }
   

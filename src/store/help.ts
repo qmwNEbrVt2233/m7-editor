@@ -17,8 +17,7 @@ export const docSections: DocSection[] = [
     children: [
       { id: 'interface-create-project', title: '新建工程' },
       { id: 'interface-edit-project-info', title: '编辑现有工程信息' }
-    ],
-    tauriOnly: true
+    ]
   },
   {
     id: 'interface-player-area',

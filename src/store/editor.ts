@@ -3,6 +3,15 @@ import { useNoticeStore } from './notice'
 import { writeText, readText } from '@tauri-apps/plugin-clipboard-manager'
 import type { DanmakuItem } from '@/core/danmaku'
 import { saveProject, loadProject, clearProject } from '@/localStorage/projectStorage'
+import {
+  checkWebProjectNameExists,
+  createWebProject,
+  deleteWebProject,
+  editWebProject,
+  listWebProjects,
+  loadWebProject,
+  saveWebProject
+} from '@/localStorage/webProjectStorage'
 import { historyManager } from '@/core/history'
 import { parseXML, toXML } from '@/core/converter'
 import { applyEditorApi, rotatedBox, type EditorApiMethod, type EditorApiResult } from '@/core/editorApi'
@@ -175,18 +184,6 @@ function flushDeferredBlobUrlRevocations(activeUrl: string) {
       }
     }
   }
-}
-
-function sanitizePositiveFinite(value: unknown, fallback: number, min = 0): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
-    ? Math.max(min, value)
-    : fallback
-}
-
-function sanitizeNonNegativeFinite(value: unknown, fallback = 0): number {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(0, value)
-    : fallback
 }
 
 function cloneDanmakuShallowDeep(d: DanmakuItem): DanmakuItem {
@@ -557,6 +554,40 @@ function readLocalGlobalSettings(): Partial<GlobalSettings> {
   }
 }
 
+function buildLocalGlobalSettings(): GlobalSettings {
+  const saved = readLocalGlobalSettings()
+  const mode = saved.danmakuDuration?.mode === 'multiplier' ? 'multiplier' : 'ms'
+  const durationValue = typeof saved.danmakuDuration?.value === 'number'
+    && Number.isFinite(saved.danmakuDuration.value)
+    && saved.danmakuDuration.value > 0
+    ? saved.danmakuDuration.value
+    : 1000
+  return {
+    playheadStepMs: typeof saved.playheadStepMs === 'number'
+      && Number.isFinite(saved.playheadStepMs)
+      && saved.playheadStepMs > 0
+      ? saved.playheadStepMs
+      : 16.666667,
+    danmakuDuration: {
+      mode,
+      value: durationValue
+    },
+    aggressiveOptimization: Boolean(saved.aggressiveOptimization),
+    selectedDanmakuTemplateName: saved.selectedDanmakuTemplateName || null,
+    replaceDefaultDanmakuWithTemplate: Boolean(saved.replaceDefaultDanmakuWithTemplate),
+    useWebglVideoExport: typeof saved.useWebglVideoExport === 'boolean'
+      ? saved.useWebglVideoExport
+      : true
+  }
+}
+
+function sanitizeJsonExportFilename(name?: string | null): string {
+  if (typeof name !== 'string') return 'project.json'
+  const trimmed = name.trim().replace(/\.json$/i, '')
+  const sanitized = trimmed.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '')
+  return sanitized ? `${sanitized}.json` : 'project.json'
+}
+
 function normalizeDanmakuTemplateName(name: string): string {
   return name
     .trim()
@@ -668,12 +699,7 @@ export function parsePastedDanmakusText(text: string): DanmakuItem[] {
 
 export const useEditorStore = defineStore('editor', {
   state: () => {
-    const saved = isTauriRuntime() ? null : loadProject()
-    const savedGlobalSettings = isTauriRuntime() ? null : readLocalGlobalSettings()
-    const savedMediaPath = getProjectMediaPath(saved?.media)
-    const savedMediaUrl = typeof saved?.media?.url === 'string' && !saved.media.url.startsWith('blob:')
-      ? saved.media.url
-      : ''
+    const savedGlobalSettings = isTauriRuntime() ? null : buildLocalGlobalSettings()
     const defaultDanmakus: DanmakuItem[] = [
       {
         id: '1',
@@ -726,53 +752,46 @@ export const useEditorStore = defineStore('editor', {
         }
       }
     ]
-    const initialDanmakus = Array.isArray(saved?.danmakus) ? saved.danmakus as DanmakuItem[] : defaultDanmakus
-    const initialScreenWidth = Math.max(10, Math.round(sanitizePositiveFinite(saved?.player?.screenWidth, 800, 10)))
-    const initialScreenHeight = Math.max(10, Math.round(sanitizePositiveFinite(saved?.player?.screenHeight, 450, 10)))
-    const fallbackScreenScale = Math.max(10, Math.round(window.innerHeight / initialScreenHeight * 100 * 0.55))
-    const initialScreenScale = Math.max(10, Math.round(sanitizePositiveFinite(saved?.player?.screenScale, fallbackScreenScale, 10)))
-    const maxUsedLayer = initialDanmakus.reduce((max, item) => (
-      Number.isFinite(item?.layer) ? Math.max(max, item.layer) : max
-    ), -1)
-    const initialMaxLayers = Math.max(
-      1,
-      maxUsedLayer + 1,
-      Math.round(sanitizePositiveFinite(saved?.player?.maxLayers, 100, 1))
-    )
-    const initialTimelineScale = Math.max(0.01, Math.min(3, sanitizePositiveFinite(saved?.timeline?.scale, 0.1, 0.01)))
+    const initialScreenWidth = 800
+    const initialScreenHeight = 450
+    const initialScreenScale = Math.max(10, Math.round(window.innerHeight / initialScreenHeight * 100 * 0.55))
+    const initialMaxLayers = 100
+    const initialTimelineScale = 0.1
 
     return {
       version: '1.13.0',
-      InitializationPhase: isTauriRuntime(),
-      showProjectManager: isTauriRuntime(),
+      InitializationPhase: true,
+      showProjectManager: true,
       projectMode: 'single' as 'single' | 'folder',
       activeFolderProjectPath: '',
       activeFolderProjectConfig: null as FolderProjectConfig | null,
       pendingFolderMediaPath: '',
       fileSystemState: null as FileSystemState | null,
-      mediaUrl: savedMediaPath ? '' : savedMediaUrl,
+      mediaUrl: '',
       mediaDuration: 0,
       mediaElement: null as HTMLMediaElement | null,
-      mediaFilePath: savedMediaPath,
+      mediaFilePath: '',
 
-      danmakus: initialDanmakus,
+      danmakus: defaultDanmakus,
       selectedIds: [] as string[],
-      currentTime: Math.round(sanitizeNonNegativeFinite(saved?.timeline?.currentTime, 0)),
+      currentTime: 0,
       timelineScale: initialTimelineScale,
-      timelineOffset: sanitizeNonNegativeFinite(saved?.timeline?.offset, 0),
-      timelineScrollTop: sanitizeNonNegativeFinite(saved?.timeline?.scrollTop, 0),
+      timelineOffset: 0,
+      timelineScrollTop: 0,
       playing: false,
-      aggressiveOptimization: false,
+      aggressiveOptimization: savedGlobalSettings?.aggressiveOptimization ?? false,
       // 屏幕录制模式
       screenRecordingMode: false,
       // 快捷键配置：播放头移动的步长（毫秒）
-      playheadStepMs: 16.666667,  // 默认60fps对应的毫秒值
+      playheadStepMs: savedGlobalSettings?.playheadStepMs ?? 16.666667,  // 默认60fps对应的毫秒值
       globalSettingsLoaded: false,
       // 弹幕生存时间配置
-      danmakuDuration: {
-        mode: 'ms' as 'ms' | 'multiplier',
-        value: 1000
-      },
+      danmakuDuration: savedGlobalSettings
+        ? { ...savedGlobalSettings.danmakuDuration }
+        : {
+            mode: 'ms' as 'ms' | 'multiplier',
+            value: 1000
+          },
       // 播放器与 XML 导出设置
       screenWidth: initialScreenWidth,
       screenHeight: initialScreenHeight,
@@ -781,7 +800,7 @@ export const useEditorStore = defineStore('editor', {
       exportXmlAsRatio: false,
       importXmlDurationOffsetEnabled: true,
       exportXmlDurationOffsetEnabled: true,
-      allowNegativeValues: Boolean(saved?.preprocess?.allowNegativeValues),
+      allowNegativeValues: false,
       showCreationTools: false,
       showTemplateManager: false,
       danmakuTemplates: [] as DanmakuTemplateRecord[],
@@ -818,14 +837,10 @@ export const useEditorStore = defineStore('editor', {
       danmakuTemplatesLoaded: false,
       creationToolPresets: [] as CreationToolPresetRecord[],
       creationToolPresetsLoaded: false,
-      showSpectrogram: Boolean(saved?.timeline?.showSpectrogram),
-      spectrogramColorScheme: typeof saved?.timeline?.spectrogramColorScheme === 'string'
-        ? saved.timeline.spectrogramColorScheme
-        : 'default',
-      spectrogramCustomColor: typeof saved?.timeline?.spectrogramCustomColor === 'string'
-        ? saved.timeline.spectrogramCustomColor
-        : '#00bbff',
-      danmakuColorForBlock: Boolean(saved?.timeline?.danmakuColorForBlock),
+      showSpectrogram: false,
+      spectrogramColorScheme: 'default',
+      spectrogramCustomColor: '#00bbff',
+      danmakuColorForBlock: false,
       // 导入完成时间戳：用于触发缓冲池重构
       importTimestamp: 0,
       // _applyDeepPatch 防抖计时器
@@ -1887,7 +1902,16 @@ export const useEditorStore = defineStore('editor', {
     },
 
     async refreshFileSystemState(): Promise<FileSystemState> {
-      const fsState = await getFileSystemState()
+      const fsState: FileSystemState = isTauriRuntime()
+        ? await getFileSystemState()
+        : {
+            configPath: '',
+            documentsDataDir: '',
+            logsDir: '',
+            defaultProjectsDir: '',
+            projects: await listWebProjects(),
+            globalSettings: buildLocalGlobalSettings()
+          }
       this.fileSystemState = fsState
       if (!this.globalSettingsLoaded) {
         this.applyGlobalSettings(fsState.globalSettings)
@@ -1900,6 +1924,10 @@ export const useEditorStore = defineStore('editor', {
       if (!trimmedName) {
         throw new Error('工程名称不能为空')
       }
+      if (!isTauriRuntime()) {
+        const exists = await checkWebProjectNameExists(trimmedName)
+        return { path: trimmedName, exists }
+      }
       const trimmedParent = parentDir?.trim()
       const resolvedParent = trimmedParent || (this.fileSystemState ?? (await this.refreshFileSystemState())).defaultProjectsDir
       return checkFolderProjectPath(resolvedParent, trimmedName)
@@ -1907,10 +1935,10 @@ export const useEditorStore = defineStore('editor', {
 
     async activateFolderProjectPayload(
       payload: FolderProjectPayload,
-      options: { logMessage: string; closeManager?: boolean }
+      options: { logMessage: string; closeManager?: boolean; preserveCurrentMedia?: boolean }
     ) {
       this.pausePlayback()
-      await this.applyFolderProjectPayload(payload)
+      await this.applyFolderProjectPayload(payload, false, options.preserveCurrentMedia === true)
       await this.refreshFileSystemState().catch((err) => console.warn('[工程] 刷新工程列表失败:', err))
       if (options.closeManager !== false) {
         this.showProjectManager = false
@@ -1958,9 +1986,24 @@ export const useEditorStore = defineStore('editor', {
         if (sourceCount > 1) {
           throw new Error('fromCurrent、fromProject 和 fromProjectPath 最多只能指定一个')
         }
+        const fromProject = input.fromCurrent ? this.exportProject() : input.fromProject
+
+        if (!isTauriRuntime()) {
+          const payload = await createWebProject({
+            name: trimmedName,
+            version: this.version,
+            fromProject,
+            description: input.description ?? ''
+          })
+          return this.activateFolderProjectPayload(payload, {
+            logMessage: `[工程] 本地工程已创建：${payload.config.name}`,
+            closeManager: input.closeManager,
+            preserveCurrentMedia: Boolean(input.fromCurrent && this.mediaUrl)
+          })
+        }
+
         const resolvedParent = input.parentDir?.trim()
           || (this.fileSystemState ?? (await this.refreshFileSystemState())).defaultProjectsDir
-        const fromProject = input.fromCurrent ? this.exportProject() : input.fromProject
         const payload = await createFolderProject({
           parentDir: resolvedParent,
           name: trimmedName,
@@ -1981,11 +2024,15 @@ export const useEditorStore = defineStore('editor', {
       return withEditorOperationLock(async () => {
         const trimmedPath = projectPath?.trim() || ''
         if (!trimmedPath) {
-          throw new Error('工程路径不能为空')
+          throw new Error(isTauriRuntime() ? '工程路径不能为空' : '工程标识不能为空')
         }
-        const payload = await loadFolderProject(trimmedPath)
+        const payload = isTauriRuntime()
+          ? await loadFolderProject(trimmedPath)
+          : await loadWebProject(trimmedPath)
         return this.activateFolderProjectPayload(payload, {
-          logMessage: '[工程] 文件夹工程已加载',
+          logMessage: isTauriRuntime()
+            ? '[工程] 文件夹工程已加载'
+            : `[工程] 本地工程已加载：${payload.config.name}`,
           closeManager
         })
       })
@@ -2010,10 +2057,31 @@ export const useEditorStore = defineStore('editor', {
     async editFolderProjectByInput(input: EditFolderProjectInput) {
       return withEditorOperationLock(async () => {
         if (!input.projectPath?.trim()) {
-          throw new Error('工程路径不能为空')
+          throw new Error(isTauriRuntime() ? '工程路径不能为空' : '工程标识不能为空')
         }
         const isEditingActive = this.projectMode === 'folder'
           && isSameFsPath(this.activeFolderProjectPath, input.projectPath)
+
+        if (!isTauriRuntime()) {
+          const summary = await editWebProject({
+            projectId: input.projectPath,
+            name: input.name,
+            description: input.description
+          })
+          if (isEditingActive) {
+            this.activeFolderProjectPath = summary.path
+            this.activeFolderProjectConfig = summary.config
+          }
+          const fsState = await this.refreshFileSystemState()
+          useNoticeStore().log('[工程] 工程信息已更新', 'success')
+          return {
+            ok: true,
+            project: summary,
+            isActiveProject: isEditingActive,
+            projectsCount: fsState.projects.length
+          }
+        }
+
         const prevMediaConfig = JSON.stringify(this.activeFolderProjectConfig?.media ?? null)
         const summary = await editFolderProject(input)
         if (isEditingActive) {
@@ -2046,25 +2114,36 @@ export const useEditorStore = defineStore('editor', {
       return withEditorOperationLock(async () => {
         const trimmedPath = projectPath?.trim() || ''
         if (!trimmedPath) {
-          throw new Error('工程路径不能为空')
+          throw new Error(isTauriRuntime() ? '工程路径不能为空' : '工程标识不能为空')
         }
         let resolvedPath = trimmedPath
+        let deletedLabel = trimmedPath
         if (requireRegistered) {
           const fsState = await this.refreshFileSystemState()
           const matched = fsState.projects.find((item) => isSameFsPath(item.path, trimmedPath))
           if (!matched) {
-            throw new Error(`未在已注册工程列表中找到该文件夹工程：${trimmedPath}`)
+            throw new Error(`未在已注册工程列表中找到该工程：${trimmedPath}`)
           }
           resolvedPath = matched.path
+          deletedLabel = matched.config.name || matched.path
+        } else if (!isTauriRuntime()) {
+          const matched = this.fileSystemState?.projects.find((item) => isSameFsPath(item.path, trimmedPath))
+          if (matched?.config.name) {
+            deletedLabel = matched.config.name
+          }
         }
-        await removeFolderProject(resolvedPath)
+        if (isTauriRuntime()) {
+          await removeFolderProject(resolvedPath)
+        } else {
+          await deleteWebProject(resolvedPath)
+        }
         const deletedActive = this.projectMode === 'folder'
           && isSameFsPath(this.activeFolderProjectPath, resolvedPath)
         if (deletedActive) {
           await this.enterSingleFileMode(false)
         }
         const fsState = await this.refreshFileSystemState()
-        useNoticeStore().log(`[工程] 工程已删除：${resolvedPath}`, 'success')
+        useNoticeStore().log(`[工程] 工程已删除：${deletedLabel}`, 'success')
         return {
           ok: true,
           deletedPath: resolvedPath,
@@ -2190,7 +2269,10 @@ export const useEditorStore = defineStore('editor', {
         if (wasInitializationPhase) {
           this.pausePlayback()
           await this.enterSingleFileMode(true)
-          useNoticeStore().log('[工程] 已跳过文件夹工程并进入单文件模式', 'info')
+          useNoticeStore().log(
+            isTauriRuntime() ? '[工程] 已跳过文件夹工程并进入单文件模式' : '[工程] 已跳过工程管理并进入单文件模式',
+            'info'
+          )
         }
         this.showProjectManager = false
         return {
@@ -2325,7 +2407,10 @@ export const useEditorStore = defineStore('editor', {
     saveToLocal() {
       const notice = useNoticeStore()
       if (this.projectMode === 'folder') {
-        notice.log('[缓存] 文件夹工程不会写入本地缓存，请使用保存工程', 'warn')
+        notice.log(
+          isTauriRuntime() ? '[缓存] 文件夹工程不会写入本地缓存，请使用保存工程' : '[缓存] 当前工程请使用 Ctrl+S 保存',
+          'warn'
+        )
         return
       }
 
@@ -2339,7 +2424,10 @@ export const useEditorStore = defineStore('editor', {
 
     async loadFromLocal() {
       if (this.projectMode === 'folder') {
-        useNoticeStore().log('[缓存] 文件夹工程不会从本地缓存恢复', 'warn')
+        useNoticeStore().log(
+          isTauriRuntime() ? '[缓存] 文件夹工程不会从本地缓存恢复' : '[缓存] 请从工程管理加载已保存的工程',
+          'warn'
+        )
         return
       }
 
@@ -2358,29 +2446,46 @@ export const useEditorStore = defineStore('editor', {
       console.log('加载完成')
     },
 
-    async downloadProject() {
-      if (this.projectMode === 'folder') {
-        if (this.activeFolderProjectPath) {
-          await this.saveActiveFolderProject()
-        } else {
-          useNoticeStore().log('[工程] 当前没有可保存的文件夹工程', 'warn')
+    async exportProjectJsonFile() {
+      const project: Record<string, any> = this.exportProject()
+      const activeName = this.projectMode === 'folder' ? this.activeFolderProjectConfig?.name : ''
+      if (activeName) {
+        project.meta = {
+          ...project.meta,
+          name: activeName
         }
-        return
       }
-
-      const project = this.exportProject()
+      if (!isTauriRuntime()) {
+        project.media = { path: '', url: '' }
+      }
 
       const blob = new Blob(
         [JSON.stringify(project, null, 2)],
         { type: 'application/json' }
       )
 
-      await saveBlobWithFallback(blob, 'project.json', {
+      await saveBlobWithFallback(blob, sanitizeJsonExportFilename(activeName), {
         description: 'JSON 工程文件',
         accept: {
           'application/json': ['.json']
         }
       })
+    },
+
+    async downloadProject() {
+      if (this.projectMode === 'folder') {
+        if (this.activeFolderProjectPath) {
+          await this.saveActiveFolderProject()
+        } else {
+          useNoticeStore().log(
+            isTauriRuntime() ? '[工程] 当前没有可保存的文件夹工程' : '[工程] 当前没有可保存的工程',
+            'warn'
+          )
+        }
+        return
+      }
+
+      await this.exportProjectJsonFile()
     },
 
     async downloadXml() {
@@ -2694,7 +2799,7 @@ export const useEditorStore = defineStore('editor', {
       }
     },
 
-    async applyFolderProjectPayload(payload: FolderProjectPayload, isEditing = false) {
+    async applyFolderProjectPayload(payload: FolderProjectPayload, isEditing = false, preserveCurrentMedia = false) {
       if (!isEditing) {
         this._clearPendingEditTimers()
       }
@@ -2704,40 +2809,71 @@ export const useEditorStore = defineStore('editor', {
       this.activeFolderProjectConfig = payload.config
       this.pendingFolderMediaPath = ''
 
-      await this.applyProject(payload.project, isEditing)
+      await this.applyProject(payload.project, isEditing, preserveCurrentMedia)
 
-      if (payload.mediaFile?.path) {
+      if (isTauriRuntime() && payload.mediaFile?.path) {
         this.setMediaSource(convertMediaPathToUrl(payload.mediaFile.path), payload.mediaFile.path)
       }
 
       historyManager.clear()
-      historyManager.recordSnapshot(this.danmakus, `加载文件夹工程(${this.danmakus.length}条弹幕)`, true)
+      historyManager.recordSnapshot(
+        this.danmakus,
+        `${isTauriRuntime() ? '加载文件夹工程' : '加载工程'}(${this.danmakus.length}条弹幕)`,
+        true
+      )
       this.importTimestamp = Date.now()
     },
 
     async saveActiveFolderProject() {
-      const notice = useNoticeStore()
-      if (this.projectMode !== 'folder' || !this.activeFolderProjectPath) {
-        notice.log('[工程] 当前没有可保存的文件夹工程', 'warn')
-        return
-      }
+      return withEditorOperationLock(async () => {
+        const notice = useNoticeStore()
+        if (this.projectMode !== 'folder' || !this.activeFolderProjectPath) {
+          notice.log(
+            isTauriRuntime() ? '[工程] 当前没有可保存的文件夹工程' : '[工程] 当前没有可保存的工程',
+            'warn'
+          )
+          return
+        }
 
-      try {
-        const payload = await saveFolderProject(
-          this.activeFolderProjectPath,
-          this.exportProject(),
-          this.pendingFolderMediaPath
-        )
-        await this.applyFolderProjectPayload(payload, true)
-        void this.refreshFileSystemState().catch((err) => console.warn('[工程] 刷新工程列表失败:', err))
-        notice.log('[工程] 文件夹工程已保存', 'success')
-      } catch (error) {
-        notice.alert(error instanceof Error ? error.message : String(error), 'error', '保存文件夹工程失败', error)
-      }
+        this._flushPendingHistoryTimers()
+
+        if (!isTauriRuntime()) {
+          try {
+            const payload = await saveWebProject(
+              this.activeFolderProjectPath,
+              this.exportProject(),
+              this.version
+            )
+            this.activeFolderProjectConfig = payload.config
+            void this.refreshFileSystemState().catch((err) => console.warn('[工程] 刷新工程列表失败:', err))
+            notice.log(`[工程] 工程已保存：${payload.config.name}`, 'success')
+          } catch (error) {
+            notice.alert(error instanceof Error ? error.message : String(error), 'error', '保存工程失败', error)
+          }
+          return
+        }
+
+        try {
+          const payload = await saveFolderProject(
+            this.activeFolderProjectPath,
+            this.exportProject(),
+            this.pendingFolderMediaPath
+          )
+          await this.applyFolderProjectPayload(payload, true)
+          void this.refreshFileSystemState().catch((err) => console.warn('[工程] 刷新工程列表失败:', err))
+          notice.log('[工程] 文件夹工程已保存', 'success')
+        } catch (error) {
+          notice.alert(error instanceof Error ? error.message : String(error), 'error', '保存文件夹工程失败', error)
+        }
+      })
     },
 
     async backupActiveFolderProject() {
       const notice = useNoticeStore()
+      if (!isTauriRuntime()) {
+        notice.log('[工程] 网页版不支持文件夹备份，请使用导出工程', 'warn')
+        return
+      }
       if (this.projectMode !== 'folder' || !this.activeFolderProjectPath) {
         notice.log('[工程] 单文件工程不支持文件夹备份', 'warn')
         return
@@ -2773,20 +2909,22 @@ export const useEditorStore = defineStore('editor', {
     },
 
     // 工程参数加载
-    async applyProject(project: any, isEditing = false) {
+    async applyProject(project: any, isEditing = false, preserveCurrentMedia = false) {
       this.danmakus = Array.isArray(project?.danmakus) ? project.danmakus : []
       if (!isEditing) {
         this.selectedIds = []
       }
 
-      const mediaPath = getProjectMediaPath(project?.media)
+      if (!preserveCurrentMedia) {
+        const mediaPath = getProjectMediaPath(project?.media)
 
-      if (mediaPath) {
-        await this.resolveMediaPath(mediaPath)
-      } else if (typeof project?.media?.url === 'string' && project.media.url && !project.media.url.startsWith('blob:')) {
-        this.setMediaSource(project.media.url, '')
-      } else {
-        this.setMediaSource('', '')
+        if (mediaPath) {
+          await this.resolveMediaPath(mediaPath)
+        } else if (typeof project?.media?.url === 'string' && project.media.url && !project.media.url.startsWith('blob:')) {
+          this.setMediaSource(project.media.url, '')
+        } else {
+          this.setMediaSource('', '')
+        }
       }
 
       if (typeof project?.player?.screenWidth === 'number' && Number.isFinite(project.player.screenWidth) && project.player.screenWidth > 0) {
@@ -3899,7 +4037,10 @@ export const useEditorStore = defineStore('editor', {
     async clearCache(): Promise<void> {
       const notice = useNoticeStore()
       if (this.projectMode === 'folder') {
-        notice.log('[缓存] 文件夹工程不使用本地缓存', 'warn')
+        notice.log(
+          isTauriRuntime() ? '[缓存] 文件夹工程不使用本地缓存' : '[缓存] 当前本地工程不使用单文件缓存',
+          'warn'
+        )
         return
       }
 
