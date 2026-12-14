@@ -386,7 +386,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <ul><li>设置使用<code>;</code>创建弹幕时的默认生存时间，可使用<code>*倍率</code>设置相对移动步长的倍率</li></ul>
     <p>maxLayer 最大层数</p>
     <ul><li>设置轨道数量，此选项影响自动分配层级的上限</li></ul>
-    <p>播放头移动步长、新建弹幕生存时间和激进优化状态会自动保存为全局设置；应用中保存在文档目录的应用配置，网页版保存在浏览器本地存储。</p>
+    <p>播放头移动步长、新建弹幕生存时间和预览渲染模式等会自动保存为全局设置；应用中保存在文档目录的应用配置，网页版保存在浏览器本地存储。</p>
   `,
 
   'interface-player': `
@@ -397,14 +397,20 @@ const sectionContents = computed<Record<string, string>>(() => ({
         <tr><td>Screen Width</td><td>800</td></tr>
         <tr><td>Screen Height</td><td>450</td></tr>
         <tr><td>缩放</td><td>自动分配（百分比）</td></tr>
-        <tr><td>激进优化</td><td>不勾选</td></tr>
+        <tr><td>预览渲染</td><td>WebGL2</td></tr>
+        <tr><td>播放倍速</td><td>1x（支持 0.25x ~ 4x）</td></tr>
       </tbody>
     </table>
     <h3>功能详解</h3>
     <p>播放器宽高：单位像素</p>
     <p>播放器缩放：单位百分比</p>
-    <p>激进优化</p>
-    <ul><li>开启后弹幕渲染效率大幅提升，但在高密度区开始播放可能由于缓存来不及计算导致暂时卡顿</li></ul>
+    <p>预览渲染</p>
+    <ul>
+      <li><code>WebGL2</code>：默认模式，使用 GPU 纹理图集与实例化批处理，高密度场景性能极高，且与 WebGL2 视频导出一致；当环境不支持 WebGL2 时会自动回退到浏览器 DOM 渲染</li>
+      <li><code>浏览器 DOM</code>：使用优化后的对象池化原生 DOM 渲染，在小字号字间距、回退字体与描边上与浏览器排版、逐帧截图导出及工具栏测量完全一致</li>
+    </ul>
+    <p>播放倍速</p>
+    <ul><li>位于预览画面下方状态栏，可在有或无背景媒体时独立调节实时预览倍速；点击"倍速"按钮可快速恢复 1x</li></ul>
   `,
 
   'interface-preprocess': `
@@ -902,10 +908,8 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li>若使用网页版，刷新页面后需重新选择媒体文件</li>
       <li>本地缓存工程依赖浏览器 localStorage，清空缓存数据后会丢失缓存的工程</li>
       <li>XML 导入可能出现问题，请不要高估解析工具</li>
-      <li>若发现高密度场景下渲染卡顿，请开启"激进优化"</li>
       <li>XML 比例坐标导入导出依赖当前播放器设置中的 screen width/height，<strong>若要使用请提前修改宽高！否则转为像素坐标时会与预期不符！</strong></li>
-      <li>弹幕渲染优化采用低频确定高刷范围，若发现弹幕层级显示不正常或无法显示，请按下 <kbd>Shift + Tab</kbd> 手动重构缓存池</li>
-      <li>若发现修改弹幕结束坐标时不起效用，请检查"运动耗时"设置，这可能是因为其设置为 0 导致的</li>
+      <li>预览窗口默认使用 WebGL2 实时渲染（不支持时自动回退至浏览器 DOM）；如需与逐帧截图导出或小字号原生浏览器排版严格一致，可在顶边栏"播放器"菜单将预览渲染切换为"浏览器 DOM"；若遇到字体刚加载完或渲染缓存异常，可按下 <kbd>Shift + Tab</kbd> 手动刷新渲染索引与纹理缓存</li>
       <li>若遇到问题可选择导出日志以排查</li>
     </ul>
   `,

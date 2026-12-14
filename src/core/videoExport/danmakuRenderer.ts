@@ -48,6 +48,7 @@ export function clonePlainDanmakus(danmakus: readonly DanmakuItem[]): DanmakuIte
 
 export type IndexedDanmaku = {
   item: DanmakuItem
+  layer: number
   startTime: number
   endTime: number
   duration: number
@@ -75,7 +76,7 @@ export type DanmakuSpriteSpec = {
   stroke: boolean
 }
 
-export type DanmakuSpriteFormat = 'r8' | 'rgba8'
+export type DanmakuSpriteFormat = 'r8' | 'rg8' | 'rgba8'
 
 export type DanmakuSpriteBitmap = {
   key: string
@@ -90,7 +91,7 @@ export type DanmakuSpriteBitmap = {
   logicalWidth: number
   /** Quad height in logical screen coordinates */
   logicalHeight: number
-  /** Single-channel alpha (`r8`: w * h) or straight RGBA (`rgba8`: w * h * 4) for WebGL texImage2D */
+  /** Single-channel alpha (`r8`: w * h), stroked fill/total alpha (`rg8`: w * h * 2), or straight RGBA (`rgba8`: w * h * 4) for WebGL texImage2D */
   data: Uint8Array
 }
 
@@ -194,6 +195,9 @@ const NAMED_COLORS_RGB: Readonly<Record<string, readonly [number, number, number
   fuchsia: [1, 0, 1],
 }
 
+const COLOR_RGB_CACHE = new Map<string, readonly [number, number, number] | null>()
+const MAX_COLOR_RGB_CACHE = 512
+
 export function parseDanmakuColorRgb(color: string): readonly [number, number, number] | null {
   const normalized = String(color || '#ffffff').trim().toLowerCase()
   if (!normalized) {
@@ -203,61 +207,78 @@ export function parseDanmakuColorRgb(color: string): readonly [number, number, n
   if (named) {
     return named
   }
+  if (COLOR_RGB_CACHE.has(normalized)) {
+    return COLOR_RGB_CACHE.get(normalized) ?? null
+  }
+  let parsed: readonly [number, number, number] | null = null
   if (normalized.startsWith('#')) {
     const hex = normalized.slice(1)
     if (/^[0-9a-f]{3}$/.test(hex) || /^[0-9a-f]{4}$/.test(hex)) {
-      if (hex.length === 4 && hex[3] !== 'f') {
-        return null
+      if (hex.length !== 4 || hex[3] === 'f') {
+        parsed = [
+          (parseInt(hex[0], 16) * 17) / 255,
+          (parseInt(hex[1], 16) * 17) / 255,
+          (parseInt(hex[2], 16) * 17) / 255,
+        ]
       }
-      return [
-        (parseInt(hex[0], 16) * 17) / 255,
-        (parseInt(hex[1], 16) * 17) / 255,
-        (parseInt(hex[2], 16) * 17) / 255,
+    } else if (/^[0-9a-f]{6}$/.test(hex) || /^[0-9a-f]{8}$/.test(hex)) {
+      if (hex.length !== 8 || hex.slice(6, 8) === 'ff') {
+        parsed = [
+          parseInt(hex.slice(0, 2), 16) / 255,
+          parseInt(hex.slice(2, 4), 16) / 255,
+          parseInt(hex.slice(4, 6), 16) / 255,
+        ]
+      }
+    }
+  } else {
+    const rgbMatch = /^rgba?\(\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)$/.exec(
+      normalized
+    )
+    if (rgbMatch && (rgbMatch[4] === undefined || Number(rgbMatch[4]) >= 0.999)) {
+      const clampByte = (value: number) => Math.max(0, Math.min(255, value)) / 255
+      parsed = [
+        clampByte(Number(rgbMatch[1])),
+        clampByte(Number(rgbMatch[2])),
+        clampByte(Number(rgbMatch[3])),
       ]
     }
-    if (/^[0-9a-f]{6}$/.test(hex) || /^[0-9a-f]{8}$/.test(hex)) {
-      if (hex.length === 8 && hex.slice(6, 8) !== 'ff') {
-        return null
-      }
-      return [
-        parseInt(hex.slice(0, 2), 16) / 255,
-        parseInt(hex.slice(2, 4), 16) / 255,
-        parseInt(hex.slice(4, 6), 16) / 255,
-      ]
-    }
-    return null
   }
-  const rgbMatch = /^rgba?\(\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)$/.exec(
-    normalized
-  )
-  if (rgbMatch) {
-    if (rgbMatch[4] !== undefined && Number(rgbMatch[4]) < 0.999) {
-      return null
+  if (COLOR_RGB_CACHE.size >= MAX_COLOR_RGB_CACHE) {
+    const oldestKey = COLOR_RGB_CACHE.keys().next().value
+    if (oldestKey !== undefined) {
+      COLOR_RGB_CACHE.delete(oldestKey)
     }
-    const clampByte = (value: number) => Math.max(0, Math.min(255, value)) / 255
-    return [
-      clampByte(Number(rgbMatch[1])),
-      clampByte(Number(rgbMatch[2])),
-      clampByte(Number(rgbMatch[3])),
-    ]
   }
-  return null
+  COLOR_RGB_CACHE.set(normalized, parsed)
+  return parsed
 }
 
 /**
- * Unstroked non-emoji text with a simple solid fill color shares one monochrome R8
- * alpha mask across all color variants and tints via a fragment shader uniform.
+ * Non-emoji text with a simple solid fill color shares one tintable GPU texture across
+ * all color variants: monochrome R8 alpha for unstroked text, or RG8 (R = fill alpha,
+ * G = composited fill+black-stroke alpha) for stroked text.
  */
-export function isDanmakuMaskEligible(spec: DanmakuSpriteSpec): boolean {
-  if (spec.stroke || COLOR_GLYPH_RE.test(spec.text)) {
-    return false
+export function getDanmakuSpriteMaskFormat(spec: DanmakuSpriteSpec): 'r8' | 'rg8' | null {
+  if (COLOR_GLYPH_RE.test(spec.text)) {
+    return null
   }
-  return parseDanmakuColorRgb(spec.color) !== null
+  if (parseDanmakuColorRgb(spec.color) === null) {
+    return null
+  }
+  return spec.stroke ? 'rg8' : 'r8'
+}
+
+export function isDanmakuMaskEligible(spec: DanmakuSpriteSpec): boolean {
+  return getDanmakuSpriteMaskFormat(spec) === 'r8'
 }
 
 export function buildDanmakuSpriteKey(spec: DanmakuSpriteSpec): string {
-  if (isDanmakuMaskEligible(spec)) {
+  const maskFormat = getDanmakuSpriteMaskFormat(spec)
+  if (maskFormat === 'r8') {
     return `m\u0000${spec.size}\u0000${spec.font}\u0000${spec.text}`
+  }
+  if (maskFormat === 'rg8') {
+    return `s\u0000${spec.size}\u0000${spec.font}\u0000${spec.text}`
   }
   return `c\u0000${spec.size}\u0000${spec.stroke ? '1' : '0'}\u0000${spec.color}\u0000${spec.font}\u0000${spec.text}`
 }
@@ -281,6 +302,37 @@ export function applyDanmakuEasing(progress: number, easing: 'speedup' | 'speedd
   return 1 - inv * inv
 }
 
+export function evaluateDanmakuMotion(
+  entry: IndexedDanmaku,
+  timeMs: number,
+  out: { x: number; y: number; opacity: number },
+  startTimeOverride?: number,
+  durationOverride?: number
+): boolean {
+  const startTime = startTimeOverride ?? entry.startTime
+  const duration = durationOverride ?? entry.duration
+  const t = timeMs - startTime
+  const lifeProgress = duration > 0 ? clamp01(t / duration) : 1
+  const opacity = clamp01(entry.opacityFrom + (entry.opacityTo - entry.opacityFrom) * lifeProgress)
+  if (opacity <= 0.001 || entry.spriteSpec.size <= 0 || !entry.spriteSpec.text) {
+    return false
+  }
+
+  let progress: number
+  if (t < entry.delay) {
+    progress = 0
+  } else if (entry.moveDuration <= 0) {
+    progress = 1
+  } else {
+    progress = clamp01((t - entry.delay) / entry.moveDuration)
+  }
+  const eased = applyDanmakuEasing(progress, entry.easing)
+  out.x = entry.startX + (entry.endX - entry.startX) * eased
+  out.y = entry.startY + (entry.endY - entry.startY) * eased
+  out.opacity = opacity
+  return true
+}
+
 const TIMELINE_BLOCK_SIZE = 64
 
 /**
@@ -292,14 +344,28 @@ export class DanmakuTimelineIndex {
   readonly maxSpriteBatchNeeded: number
 
   private readonly blockMaxEndTimes: Float64Array
+  private byIdMap: Map<string, IndexedDanmaku> | null = null
   private active: IndexedDanmaku[] = []
   private nextInsertIdx = 0
   private lastQueryTime = -Infinity
 
-  constructor(danmakus: DanmakuItem[]) {
-    const mapped = danmakus.map((item) => {
+  constructor(danmakus: readonly DanmakuItem[]) {
+    const count = danmakus.length
+    const entries: IndexedDanmaku[] = new Array(count)
+    let needsSort = false
+    let prevStartTime = -Infinity
+    let prevLayer = -Infinity
+
+    for (let i = 0; i < count; i += 1) {
+      const item = danmakus[i]
       const startTime = finiteOr(item.startTime, 0)
       const layer = finiteOr(item.layer, 0)
+      if (startTime < prevStartTime || (startTime === prevStartTime && layer < prevLayer)) {
+        needsSort = true
+      }
+      prevStartTime = startTime
+      prevLayer = layer
+
       const duration = Math.max(0, finiteOr(item.animation?.duration, 0))
       const moveDuration = finiteOr(item.animation?.moveDuration, 0)
       const delay = finiteOr(item.animation?.delay, 0)
@@ -317,62 +383,123 @@ export class DanmakuTimelineIndex {
       const yRotate = finiteOr(item.transform?.yRotate, 0)
       const yRotateDeg = yRotate === 0 ? 0 : 360 - yRotate
       const zRotateDeg = finiteOr(item.transform?.zRotate, 0)
-      return {
+      entries[i] = {
+        item,
         layer,
-        indexed: {
-          item,
-          startTime,
-          endTime: startTime + duration,
-          duration,
-          moveDuration,
-          delay,
-          easing,
-          startX: finiteOr(item.transform?.start?.x, 0),
-          startY: finiteOr(item.transform?.start?.y, 0),
-          endX: finiteOr(item.transform?.end?.x, 0),
-          endY: finiteOr(item.transform?.end?.y, 0),
-          zRotateRad: (zRotateDeg * Math.PI) / 180,
-          yRotateRad: (yRotateDeg * Math.PI) / 180,
-          opacityFrom: finiteOr(item.opacity?.from, 1),
-          opacityTo: finiteOr(item.opacity?.to, 1),
-          spriteKey: buildDanmakuSpriteKey(spec),
-          colorRgb: parseDanmakuColorRgb(spec.color) ?? [1, 1, 1],
-          spriteSpec: spec,
-        } satisfies IndexedDanmaku,
+        startTime,
+        endTime: startTime + duration,
+        duration,
+        moveDuration,
+        delay,
+        easing,
+        startX: finiteOr(item.transform?.start?.x, 0),
+        startY: finiteOr(item.transform?.start?.y, 0),
+        endX: finiteOr(item.transform?.end?.x, 0),
+        endY: finiteOr(item.transform?.end?.y, 0),
+        zRotateRad: (zRotateDeg * Math.PI) / 180,
+        yRotateRad: (yRotateDeg * Math.PI) / 180,
+        opacityFrom: finiteOr(item.opacity?.from, 1),
+        opacityTo: finiteOr(item.opacity?.to, 1),
+        spriteKey: buildDanmakuSpriteKey(spec),
+        colorRgb: parseDanmakuColorRgb(spec.color) ?? [1, 1, 1],
+        spriteSpec: spec,
       }
-    })
-    mapped.sort((a, b) => a.indexed.startTime - b.indexed.startTime || a.layer - b.layer)
-    this.entries = mapped.map((entry) => entry.indexed)
-    this.maxSpriteBatchNeeded = this.entries.length
+    }
 
-    const blockCount = Math.ceil(this.entries.length / TIMELINE_BLOCK_SIZE)
+    if (needsSort) {
+      entries.sort((a, b) => a.startTime - b.startTime || a.layer - b.layer)
+    }
+    this.entries = entries
+    this.maxSpriteBatchNeeded = entries.length
+
+    const blockCount = Math.ceil(entries.length / TIMELINE_BLOCK_SIZE)
     this.blockMaxEndTimes = new Float64Array(blockCount)
     for (let b = 0; b < blockCount; b += 1) {
       const start = b * TIMELINE_BLOCK_SIZE
-      const end = Math.min(this.entries.length, start + TIMELINE_BLOCK_SIZE)
+      const end = Math.min(entries.length, start + TIMELINE_BLOCK_SIZE)
       let maxEnd = -Infinity
       for (let i = start; i < end; i += 1) {
-        if (this.entries[i].endTime > maxEnd) {
-          maxEnd = this.entries[i].endTime
+        if (entries[i].endTime > maxEnd) {
+          maxEnd = entries[i].endTime
         }
       }
       this.blockMaxEndTimes[b] = maxEnd
     }
   }
 
-  /**
-   * Finds active danmakus at `timeMs` into the caller-provided output array without allocating.
-   */
-  evaluateAt(timeMs: number, out: ActiveDanmakuDrawState[]): ActiveDanmakuDrawState[] {
-    out.length = 0
-    if (this.entries.length === 0 || !Number.isFinite(timeMs)) {
-      return out
+  getById(id: string): IndexedDanmaku | undefined {
+    if (!this.byIdMap) {
+      const map = new Map<string, IndexedDanmaku>()
+      for (let i = 0; i < this.entries.length; i += 1) {
+        const entry = this.entries[i]
+        map.set(entry.item.id, entry)
+      }
+      this.byIdMap = map
     }
+    return this.byIdMap.get(id)
+  }
 
-    if (timeMs < this.lastQueryTime) {
+  private upperBoundStartTime(timeMs: number): number {
+    let lo = 0
+    let hi = this.entries.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (this.entries[mid].startTime <= timeMs) {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    return lo
+  }
+
+  private rebuildActiveAt(timeMs: number): void {
+    this.active.length = 0
+    const endIdx = this.upperBoundStartTime(timeMs)
+    const maxBlock = Math.ceil(endIdx / TIMELINE_BLOCK_SIZE)
+    for (let b = 0; b < maxBlock; b += 1) {
+      if (this.blockMaxEndTimes[b] < timeMs) {
+        continue
+      }
+      const blockStart = b * TIMELINE_BLOCK_SIZE
+      const blockEnd = Math.min(endIdx, blockStart + TIMELINE_BLOCK_SIZE)
+      for (let i = blockStart; i < blockEnd; i += 1) {
+        const entry = this.entries[i]
+        if (entry.endTime >= timeMs) {
+          this.active.push(entry)
+        }
+      }
+    }
+    this.nextInsertIdx = endIdx
+  }
+
+  /**
+   * Synchronizes and returns the active entries at `timeMs` in exact `(startTime asc, layer asc)`
+   * order without allocating per-frame arrays. Uses incremental O(active) advancement for monotonic
+   * playback and binary-search + block-max-end skipping for backward scrubs or large forward jumps.
+   */
+  syncActiveEntries(timeMs: number): readonly IndexedDanmaku[] {
+    if (this.entries.length === 0 || !Number.isFinite(timeMs)) {
       this.active.length = 0
       this.nextInsertIdx = 0
+      this.lastQueryTime = -Infinity
+      return this.active
     }
+
+    if (timeMs < this.lastQueryTime || this.lastQueryTime === -Infinity) {
+      this.rebuildActiveAt(timeMs)
+      this.lastQueryTime = timeMs
+      return this.active
+    }
+
+    // Large forward jump: skip blocks directly instead of scanning every intermediate entry
+    const jumpProbeIdx = this.nextInsertIdx + TIMELINE_BLOCK_SIZE * 2
+    if (jumpProbeIdx < this.entries.length && this.entries[jumpProbeIdx].startTime <= timeMs) {
+      this.rebuildActiveAt(timeMs)
+      this.lastQueryTime = timeMs
+      return this.active
+    }
+
     this.lastQueryTime = timeMs
 
     // Compact expired entries while preserving exact sorted order
@@ -398,27 +525,23 @@ export class DanmakuTimelineIndex {
       this.nextInsertIdx += 1
     }
 
-    for (let i = 0; i < this.active.length; i += 1) {
-      const entry = this.active[i]
-      const t = timeMs - entry.startTime
-      let progress: number
-      if (entry.moveDuration <= 0) {
-        progress = 1
-      } else if (t <= entry.delay) {
-        progress = 0
-      } else {
-        progress = clamp01((t - entry.delay) / entry.moveDuration)
-      }
-      const eased = applyDanmakuEasing(progress, entry.easing)
-      const x = entry.startX + (entry.endX - entry.startX) * eased
-      const y = entry.startY + (entry.endY - entry.startY) * eased
+    return this.active
+  }
 
-      const lifeProgress = entry.duration > 0 ? clamp01(t / entry.duration) : 1
-      const opacity = clamp01(entry.opacityFrom + (entry.opacityTo - entry.opacityFrom) * lifeProgress)
-      if (opacity <= 0.001 || entry.spriteSpec.size <= 0 || !entry.spriteSpec.text) {
+  /**
+   * Finds active danmakus at `timeMs` into the caller-provided output array without allocating.
+   */
+  evaluateAt(timeMs: number, out: ActiveDanmakuDrawState[]): ActiveDanmakuDrawState[] {
+    out.length = 0
+    const activeEntries = this.syncActiveEntries(timeMs)
+    const scratch = { x: 0, y: 0, opacity: 1 }
+
+    for (let i = 0; i < activeEntries.length; i += 1) {
+      const entry = activeEntries[i]
+      if (!evaluateDanmakuMotion(entry, timeMs, scratch)) {
         continue
       }
-      out.push({ entry, x, y, opacity })
+      out.push({ entry, x: scratch.x, y: scratch.y, opacity: scratch.opacity })
     }
 
     return out
@@ -467,6 +590,59 @@ export class DanmakuTimelineIndex {
           continue
         }
         excludeKeys.add(entry.spriteKey)
+        result.push({ key: entry.spriteKey, spec: entry.spriteSpec })
+        if (result.length >= limit) {
+          return result
+        }
+      }
+    }
+    return result
+  }
+
+  /**
+   * Collects up to `limit` unique uncached sprites appearing in `[startTimeMs, endTimeMs]`
+   * without mutating any caller-owned cache set.
+   */
+  findMissingSpritesInRange(
+    startTimeMs: number,
+    endTimeMs: number,
+    hasSprite: (key: string) => boolean,
+    limit: number
+  ): Array<{ key: string; spec: DanmakuSpriteSpec }> {
+    const result: Array<{ key: string; spec: DanmakuSpriteSpec }> = []
+    if (
+      this.entries.length === 0 ||
+      !Number.isFinite(startTimeMs) ||
+      !Number.isFinite(endTimeMs) ||
+      endTimeMs < startTimeMs ||
+      limit <= 0
+    ) {
+      return result
+    }
+
+    const seen = new Set<string>()
+    const blockCount = this.blockMaxEndTimes.length
+    for (let b = 0; b < blockCount; b += 1) {
+      const blockStart = b * TIMELINE_BLOCK_SIZE
+      if (this.entries[blockStart].startTime > endTimeMs) {
+        break
+      }
+      if (this.blockMaxEndTimes[b] < startTimeMs) {
+        continue
+      }
+      const blockEnd = Math.min(this.entries.length, blockStart + TIMELINE_BLOCK_SIZE)
+      for (let i = blockStart; i < blockEnd; i += 1) {
+        const entry = this.entries[i]
+        if (entry.startTime > endTimeMs) {
+          return result
+        }
+        if (entry.endTime < startTimeMs || entry.spriteSpec.size <= 0 || !entry.spriteSpec.text) {
+          continue
+        }
+        if (hasSprite(entry.spriteKey) || seen.has(entry.spriteKey)) {
+          continue
+        }
+        seen.add(entry.spriteKey)
         result.push({ key: entry.spriteKey, spec: entry.spriteSpec })
         if (result.length >= limit) {
           return result
@@ -714,17 +890,21 @@ export class DanmakuSpriteRasterizer {
       ctx.restore()
     }
 
-    const useMask = isDanmakuMaskEligible(spec)
-    ctx.fillStyle = useMask ? '#ffffff' : spec.color || '#ffffff'
-    for (let i = 0; i < lines.length; i += 1) {
-      if (lines[i]) {
-        ctx.fillText(lines[i], originX, originY + lineBaselines[i])
+    const maskFormat = getDanmakuSpriteMaskFormat(spec)
+    const drawFill = (fillColor: string) => {
+      ctx.fillStyle = fillColor
+      for (let i = 0; i < lines.length; i += 1) {
+        if (lines[i]) {
+          ctx.fillText(lines[i], originX, originY + lineBaselines[i])
+        }
       }
     }
 
-    const imageData = ctx.getImageData(0, 0, pixelWidth, pixelHeight)
-    const rgba = imageData.data
-    if (useMask) {
+    drawFill(maskFormat ? '#ffffff' : spec.color || '#ffffff')
+
+    let imageData = ctx.getImageData(0, 0, pixelWidth, pixelHeight)
+    let rgba = imageData.data
+    if (maskFormat === 'r8') {
       const pixelCount = pixelWidth * pixelHeight
       const alpha = new Uint8Array(pixelCount)
       let isMonochrome = true
@@ -753,6 +933,67 @@ export class DanmakuSpriteRasterizer {
           data: alpha,
         }
       }
+    } else if (maskFormat === 'rg8') {
+      const pixelCount = pixelWidth * pixelHeight
+      const rg = new Uint8Array(pixelCount * 2)
+      let isMonochrome = true
+      for (let i = 0, p = 0, q = 0; i < pixelCount; i += 1, p += 4, q += 2) {
+        const a = rgba[p + 3]
+        const r = rgba[p]
+        if (isMonochrome && a > 8) {
+          const g = rgba[p + 1]
+          const b = rgba[p + 2]
+          if (Math.abs(r - g) > 4 || Math.abs(g - b) > 4) {
+            isMonochrome = false
+          }
+        }
+        // Premultiplied fill alpha = straight white intensity * total alpha
+        rg[q] = (r * a + 127) / 255 | 0
+        rg[q + 1] = a
+      }
+      if (isMonochrome) {
+        return {
+          key,
+          format: 'rg8',
+          pixelWidth,
+          pixelHeight,
+          offsetX,
+          offsetY,
+          logicalWidth,
+          logicalHeight,
+          data: rg,
+        }
+      }
+    }
+
+    if (maskFormat !== null && spec.color && spec.color.trim().toLowerCase() !== '#ffffff') {
+      // Undetected color glyph mixed with normal text: re-render with actual fill color for rgba8 fallback
+      ctx.clearRect(0, 0, pixelWidth, pixelHeight)
+      if (spec.stroke) {
+        ctx.save()
+        ctx.shadowColor = '#000000'
+        ctx.shadowBlur = 1 * renderScale
+        for (let i = 0; i < SHADOW_OFFSETS.length; i += 1) {
+          const [ox, oy] = SHADOW_OFFSETS[i]
+          ctx.shadowOffsetX = ox * renderScale
+          ctx.shadowOffsetY = oy * renderScale
+          ctx.drawImage(
+            this.glyphCanvas,
+            0,
+            0,
+            pixelWidth,
+            pixelHeight,
+            0,
+            0,
+            pixelWidth,
+            pixelHeight
+          )
+        }
+        ctx.restore()
+      }
+      drawFill(spec.color)
+      imageData = ctx.getImageData(0, 0, pixelWidth, pixelHeight)
+      rgba = imageData.data
     }
 
     return {
@@ -863,9 +1104,12 @@ uniform vec3 u_color;
 in vec2 v_uv;
 out vec4 outColor;
 void main() {
-  if (u_isMask != 0) {
+  if (u_isMask == 1) {
     float a = texture(u_tex, v_uv).r;
     outColor = vec4(u_color * a, a) * u_opacity;
+  } else if (u_isMask == 2) {
+    vec2 rg = texture(u_tex, v_uv).rg;
+    outColor = vec4(u_color * rg.r, rg.g) * u_opacity;
   } else {
     outColor = texture(u_tex, v_uv) * u_opacity;
   }
@@ -1120,7 +1364,9 @@ export class WebGL2DanmakuCompositor {
     const byteSize =
       sprite.format === 'r8'
         ? sprite.pixelWidth * sprite.pixelHeight
-        : sprite.pixelWidth * sprite.pixelHeight * 4
+        : sprite.format === 'rg8'
+          ? sprite.pixelWidth * sprite.pixelHeight * 2
+          : sprite.pixelWidth * sprite.pixelHeight * 4
     if (sprite.data.byteLength < byteSize) {
       return
     }
@@ -1169,6 +1415,20 @@ export class WebGL2DanmakuCompositor {
           sprite.pixelHeight,
           0,
           gl.RED,
+          gl.UNSIGNED_BYTE,
+          sprite.data
+        )
+      } else if (sprite.format === 'rg8') {
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RG8,
+          sprite.pixelWidth,
+          sprite.pixelHeight,
+          0,
+          gl.RG,
           gl.UNSIGNED_BYTE,
           sprite.data
         )
@@ -1430,12 +1690,12 @@ export class WebGL2DanmakuCompositor {
           )
         }
 
-        const isMaskInt = sprite.format === 'r8' ? 1 : 0
+        const isMaskInt = sprite.format === 'r8' ? 1 : sprite.format === 'rg8' ? 2 : 0
         if (isMaskInt !== lastIsMask) {
           lastIsMask = isMaskInt
           gl.uniform1i(this.uIsMaskLoc, isMaskInt)
         }
-        if (isMaskInt === 1) {
+        if (isMaskInt !== 0) {
           const [r, g, b] = drawItem.entry.colorRgb
           gl.uniform3f(this.uColorLoc, r, g, b)
         }

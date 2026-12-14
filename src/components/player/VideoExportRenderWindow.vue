@@ -116,7 +116,6 @@ async function runRenderJob() {
       screenScale: 0,
       currentTime: Number.isFinite(outputJob.startMs) ? Math.max(0, outputJob.startMs) : 0,
       playing: false,
-      aggressiveOptimization: false,
       screenRecordingMode: true
     })
 

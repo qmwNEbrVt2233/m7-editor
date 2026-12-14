@@ -29,7 +29,7 @@
                 <tr v-if="store.projectMode === 'single'"><td>Ctrl + D</td><td>保存工程到本地缓存</td></tr>
                 <tr v-if="store.projectMode === 'single'"><td>Ctrl + Delete</td><td>清空本地缓存工程</td></tr>
                 <tr><td>Ctrl + Shift + Delete</td><td>清空所有缓存</td></tr>
-                <tr><td>Shift + Tab</td><td>手动重构缓存池</td></tr>
+                <tr><td>Shift + Tab</td><td>手动刷新渲染缓存</td></tr>
                 <tr><td>Ctrl + Alt + Space</td><td>开启录屏模式</td></tr>
                 <tr><td>Escape</td><td>关闭录屏模式</td></tr>
                 <tr><td>Ctrl + Shift + R</td><td>刷新界面</td></tr>
@@ -255,14 +255,19 @@
 
       <div class="divider"></div>
 
-      <label class="config-group checkbox-group">
-        <input
-          type="checkbox"
-          v-model="aggressiveOptimization"
-          @change="onAggressiveOptimizationChange"
-        />
-        <span>激进优化</span>
-      </label>
+      <div class="config-group">
+        <span>预览渲染：</span>
+        <select
+          v-model="previewRenderer"
+          class="menu-select"
+          aria-label="预览渲染模式"
+          title="WebGL2 性能更高且与 WebGL2 视频导出一致；浏览器 DOM 与逐帧截图导出及原生排版完全一致"
+          @change="onPreviewRendererChange"
+        >
+          <option value="webgl">WebGL2</option>
+          <option value="dom">DOM</option>
+        </select>
+      </div>
     </div>
 
     <div v-if="activeMenu === 'preprocess'" class="menu-panel">
@@ -387,7 +392,8 @@ import {
   getFileInputPath,
   isTauriRuntime,
   openMediaFileWithTauri,
-  registerMediaPath
+  registerMediaPath,
+  type PreviewRendererMode
 } from '@/utils/tauriBackend'
 
 const store = useEditorStore()
@@ -423,7 +429,7 @@ const allowNegativeValues = ref(store.allowNegativeValues)
 const exportXmlAsRatio = ref(store.exportXmlAsRatio)
 const importXmlDurationOffsetEnabled = ref(store.importXmlDurationOffsetEnabled)
 const exportXmlDurationOffsetEnabled = ref(store.exportXmlDurationOffsetEnabled)
-const aggressiveOptimization = ref(store.aggressiveOptimization)
+const previewRenderer = ref<PreviewRendererMode>(store.previewRenderer)
 const showSpectrogram = ref(store.showSpectrogram)
 const spectrogramColorScheme = ref<'default' | 'customize'>(store.spectrogramColorScheme === 'default' ? 'default' : 'customize')
 const spectrogramCustomColor = ref(store.spectrogramCustomColor)
@@ -596,8 +602,11 @@ function onMaxLayersChange() {
   maxLayersInput.value = String(store.maxLayers)
 }
 
-function onAggressiveOptimizationChange() {
-  store.setAggressiveOptimization(aggressiveOptimization.value)
+function onPreviewRendererChange(event: Event) {
+  store.setPreviewRenderer(previewRenderer.value)
+  const target = event.target as HTMLElement | null
+  target?.blur()
+  window.setTimeout(() => target?.blur(), 0)
 }
 
 function onSpectrogramvisibilityChange() {
@@ -842,9 +851,9 @@ watch(
 )
 
 watch(
-  () => store.aggressiveOptimization,
-  (enabled) => {
-    aggressiveOptimization.value = enabled
+  () => store.previewRenderer,
+  (mode) => {
+    previewRenderer.value = mode
   }
 )
 

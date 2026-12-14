@@ -199,6 +199,7 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 │   │   │   converter.ts                      #解析XML弹幕
 │   │   │   danmaku.ts                        #弹幕数据结构
 │   │   │   danmakuMeasurement.ts             #界面文字测量适配
+│   │   │   danmakuPreviewRenderer.ts         #实时预览WebGL2渲染器与纹理图集
 │   │   │   editorApi.ts                      #统一编辑事务API
 │   │   │   history.ts                        #快照管理
 │   │   │   player.ts                         #播放器播放状态

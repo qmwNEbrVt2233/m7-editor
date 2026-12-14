@@ -1,22 +1,28 @@
 <template>
   <div class="layer">
-    <template v-if="!isAggressivePlaybackActive">
+    <template v-if="isSnapshotRender">
       <div
-        v-for="(d, index) in standardDanmakus"
+        v-for="(d, index) in snapshotDanmakus"
         :key="d.id"
         class="danmaku"
-        :style="getPausedStyle(d, +index)"
+        :style="getSnapshotStyle(d, +index)"
       >
         <div class="danmaku-content">{{ d.content.text }}</div>
       </div>
     </template>
 
+    <canvas
+      v-if="shouldMountWebglCanvas"
+      v-show="useWebglCanvas"
+      ref="glCanvasRef"
+      class="webglLayer"
+    />
+
     <div
-      ref="playbackLayer"
-      class="playbackLayer"
-      :class="{ active: isAggressivePlaybackActive }"
-    >
-    </div>
+      v-show="!isSnapshotRender && !useWebglCanvas"
+      ref="domFallbackLayerRef"
+      class="domFallbackLayer"
+    />
   </div>
 
   <div class="ghostLayer" aria-hidden="true">
@@ -34,119 +40,106 @@
 
 <script setup lang="ts">
 import type { ComponentPublicInstance } from 'vue'
-import { shallowRef, computed, watch, nextTick, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from 'vue'
 import type { DanmakuItem } from '@/core/danmaku'
 import {
   resolveTimelineDragPreviewGeometry,
   type TimelineDragPreview,
-  type TimelineDragPreviewItem
 } from '@/core/timelineDragPreview'
 import { TOOLBAR_MEASURE_EVENT } from '@/core/danmakuMeasurement'
-import type { ToolbarMeasure, ToolbarMeasureRequest, ToolbarMeasureEventDetail } from '@/core/danmakuMeasurement'
-import { useEditorStore } from '@/store/editor'
+import type {
+  ToolbarMeasure,
+  ToolbarMeasureEventDetail,
+  ToolbarMeasureRequest,
+} from '@/core/danmakuMeasurement'
+import {
+  DanmakuTimelineIndex,
+  evaluateDanmakuMotion,
+  formatFontFamilyForCanvas,
+  type IndexedDanmaku,
+} from '@/core/videoExport/danmakuRenderer'
+import {
+  buildDanmakuTimelineIndex,
+  WebGL2DanmakuPreviewRenderer,
+  type PreviewVisibilityMode,
+} from '@/core/danmakuPreviewRenderer'
+import { subscribePlaybackTick, useEditorStore } from '@/store/editor'
+import { useNoticeStore } from '@/store/notice'
 
 const store = useEditorStore()
-const props = defineProps<{
-  renderTimeMs?: number | null
-  renderDanmakus?: DanmakuItem[]
-}>()
+const notice = useNoticeStore()
+const props = withDefaults(
+  defineProps<{
+    renderTimeMs?: number | null
+    renderDanmakus?: DanmakuItem[]
+    preferDom?: boolean
+  }>(),
+  {
+    renderTimeMs: null,
+    renderDanmakus: undefined,
+    preferDom: false,
+  }
+)
 
-const BUFFER_WINDOW = 10000 // 缓存窗口：10秒
-const PRELOAD_THRESHOLD = 1000 // 预加载阈值：1秒
-const JITTER_TOLERANCE = 500 // 抖动容差：500ms（解决视频时间微小倒退导致的频繁重算）
-const MAX_PLAYBACK_NODE_POOL = 500
 const DANMAKU_VISIBILITY_EVENT = 'danmaku-selection-visibility'
+const MAX_FALLBACK_NODE_POOL = 500
+const STROKE_TEXT_SHADOW = `
+  1px 1px 1px #000,
+  -1px -1px 1px #000,
+  -1px 1px 1px #000,
+  1px -1px 1px #000,
+  1px 0px 1px #000,
+  0px 1px 1px #000,
+  -1px 0px 1px #000,
+  0px -1px 1px #000
+`
 
-type DanmakuVisibilityMode = 'hide' | 'only'
-
-const GENERIC_FONT_FAMILIES = new Set([
-  'serif',
-  'sans-serif',
-  'monospace',
-  'cursive',
-  'fantasy',
-  'system-ui',
-  'ui-serif',
-  'ui-sans-serif',
-  'ui-monospace',
-  'ui-rounded',
-  'emoji',
-  'math',
-  'fangsong'
-])
-
-function formatFontFamilyForCss(font: string): string {
-  const raw = String(font || '').trim()
-  if (!raw) {
-    return 'Arial, Helvetica, sans-serif'
-  }
-  const parts = raw
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part) => {
-      if (
-        (part.startsWith('"') && part.endsWith('"')) ||
-        (part.startsWith("'") && part.endsWith("'")) ||
-        GENERIC_FONT_FAMILIES.has(part.toLowerCase())
-      ) {
-        return part
-      }
-      if (/^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(part)) {
-        return part
-      }
-      return `'${part.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
-    })
-  if (parts.length === 0) {
-    return 'Arial, Helvetica, sans-serif'
-  }
-  return `${parts.join(', ')}, Arial, Helvetica, sans-serif`
+type FallbackNodeRecord = {
+  node: HTMLDivElement
+  content: HTMLDivElement
+  styleKey: string
+  zIndex: number
+  transform: string
+  opacity: string
+  seenStamp: number
 }
 
-// 使用 shallowRef 拒绝深度 Proxy 劫持
-const activeBuffer = shallowRef<DanmakuItem[]>([])
-const standardDanmakus = shallowRef<DanmakuItem[]>([])
+const snapshotDanmakus = shallowRef<DanmakuItem[]>([])
 const ghostRequests = ref<ToolbarMeasureRequest[]>([])
-const selectionVisibilityMode = ref<DanmakuVisibilityMode | null>(null)
-const playbackLayer = ref<HTMLDivElement | null>(null)
+const selectionVisibilityMode = ref<PreviewVisibilityMode>(null)
+const glCanvasRef = ref<HTMLCanvasElement | null>(null)
+const domFallbackLayerRef = ref<HTMLDivElement | null>(null)
+const webglReady = ref(false)
 const ghostElements = new Map<string, HTMLDivElement>()
 
-let currentBufferStart = -1
-let currentBufferEnd = -1
-let playbackFrameId: number | null = null
-let playbackBuffer: DanmakuItem[] = []
-let playbackVisibleDanmakus: DanmakuItem[] = []
-let playbackNextStartIndex = 0
-let playbackLastTime = 0
-let playbackResyncRequested = false
-let measureQueue: Promise<void> = Promise.resolve()
-// 对编辑器修改引发的全量重算进行防抖（Debounce）
-let editTimeout: ReturnType<typeof setTimeout> | null = null
-
-const playbackActiveNodes = new Map<string, HTMLDivElement>()
-const playbackNodePool: HTMLDivElement[] = []
-
+const isSnapshotRender = computed(() => props.renderTimeMs !== undefined && props.renderTimeMs !== null)
+const shouldMountWebglCanvas = computed(() => !props.preferDom && store.previewRenderer === 'webgl')
+const useWebglCanvas = computed(() => !isSnapshotRender.value && shouldMountWebglCanvas.value && webglReady.value)
 const selectedIdSet = computed(() => new Set(store.selectedIds))
 
-const isSnapshotRender = computed(() => props.renderTimeMs !== undefined && props.renderTimeMs !== null)
-const isAggressivePlaybackActive = computed(() => {
-  return !isSnapshotRender.value && store.playing && store.aggressiveOptimization
-})
+let glRenderer: WebGL2DanmakuPreviewRenderer | null = null
+let attachedCanvas: HTMLCanvasElement | null = null
+let hasLoggedWebglFallback = false
+let timelineIndex: DanmakuTimelineIndex = buildDanmakuTimelineIndex([])
+let indexDirty = true
+let viewportDirty = true
+let isMounted = false
+let pendingRenderRafId: number | null = null
+let unsubscribePlaybackTick: (() => void) | null = null
+let measureQueue: Promise<void> = Promise.resolve()
 
-const renderTime = computed(() => props.renderTimeMs ?? store.currentTime)
-const renderSource = computed(() => props.renderDanmakus
-  ? sortDanmakus(props.renderDanmakus)
-  : store.danmakus)
+// Optimized pooled DOM fallback state (used only when WebGL2 is unavailable or context-lost)
+const fallbackActiveNodes = new Map<string, FallbackNodeRecord>()
+const fallbackNodePool: HTMLDivElement[] = []
+let fallbackRenderStamp = 0
+const fallbackMotionScratch = { x: 0, y: 0, opacity: 1 }
 
-function sortDanmakus(danmakus: DanmakuItem[]) {
-  return [...danmakus].sort((a: DanmakuItem, b: DanmakuItem) => {
+function sortDanmakus(danmakus: readonly DanmakuItem[]): DanmakuItem[] {
+  return [...danmakus].sort((a, b) => {
     if (a.startTime !== b.startTime) {
       return a.startTime - b.startTime
     }
-
-    const layerA = a.layer || 0
-    const layerB = b.layer || 0
-    return layerA - layerB
+    return (a.layer || 0) - (b.layer || 0)
   })
 }
 
@@ -155,7 +148,7 @@ function getDanmakuDuration(d: DanmakuItem): number {
   return Number.isFinite(duration) && duration > 0 ? duration : 0
 }
 
-function isVisibleAtTime(d: DanmakuItem, time: number) {
+function isVisibleAtTime(d: DanmakuItem, time: number): boolean {
   const startTime = Number(d.startTime)
   if (!Number.isFinite(startTime) || !Number.isFinite(time)) {
     return false
@@ -172,242 +165,20 @@ function hasVisibleAppearance(d: DanmakuItem): boolean {
   return !(opacityFrom <= 0 && opacityTo <= 0)
 }
 
-function shouldRenderDanmaku(d: DanmakuItem) {
-  if (!hasVisibleAppearance(d)) return false
-  if (isSnapshotRender.value) return true
-  if (selectionVisibilityMode.value === 'hide') {
-    return !selectedIdSet.value.has(d.id)
-  }
-  if (selectionVisibilityMode.value === 'only') {
-    return selectedIdSet.value.has(d.id)
-  }
-  return true
+function clamp01(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0
+  if (value >= 1) return 1
+  return value
 }
 
-function buildPreviewOverlayDanmaku(
-  item: TimelineDragPreviewItem,
-  preview: TimelineDragPreview
-): DanmakuItem {
-  const geom = resolveTimelineDragPreviewGeometry(item, preview)
-  return {
-    ...item.danmaku,
-    startTime: geom.startTime,
-    layer: geom.layer,
-    animation: {
-      ...item.danmaku.animation,
-      duration: geom.duration
-    }
-  }
-}
-
-function getEffectivePlaybackBuffer(): DanmakuItem[] {
-  const preview = !isSnapshotRender.value ? store.timelineDragPreview : null
-  if (!preview || preview.items.size === 0) {
-    return activeBuffer.value
-  }
-
-  const includeStart = currentBufferStart - JITTER_TOLERANCE
-  const merged: DanmakuItem[] = []
-  const base = activeBuffer.value
-  for (let i = 0; i < base.length; i += 1) {
-    const d = base[i]
-    if (!preview.items.has(d.id)) {
-      merged.push(d)
-    }
-  }
-
-  preview.items.forEach((item) => {
-    const geom = resolveTimelineDragPreviewGeometry(item, preview)
-    if (geom.startTime + geom.duration >= includeStart && geom.startTime <= currentBufferEnd) {
-      merged.push(buildPreviewOverlayDanmaku(item, preview))
-    }
-  })
-
-  return sortDanmakus(merged)
-}
-
-function syncStandardRenderList(time: number) {
-  if (isSnapshotRender.value) {
-    const sorted = renderSource.value
-    const nextVisible: DanmakuItem[] = []
-    for (let i = 0; i < sorted.length; i += 1) {
-      const d = sorted[i]
-      if ((Number(d.startTime) || 0) > time) {
-        break
-      }
-      if (isVisibleAtTime(d, time) && shouldRenderDanmaku(d)) {
-        nextVisible.push(d)
-      }
-    }
-    standardDanmakus.value = nextVisible
-    return
-  }
-
-  const preview = store.timelineDragPreview
-  if (!preview || preview.items.size === 0) {
-    standardDanmakus.value = activeBuffer.value.filter((d: DanmakuItem) => {
-      return isVisibleAtTime(d, time) && shouldRenderDanmaku(d)
-    })
-    return
-  }
-
-  const nextVisible: DanmakuItem[] = []
-  const base = activeBuffer.value
-  for (let i = 0; i < base.length; i += 1) {
-    const d = base[i]
-    if (preview.items.has(d.id)) continue
-    if (isVisibleAtTime(d, time) && shouldRenderDanmaku(d)) {
-      nextVisible.push(d)
-    }
-  }
-
-  let addedPreview = false
-  preview.items.forEach((item) => {
-    const geom = resolveTimelineDragPreviewGeometry(item, preview)
-    if (time >= geom.startTime && time <= geom.startTime + geom.duration && shouldRenderDanmaku(item.danmaku)) {
-      nextVisible.push({
-        ...item.danmaku,
-        startTime: geom.startTime,
-        layer: geom.layer,
-        animation: {
-          ...item.danmaku.animation,
-          duration: geom.duration
-        }
-      })
-      addedPreview = true
-    }
-  })
-
-  standardDanmakus.value = addedPreview ? sortDanmakus(nextVisible) : nextVisible
-}
-
-function requestPlaybackResync() {
-  playbackResyncRequested = true
-}
-
-// 低频刷新核心
-function updateBuffer(time: number) {
-  if (editTimeout) {
-    clearTimeout(editTimeout)
-    editTimeout = null
-  }
-  const safeTime = Number.isFinite(time) ? time : 0
-  currentBufferStart = safeTime - PRELOAD_THRESHOLD
-  currentBufferEnd = safeTime + BUFFER_WINDOW
-  const includeStart = currentBufferStart - JITTER_TOLERANCE
-
-  const nextBuffer = renderSource.value.filter((d: DanmakuItem) => {
-    const startTime = Number(d.startTime)
-    if (!Number.isFinite(startTime)) return false
-    const dEnd = startTime + getDanmakuDuration(d)
-    return dEnd >= includeStart && startTime <= currentBufferEnd
-  })
-  activeBuffer.value = sortDanmakus(nextBuffer)
-
-  if (isAggressivePlaybackActive.value) {
-    requestPlaybackResync()
-    return
-  }
-
-  syncStandardRenderList(safeTime)
-}
-
-// 监听时间轴：加入容差判断
-watch(() => store.currentTime, (newTime) => {
-  if (isSnapshotRender.value) return
-  // 减去 JITTER_TOLERANCE，忽略播放器的微小时间回退
-  if (
-    newTime < currentBufferStart - JITTER_TOLERANCE ||
-    newTime > currentBufferEnd - PRELOAD_THRESHOLD
-  ) {
-    updateBuffer(newTime)
-    return
-  }
-
-  if (!isAggressivePlaybackActive.value) {
-    syncStandardRenderList(newTime)
-  }
-}, { immediate: true })
-
-watch([() => props.renderTimeMs, () => props.renderDanmakus], () => {
-  if (!isSnapshotRender.value) {
-    updateBuffer(store.currentTime)
-    return
-  }
-
-  syncStandardRenderList(renderTime.value)
-}, { immediate: true })
-
-watch(selectionVisibilityMode, () => {
-  if (isAggressivePlaybackActive.value) {
-    requestPlaybackResync()
-    return
-  }
-  syncStandardRenderList(renderTime.value)
-})
-
-watch(() => store.selectedIds.join('\0'), () => {
-  if (!selectionVisibilityMode.value) {
-    return
-  }
-  if (isAggressivePlaybackActive.value) {
-    requestPlaybackResync()
-    return
-  }
-  syncStandardRenderList(renderTime.value)
-})
-function scheduleBufferRebuild() {
-  if (editTimeout) clearTimeout(editTimeout)
-  editTimeout = setTimeout(() => {
-    editTimeout = null
-    updateBuffer(renderTime.value)
-  }, 200)
-}
-
-watch(() => store.timelineDragPreview, (next, prev) => {
-  if (isSnapshotRender.value) return
-  if (!next && prev) {
-    // 拖动结束提交后立即重建缓冲池，避免 200ms 防抖窗口造成的预览闪烁
-    updateBuffer(renderTime.value)
-    return
-  }
-  if (isAggressivePlaybackActive.value) {
-    requestPlaybackResync()
-    return
-  }
-  syncStandardRenderList(renderTime.value)
-})
-
-watch(() => store.danmakus, () => {
-  if (isSnapshotRender.value) return
-  scheduleBufferRebuild()
-}, { deep: true })
-
-// 监听 XML/JSON 导入完成标志，立即重构缓冲池
-watch(() => store.importTimestamp, (newTimestamp) => {
-  if (newTimestamp > 0) {
-    updateBuffer(renderTime.value)
-  }
-})
-
-watch(() => store.screenRecordingMode, () => {
-    updateBuffer(renderTime.value)
-})
-
-// 缓动函数
-function applyEasing(progress: number, easing: string) {
+function applyEasing(progress: number, easing: string): number {
   if (easing === 'speedup') {
     return progress * progress
   }
-
   return 1 - (1 - progress) * (1 - progress)
 }
 
-function clamp(value: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, value))
-}
-
-function getRenderState(d: DanmakuItem, currentTime: number) {
+function getSnapshotRenderState(d: DanmakuItem, currentTime: number) {
   const startTime = Number(d.startTime) || 0
   const duration = getDanmakuDuration(d)
   const t = currentTime - startTime
@@ -416,17 +187,14 @@ function getRenderState(d: DanmakuItem, currentTime: number) {
   const easing = d.animation?.easing === 'speedup' ? 'speedup' : 'speeddown'
 
   let progress = 0
-
-  if (moveDuration <= 0) {
-    progress = 1
-  } else if (t <= delay) {
+  if (t < delay) {
     progress = 0
+  } else if (moveDuration <= 0) {
+    progress = 1
   } else {
     progress = (t - delay) / moveDuration
   }
-
-  progress = clamp(Number.isFinite(progress) ? progress : 0, 0, 1)
-  progress = applyEasing(progress, easing)
+  progress = applyEasing(clamp01(progress), easing)
 
   const startX = Number(d.transform?.start?.x) || 0
   const startY = Number(d.transform?.start?.y) || 0
@@ -436,32 +204,26 @@ function getRenderState(d: DanmakuItem, currentTime: number) {
   const x = startX + (endX - startX) * progress
   const y = startY + (endY - startY) * progress
 
-  const lifeProgress = duration > 0
-    ? clamp(t / duration, 0, 1)
-    : 1
-
+  const lifeProgress = duration > 0 ? clamp01(t / duration) : 1
   const opacityFrom = Number(d.opacity?.from ?? 1)
   const opacityTo = Number(d.opacity?.to ?? 1)
-  const rawOpacity = opacityFrom + (opacityTo - opacityFrom) * lifeProgress
-  const opacity = clamp(Number.isFinite(rawOpacity) ? rawOpacity : 1, 0, 1)
+  const opacity = clamp01(opacityFrom + (opacityTo - opacityFrom) * lifeProgress)
 
   return { x, y, opacity }
 }
 
-function buildTransform(d: DanmakuItem, x: number, y: number) {
-  const transformParts = [`translate3d(${x}px, ${y}px, 0)`]
-  const zRotate = Number(d.transform?.zRotate) || 0
-  const yRotate = Number(d.transform?.yRotate) || 0
-
-  if (zRotate !== 0) {
-    transformParts.push(`rotateZ(${zRotate}deg)`)
+function buildTransformString(x: number, y: number, zRotate: number, yRotate: number): string {
+  const base = `translate3d(${x}px, ${y}px, 0)`
+  if (zRotate === 0 && yRotate === 0) {
+    return base
   }
-
-  if (yRotate !== 0) {
-    transformParts.push(`rotateY(${360 - yRotate}deg)`)
+  if (yRotate === 0) {
+    return `${base} rotateZ(${zRotate}deg)`
   }
-
-  return transformParts.join(' ')
+  if (zRotate === 0) {
+    return `${base} rotateY(${360 - yRotate}deg)`
+  }
+  return `${base} rotateZ(${zRotate}deg) rotateY(${360 - yRotate}deg)`
 }
 
 function buildBaseStyle(d: DanmakuItem, index: number) {
@@ -472,253 +234,393 @@ function buildBaseStyle(d: DanmakuItem, index: number) {
     zIndex: index,
     color: d.content?.color || '#ffffff',
     fontSize: `${safeSize}px`,
-    fontFamily: formatFontFamilyForCss(d.content?.font ?? ''),
+    fontFamily: formatFontFamilyForCanvas(d.content?.font ?? ''),
     fontWeight: 'bold' as const,
     lineHeight: 1,
-    textShadow: d.content?.stroke ? `
-      1px 1px 1px #000,
-      -1px -1px 1px #000,
-      -1px 1px 1px #000,
-      1px -1px 1px #000,
-      1px 0px 1px #000,
-      0px 1px 1px #000,
-      -1px 0px 1px #000,
-      0px -1px 1px #000
-    ` : undefined
+    textShadow: d.content?.stroke ? STROKE_TEXT_SHADOW : undefined,
   }
 }
 
-// 使用原生 DOM API 直接设置样式，避免 Vue 的响应式系统带来的性能开销（激进优化模式下）
-function applyBaseStyleToElement(
-  element: HTMLDivElement,
-  d: DanmakuItem,
-  index: number,
-  willChange: string
-) {
-  const baseStyle = buildBaseStyle(d, index)
-  element.style.position = baseStyle.position
-  element.style.zIndex = String(baseStyle.zIndex)
-  element.style.color = baseStyle.color
-  element.style.fontSize = baseStyle.fontSize
-  element.style.fontFamily = baseStyle.fontFamily
-  element.style.fontWeight = baseStyle.fontWeight
-  element.style.lineHeight = String(baseStyle.lineHeight)
-  element.style.textShadow = baseStyle.textShadow ?? ''
-  element.style.willChange = willChange
-  element.style.transformOrigin = '0% 0%'
-}
-
-function getPausedStyle(d: DanmakuItem, index: number) {
-  const { x, y, opacity } = getRenderState(d, renderTime.value)
-  const transform = buildTransform(d, x, y)
-
+function getSnapshotStyle(d: DanmakuItem, index: number) {
+  const time = props.renderTimeMs ?? store.currentTime
+  const { x, y, opacity } = getSnapshotRenderState(d, time)
+  const zRotate = Number(d.transform?.zRotate) || 0
+  const yRotate = Number(d.transform?.yRotate) || 0
   return {
     ...buildBaseStyle(d, index),
-    transform,
-    opacity
+    transform: buildTransformString(x, y, zRotate, yRotate),
+    opacity,
   }
 }
 
 // 幽灵层复用同一套文本渲染样式，只去掉位移，便于测量真实包围盒
 function getGhostStyle(d: DanmakuItem, index: number) {
-  const transform = `
-    translate3d(0px, 0px, 0)
-  `
-
   return {
     ...buildBaseStyle(d, index),
-    transform,
+    transform: 'translate3d(0px, 0px, 0)',
     opacity: 1,
-    willChange: 'auto'
+    willChange: 'auto',
   }
 }
 
-function ensurePlaybackNode() {
-  const reusedNode = playbackNodePool.pop()
-  if (reusedNode) {
-    return reusedNode
+function syncSnapshotList() {
+  const time = props.renderTimeMs ?? 0
+  const source = props.renderDanmakus ? sortDanmakus(props.renderDanmakus) : sortDanmakus(toRaw(store.danmakus))
+  const nextVisible: DanmakuItem[] = []
+  for (let i = 0; i < source.length; i += 1) {
+    const d = source[i]
+    if ((Number(d.startTime) || 0) > time) {
+      break
+    }
+    if (isVisibleAtTime(d, time) && hasVisibleAppearance(d)) {
+      nextVisible.push(d)
+    }
   }
+  snapshotDanmakus.value = nextVisible
+}
 
+function ensureTimelineIndex(): DanmakuTimelineIndex {
+  if (indexDirty) {
+    timelineIndex = buildDanmakuTimelineIndex(toRaw(store.danmakus))
+    indexDirty = false
+  }
+  return timelineIndex
+}
+
+function ensureFallbackNode(): HTMLDivElement {
+  const reused = fallbackNodePool.pop()
+  if (reused) {
+    return reused
+  }
   const node = document.createElement('div')
   node.className = 'danmaku'
-
+  node.style.position = 'absolute'
+  node.style.whiteSpace = 'nowrap'
+  node.style.transformStyle = 'preserve-3d'
+  node.style.transformOrigin = '0% 0%'
+  node.style.fontWeight = 'bold'
+  node.style.lineHeight = '1'
   const content = document.createElement('div')
   content.className = 'danmaku-content'
   content.style.wordBreak = 'break-word'
   content.style.whiteSpace = 'pre'
   node.appendChild(content)
-
   return node
 }
 
-function setGhostElement(
-  requestId: string,
-  el: Element | ComponentPublicInstance | null
+function clearFallbackNodes() {
+  for (const record of fallbackActiveNodes.values()) {
+    record.node.remove()
+    if (fallbackNodePool.length < MAX_FALLBACK_NODE_POOL) {
+      record.node.style.opacity = '0'
+      record.node.style.transform = 'translate3d(0px, 0px, 0)'
+      fallbackNodePool.push(record.node)
+    }
+  }
+  fallbackActiveNodes.clear()
+}
+
+function shouldRenderFallbackId(id: string): boolean {
+  const mode = selectionVisibilityMode.value
+  if (!mode) return true
+  const selected = selectedIdSet.value
+  return mode === 'hide' ? !selected.has(id) : selected.has(id)
+}
+
+function upsertFallbackDomItem(
+  container: HTMLDivElement,
+  entry: IndexedDanmaku,
+  order: number,
+  timeMs: number,
+  startTimeOverride?: number,
+  durationOverride?: number
 ) {
+  if (!evaluateDanmakuMotion(entry, timeMs, fallbackMotionScratch, startTimeOverride, durationOverride)) {
+    return
+  }
+  const id = entry.item.id
+  const spec = entry.spriteSpec
+  const styleKey = `${spec.color}\0${spec.size}\0${spec.font}\0${spec.stroke ? 1 : 0}\0${spec.text}`
+  let record = fallbackActiveNodes.get(id)
+
+  if (!record) {
+    const node = ensureFallbackNode()
+    const content = node.firstElementChild as HTMLDivElement
+    record = {
+      node,
+      content,
+      styleKey: '',
+      zIndex: -1,
+      transform: '',
+      opacity: '',
+      seenStamp: fallbackRenderStamp,
+    }
+    container.appendChild(node)
+    fallbackActiveNodes.set(id, record)
+  } else {
+    record.seenStamp = fallbackRenderStamp
+  }
+
+  if (record.styleKey !== styleKey) {
+    record.styleKey = styleKey
+    record.content.textContent = spec.text
+    record.node.style.color = spec.color
+    record.node.style.fontSize = `${spec.size}px`
+    record.node.style.fontFamily = formatFontFamilyForCanvas(spec.font)
+    record.node.style.textShadow = spec.stroke ? STROKE_TEXT_SHADOW : ''
+  }
+
+  if (record.zIndex !== order) {
+    record.zIndex = order
+    record.node.style.zIndex = String(order)
+  }
+
+  const zRotate = Number(entry.item.transform?.zRotate) || 0
+  const yRotate = Number(entry.item.transform?.yRotate) || 0
+  const transform = buildTransformString(fallbackMotionScratch.x, fallbackMotionScratch.y, zRotate, yRotate)
+  if (record.transform !== transform) {
+    record.transform = transform
+    record.node.style.transform = transform
+  }
+
+  const opacity = String(fallbackMotionScratch.opacity)
+  if (record.opacity !== opacity) {
+    record.opacity = opacity
+    record.node.style.opacity = opacity
+  }
+}
+
+function renderDomFallback(timeMs: number, index: DanmakuTimelineIndex, dragPreview: TimelineDragPreview | null) {
+  const container = domFallbackLayerRef.value
+  if (!container) return
+
+  fallbackRenderStamp += 1
+  const baseEntries = index.syncActiveEntries(timeMs)
+  let order = 0
+
+  if (!dragPreview || dragPreview.items.size === 0) {
+    for (let i = 0; i < baseEntries.length; i += 1) {
+      const entry = baseEntries[i]
+      if (!shouldRenderFallbackId(entry.item.id)) continue
+      upsertFallbackDomItem(container, entry, order, timeMs)
+      order += 1
+    }
+  } else {
+    const activeDrags: Array<{ entry: IndexedDanmaku; startTime: number; duration: number; layer: number }> = []
+    dragPreview.items.forEach((previewItem, id) => {
+      if (!shouldRenderFallbackId(id)) return
+      const geom = resolveTimelineDragPreviewGeometry(previewItem, dragPreview)
+      if (timeMs < geom.startTime || timeMs > geom.startTime + geom.duration) return
+      const indexed = index.getById(id)
+      if (!indexed) return
+      activeDrags.push({
+        entry: indexed,
+        startTime: geom.startTime,
+        duration: geom.duration,
+        layer: geom.layer,
+      })
+    })
+    if (activeDrags.length > 1) {
+      activeDrags.sort((a, b) => a.startTime - b.startTime || a.layer - b.layer)
+    }
+
+    let baseIdx = 0
+    let dragIdx = 0
+    while (baseIdx < baseEntries.length || dragIdx < activeDrags.length) {
+      while (baseIdx < baseEntries.length) {
+        const candidate = baseEntries[baseIdx]
+        if (dragPreview.items.has(candidate.item.id) || !shouldRenderFallbackId(candidate.item.id)) {
+          baseIdx += 1
+          continue
+        }
+        break
+      }
+      const hasBase = baseIdx < baseEntries.length
+      const hasDrag = dragIdx < activeDrags.length
+      if (!hasBase && !hasDrag) break
+
+      if (
+        hasBase &&
+        (!hasDrag ||
+          baseEntries[baseIdx].startTime < activeDrags[dragIdx].startTime ||
+          (baseEntries[baseIdx].startTime === activeDrags[dragIdx].startTime &&
+            baseEntries[baseIdx].layer <= activeDrags[dragIdx].layer))
+      ) {
+        upsertFallbackDomItem(container, baseEntries[baseIdx], order, timeMs)
+        baseIdx += 1
+      } else {
+        const dragItem = activeDrags[dragIdx]
+        upsertFallbackDomItem(container, dragItem.entry, order, timeMs, dragItem.startTime, dragItem.duration)
+        dragIdx += 1
+      }
+      order += 1
+    }
+  }
+
+  for (const [id, record] of fallbackActiveNodes) {
+    if (record.seenStamp !== fallbackRenderStamp) {
+      fallbackActiveNodes.delete(id)
+      record.node.remove()
+      if (fallbackNodePool.length < MAX_FALLBACK_NODE_POOL) {
+        record.node.style.opacity = '0'
+        record.node.style.transform = 'translate3d(0px, 0px, 0)'
+        fallbackNodePool.push(record.node)
+      }
+    }
+  }
+}
+
+function syncGlViewport() {
+  if (!glRenderer || glRenderer.isContextLost()) return
+  const displayScale = Math.max(0.01, (Number.isFinite(store.screenScale) ? store.screenScale : 100) / 100)
+  const dpr = typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1
+  glRenderer.syncViewport(store.screenWidth, store.screenHeight, displayScale, dpr)
+  viewportDirty = false
+}
+
+function renderPreviewNow(timeMs: number, allowPrewarm = false) {
+  if (!isMounted || isSnapshotRender.value) {
+    return
+  }
+
+  const safeTime = Number.isFinite(timeMs) ? timeMs : 0
+  const index = ensureTimelineIndex()
+  const dragPreview = store.timelineDragPreview
+  const visibilityMode = selectionVisibilityMode.value
+  const selected = visibilityMode ? selectedIdSet.value : null
+
+  if (useWebglCanvas.value && glRenderer && !glRenderer.isContextLost()) {
+    const frameStart = allowPrewarm ? performance.now() : 0
+    if (viewportDirty) {
+      syncGlViewport()
+    }
+    glRenderer.renderFrame({
+      timeMs: safeTime,
+      index,
+      dragPreview,
+      visibilityMode,
+      selectedIdSet: selected,
+    })
+
+    if (allowPrewarm && store.playing && performance.now() - frameStart < 5) {
+      const rate = Number.isFinite(store.playbackRate) && store.playbackRate > 0 ? store.playbackRate : 1
+      glRenderer.prewarmUpcoming(index, safeTime, Math.max(1500, 2000 * rate), 2.5, 6)
+    }
+    return
+  }
+
+  renderDomFallback(safeTime, index, dragPreview)
+}
+
+function cancelPendingRender() {
+  if (pendingRenderRafId !== null) {
+    cancelAnimationFrame(pendingRenderRafId)
+    pendingRenderRafId = null
+  }
+}
+
+function schedulePreviewRender() {
+  if (isSnapshotRender.value) {
+    return
+  }
+  if (pendingRenderRafId !== null) {
+    return
+  }
+  pendingRenderRafId = requestAnimationFrame(() => {
+    pendingRenderRafId = null
+    renderPreviewNow(store.currentTime, false)
+  })
+}
+
+function forceRefreshPreview(timeMs?: number) {
+  indexDirty = true
+  viewportDirty = true
+  glRenderer?.clearSprites()
+  clearFallbackNodes()
+  if (isSnapshotRender.value) {
+    syncSnapshotList()
+    return
+  }
+  cancelPendingRender()
+  renderPreviewNow(typeof timeMs === 'number' && Number.isFinite(timeMs) ? timeMs : store.currentTime, false)
+}
+
+function detachWebglCanvas() {
+  if (attachedCanvas) {
+    attachedCanvas.removeEventListener('webglcontextlost', handleWebglContextLost)
+    attachedCanvas.removeEventListener('webglcontextrestored', handleWebglContextRestored)
+    attachedCanvas = null
+  }
+  if (glRenderer) {
+    glRenderer.dispose()
+    glRenderer = null
+  }
+  webglReady.value = false
+}
+
+function initWebglRenderer(canvas: HTMLCanvasElement | null = glCanvasRef.value) {
+  if (!shouldMountWebglCanvas.value || !canvas) {
+    detachWebglCanvas()
+    return
+  }
+  if (attachedCanvas && attachedCanvas !== canvas) {
+    detachWebglCanvas()
+  }
+  if (attachedCanvas !== canvas) {
+    canvas.addEventListener('webglcontextlost', handleWebglContextLost)
+    canvas.addEventListener('webglcontextrestored', handleWebglContextRestored)
+    attachedCanvas = canvas
+  }
+  if (glRenderer) {
+    glRenderer.dispose()
+    glRenderer = null
+  }
+  try {
+    glRenderer = new WebGL2DanmakuPreviewRenderer(canvas)
+    webglReady.value = true
+    viewportDirty = true
+    clearFallbackNodes()
+  } catch (error) {
+    console.warn('[DanmakuLayer] WebGL2 实时预览不可用，自动回退到浏览器 DOM 预览:', error)
+    if (!hasLoggedWebglFallback) {
+      hasLoggedWebglFallback = true
+      notice.log('[预览] 当前环境不支持 WebGL2，已自动回退到浏览器 DOM 渲染', 'warn')
+    }
+    glRenderer = null
+    webglReady.value = false
+  }
+}
+
+function handleWebglContextLost(event: Event) {
+  event.preventDefault()
+  webglReady.value = false
+  schedulePreviewRender()
+}
+
+function handleWebglContextRestored() {
+  if (!shouldMountWebglCanvas.value) return
+  initWebglRenderer(glCanvasRef.value)
+  schedulePreviewRender()
+}
+
+function handleViewportResize() {
+  viewportDirty = true
+  schedulePreviewRender()
+}
+
+function handleFontsLoaded() {
+  if (!isMounted || isSnapshotRender.value) return
+  glRenderer?.clearSprites()
+  schedulePreviewRender()
+}
+
+function setGhostElement(requestId: string, el: Element | ComponentPublicInstance | null) {
   if (el instanceof HTMLDivElement) {
     ghostElements.set(requestId, el)
     return
   }
-
   ghostElements.delete(requestId)
 }
-
-function recyclePlaybackNode(danmakuId: string) {
-  const node = playbackActiveNodes.get(danmakuId)
-  if (!node) {
-    return
-  }
-
-  playbackActiveNodes.delete(danmakuId)
-  node.remove()
-  if (playbackNodePool.length < MAX_PLAYBACK_NODE_POOL) {
-    node.style.transform = 'translate3d(0px, 0px, 0)'
-    node.style.opacity = '0'
-    node.style.willChange = 'auto'
-    playbackNodePool.push(node)
-  }
-}
-
-function mountPlaybackDanmaku(d: DanmakuItem, order: number, time: number) {
-  if (playbackActiveNodes.has(d.id) || !playbackLayer.value) {
-    return
-  }
-
-  const node = ensurePlaybackNode()
-  const content = node.firstElementChild as HTMLDivElement | null
-  if (content) {
-    content.textContent = d.content?.text ?? ''
-  }
-  applyBaseStyleToElement(node, d, order, 'transform, opacity')
-  playbackLayer.value.appendChild(node)
-  playbackActiveNodes.set(d.id, node)
-
-  const { x, y, opacity } = getRenderState(d, time)
-  node.style.transform = buildTransform(d, x, y)
-  node.style.opacity = String(opacity)
-}
-
-function clearPlaybackNodes() {
-  Array.from(playbackActiveNodes.keys()).forEach((danmakuId) => {
-    recyclePlaybackNode(danmakuId)
-  })
-  playbackVisibleDanmakus = []
-}
-
-function rebuildPlaybackNodes(time: number) {
-  clearPlaybackNodes()
-  playbackBuffer = getEffectivePlaybackBuffer()
-
-  for (let index = 0; index < playbackBuffer.length; index += 1) {
-    const danmaku = playbackBuffer[index]
-    if (!isVisibleAtTime(danmaku, time) || !shouldRenderDanmaku(danmaku)) {
-      continue
-    }
-
-    playbackVisibleDanmakus.push(danmaku)
-    mountPlaybackDanmaku(danmaku, index, time)
-  }
-
-  playbackNextStartIndex = 0
-  while (
-    playbackNextStartIndex < playbackBuffer.length &&
-    playbackBuffer[playbackNextStartIndex].startTime <= time
-  ) {
-    playbackNextStartIndex += 1
-  }
-
-  playbackLastTime = time
-  playbackResyncRequested = false
-}
-
-function syncPlaybackVisibility(time: number) {
-  if (playbackResyncRequested || time < playbackLastTime) {
-    rebuildPlaybackNodes(time)
-    return
-  }
-
-  const nextVisibleDanmakus: DanmakuItem[] = []
-  playbackVisibleDanmakus.forEach((d: DanmakuItem) => {
-    if (isVisibleAtTime(d, time) && shouldRenderDanmaku(d)) {
-      nextVisibleDanmakus.push(d)
-      return
-    }
-
-    recyclePlaybackNode(d.id)
-  })
-  playbackVisibleDanmakus = nextVisibleDanmakus
-
-  while (
-    playbackNextStartIndex < playbackBuffer.length &&
-    playbackBuffer[playbackNextStartIndex].startTime <= time
-  ) {
-    const danmaku = playbackBuffer[playbackNextStartIndex]
-    if (isVisibleAtTime(danmaku, time) && shouldRenderDanmaku(danmaku)) {
-      mountPlaybackDanmaku(danmaku, playbackNextStartIndex, time)
-      playbackVisibleDanmakus.push(danmaku)
-    }
-
-    playbackNextStartIndex += 1
-  }
-
-  playbackLastTime = time
-}
-
-function applyPlaybackStyles(time: number) {
-  playbackVisibleDanmakus.forEach((d: DanmakuItem) => {
-    const element = playbackActiveNodes.get(d.id)
-    if (!element) {
-      return
-    }
-
-    const { x, y, opacity } = getRenderState(d, time)
-    element.style.transform = buildTransform(d, x, y)
-    element.style.opacity = String(opacity)
-  })
-}
-
-function playbackTick() {
-  if (!store.playing || !isAggressivePlaybackActive.value) {
-    playbackFrameId = null
-    return
-  }
-
-  const time = store.currentTime
-  syncPlaybackVisibility(time)
-  applyPlaybackStyles(time)
-  playbackFrameId = requestAnimationFrame(playbackTick)
-}
-
-function startPlaybackMode() {
-  if (playbackFrameId !== null) {
-    cancelAnimationFrame(playbackFrameId)
-  }
-
-  rebuildPlaybackNodes(store.currentTime)
-  playbackFrameId = requestAnimationFrame(playbackTick)
-}
-
-function stopPlaybackMode() {
-  if (playbackFrameId !== null) {
-    cancelAnimationFrame(playbackFrameId)
-    playbackFrameId = null
-  }
-
-  clearPlaybackNodes()
-  playbackNextStartIndex = 0
-  playbackLastTime = renderTime.value
-  playbackResyncRequested = false
-  syncStandardRenderList(renderTime.value)
-}
-
-watch(isAggressivePlaybackActive, (enabled) => {
-  if (enabled) {
-    startPlaybackMode()
-    return
-  }
-
-  stopPlaybackMode()
-}, { immediate: true })
 
 async function runToolbarMeasure(detail: ToolbarMeasureEventDetail) {
   if (detail.requests.length === 0) {
@@ -754,7 +656,7 @@ async function runToolbarMeasure(detail: ToolbarMeasureEventDetail) {
         width: boundingWidth,
         height: boundingHeight,
         rawWidth: originW,
-        rawHeight: originH
+        rawHeight: originH,
       }
     })
 
@@ -770,10 +672,7 @@ async function runToolbarMeasure(detail: ToolbarMeasureEventDetail) {
 function handleToolbarMeasure(event: Event) {
   const customEvent = event as CustomEvent<ToolbarMeasureEventDetail>
   const detail = customEvent.detail
-
-  if (!detail) {
-    return
-  }
+  if (!detail) return
 
   measureQueue = measureQueue
     .then(() => runToolbarMeasure(detail))
@@ -796,50 +695,185 @@ function handleTabKeyPress(event: KeyboardEvent) {
 
   if (event.key === 'Tab' && event.shiftKey) {
     event.preventDefault()
-    updateBuffer(store.currentTime)
-    console.log('[DanmakuLayer] 快捷键：手动触发缓冲池重构')
+    forceRefreshPreview(store.currentTime)
+    console.log('[DanmakuLayer] 快捷键：手动刷新渲染索引与纹理缓存')
   }
 }
 
 function handleUpdateBufferRequest(event: Event) {
   const customEvent = event as CustomEvent<{ time?: number }>
   const nextTime = customEvent.detail?.time
-  updateBuffer(typeof nextTime === 'number' && Number.isFinite(nextTime) ? nextTime : renderTime.value)
+  indexDirty = true
+  if (isSnapshotRender.value) {
+    syncSnapshotList()
+    return
+  }
+  cancelPendingRender()
+  renderPreviewNow(typeof nextTime === 'number' && Number.isFinite(nextTime) ? nextTime : store.currentTime, false)
 }
 
 function handleDanmakuVisibilityRequest(event: Event) {
-  const customEvent = event as CustomEvent<DanmakuVisibilityMode | null>
+  const customEvent = event as CustomEvent<PreviewVisibilityMode>
   selectionVisibilityMode.value = customEvent.detail
 }
 
+// Snapshot render watcher (used only by VideoExportRenderWindow / renderAt)
+watch(
+  [() => props.renderTimeMs, () => props.renderDanmakus],
+  () => {
+    if (isSnapshotRender.value) {
+      cancelPendingRender()
+      syncSnapshotList()
+      return
+    }
+    viewportDirty = true
+    renderPreviewNow(store.currentTime, false)
+  },
+  { immediate: true }
+)
+
+// Shallow / revision-based data invalidation (zero deep Proxy traversal)
+watch(
+  [() => store.danmakusRevision, () => store.danmakus, () => store.danmakus.length],
+  () => {
+    if (isSnapshotRender.value) return
+    indexDirty = true
+    schedulePreviewRender()
+  }
+)
+
+watch(
+  () => store.importTimestamp,
+  (newTimestamp) => {
+    if (newTimestamp > 0) {
+      forceRefreshPreview(store.currentTime)
+    }
+  }
+)
+
+watch(
+  () => store.timelineDragPreview,
+  (next, prev) => {
+    if (isSnapshotRender.value) return
+    if (!next && prev) {
+      indexDirty = true
+      cancelPendingRender()
+      renderPreviewNow(store.currentTime, false)
+      return
+    }
+    cancelPendingRender()
+    renderPreviewNow(store.currentTime, false)
+  }
+)
+
+watch(selectionVisibilityMode, () => {
+  if (isSnapshotRender.value) return
+  cancelPendingRender()
+  renderPreviewNow(store.currentTime, false)
+})
+
+watch(
+  () => store.selectedIds.join('\0'),
+  () => {
+    if (isSnapshotRender.value || !selectionVisibilityMode.value) {
+      return
+    }
+    cancelPendingRender()
+    renderPreviewNow(store.currentTime, false)
+  }
+)
+
+watch(
+  [() => store.screenWidth, () => store.screenHeight, () => store.screenScale, () => store.screenRecordingMode],
+  () => {
+    if (isSnapshotRender.value) return
+    viewportDirty = true
+    schedulePreviewRender()
+  }
+)
+
+watch(
+  glCanvasRef,
+  (canvas) => {
+    if (!isMounted) return
+    if (canvas && shouldMountWebglCanvas.value) {
+      initWebglRenderer(canvas)
+    } else {
+      detachWebglCanvas()
+    }
+    if (!isSnapshotRender.value) {
+      cancelPendingRender()
+      renderPreviewNow(store.currentTime, false)
+    }
+  }
+)
+
+watch(
+  () => store.previewRenderer,
+  (mode) => {
+    if (!isMounted || isSnapshotRender.value) return
+    if (mode === 'dom') {
+      detachWebglCanvas()
+      cancelPendingRender()
+      renderPreviewNow(store.currentTime, false)
+      return
+    }
+    void nextTick(() => {
+      if (!isMounted || isSnapshotRender.value) return
+      if (glCanvasRef.value && !glRenderer) {
+        initWebglRenderer(glCanvasRef.value)
+      }
+      cancelPendingRender()
+      renderPreviewNow(store.currentTime, false)
+    })
+  }
+)
+
 onMounted(() => {
+  isMounted = true
   window.addEventListener(TOOLBAR_MEASURE_EVENT, handleToolbarMeasure as EventListener)
   window.addEventListener(DANMAKU_VISIBILITY_EVENT, handleDanmakuVisibilityRequest as EventListener)
   window.addEventListener('keydown', handleTabKeyPress)
   window.addEventListener('danmaku-update-buffer', handleUpdateBufferRequest as EventListener)
-  if (isAggressivePlaybackActive.value && playbackFrameId === null) {
-    startPlaybackMode()
+  window.addEventListener('resize', handleViewportResize)
+  document.fonts?.addEventListener?.('loadingdone', handleFontsLoaded)
+  document.fonts?.ready?.then(() => {
+    handleFontsLoaded()
+  }).catch(() => undefined)
+
+  if (shouldMountWebglCanvas.value) {
+    initWebglRenderer(glCanvasRef.value)
+  }
+
+  unsubscribePlaybackTick = subscribePlaybackTick((timeMs, isSeek) => {
+    if (isSnapshotRender.value) return
+    cancelPendingRender()
+    renderPreviewNow(timeMs, !isSeek && store.playing)
+  })
+
+  if (!isSnapshotRender.value) {
+    renderPreviewNow(store.currentTime, false)
   }
 })
 
 onBeforeUnmount(() => {
-  if (editTimeout) {
-    clearTimeout(editTimeout)
-    editTimeout = null
-  }
+  isMounted = false
+  cancelPendingRender()
+  unsubscribePlaybackTick?.()
+  unsubscribePlaybackTick = null
 
-  if (playbackFrameId !== null) {
-    cancelAnimationFrame(playbackFrameId)
-    playbackFrameId = null
-  }
+  detachWebglCanvas()
 
-  clearPlaybackNodes()
-  playbackNodePool.length = 0
+  clearFallbackNodes()
+  fallbackNodePool.length = 0
   ghostElements.clear()
+
   window.removeEventListener(TOOLBAR_MEASURE_EVENT, handleToolbarMeasure as EventListener)
   window.removeEventListener(DANMAKU_VISIBILITY_EVENT, handleDanmakuVisibilityRequest as EventListener)
   window.removeEventListener('keydown', handleTabKeyPress)
   window.removeEventListener('danmaku-update-buffer', handleUpdateBufferRequest as EventListener)
+  window.removeEventListener('resize', handleViewportResize)
+  document.fonts?.removeEventListener?.('loadingdone', handleFontsLoaded)
 })
 </script>
 
@@ -854,6 +888,23 @@ onBeforeUnmount(() => {
   perspective: 500px;
 }
 
+.webglLayer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.domFallbackLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+  perspective: 500px;
+}
+
 .ghostLayer {
   position: absolute;
   inset: 0;
@@ -861,19 +912,6 @@ onBeforeUnmount(() => {
   perspective: 500px;
   visibility: hidden;
   overflow: visible;
-}
-
-.playbackLayer {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  visibility: hidden;
-  overflow: visible;
-  perspective: 500px;
-}
-
-.playbackLayer.active {
-  visibility: visible;
 }
 
 .danmaku {

@@ -36,18 +36,30 @@ fn default_true() -> bool {
     true
 }
 
+fn default_preview_renderer() -> String {
+    "webgl".to_string()
+}
+
+fn normalize_preview_renderer(value: &str) -> String {
+    match value {
+        "dom" => "dom".to_string(),
+        _ => "webgl".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GlobalSettings {
     pub(crate) playhead_step_ms: f64,
     pub(crate) danmaku_duration: DanmakuDurationSettings,
-    pub(crate) aggressive_optimization: bool,
     #[serde(default)]
     pub(crate) selected_danmaku_template_name: Option<String>,
     #[serde(default)]
     pub(crate) replace_default_danmaku_with_template: bool,
     #[serde(default = "default_true")]
     pub(crate) use_webgl_video_export: bool,
+    #[serde(default = "default_preview_renderer")]
+    pub(crate) preview_renderer: String,
 }
 
 impl Default for GlobalSettings {
@@ -55,10 +67,10 @@ impl Default for GlobalSettings {
         Self {
             playhead_step_ms: 16.666667,
             danmaku_duration: DanmakuDurationSettings::default(),
-            aggressive_optimization: false,
             selected_danmaku_template_name: None,
             replace_default_danmaku_with_template: false,
             use_webgl_video_export: true,
+            preview_renderer: default_preview_renderer(),
         }
     }
 }
@@ -141,6 +153,23 @@ fn with_app_config_lock<T>(
     }
 }
 
+fn read_and_clean_app_config(path: &Path) -> Result<(AppConfig, bool), String> {
+    let raw = read_json::<serde_json::Value>(path)?;
+    let has_legacy_aggressive = raw
+        .get("globalSettings")
+        .and_then(|value| value.as_object())
+        .is_some_and(|settings| settings.contains_key("aggressiveOptimization"));
+
+    let mut config: AppConfig = serde_json::from_value(raw)
+        .map_err(|error| format!("无法解析应用配置 {}: {error}", path.display()))?;
+    let normalized_renderer = normalize_preview_renderer(&config.global_settings.preview_renderer);
+    let renderer_changed = config.global_settings.preview_renderer != normalized_renderer;
+    config.global_settings.preview_renderer = normalized_renderer;
+    config.projects.sort();
+    config.projects.dedup();
+    Ok((config, has_legacy_aggressive || renderer_changed))
+}
+
 fn load_app_config_unlocked(app: &AppHandle) -> Result<AppConfig, String> {
     let path = app_config_path(app)?;
 
@@ -150,9 +179,10 @@ fn load_app_config_unlocked(app: &AppHandle) -> Result<AppConfig, String> {
         return Ok(config);
     }
 
-    let mut config = read_json::<AppConfig>(&path)?;
-    config.projects.sort();
-    config.projects.dedup();
+    let (config, needs_cleanup) = read_and_clean_app_config(&path)?;
+    if needs_cleanup {
+        save_app_config_unlocked(app, &config)?;
+    }
     Ok(config)
 }
 
@@ -312,7 +342,9 @@ pub(crate) async fn update_global_settings(
     tauri::async_runtime::spawn_blocking(move || {
         with_app_config_lock(&app, || {
             let mut config = load_app_config_unlocked(&app)?;
-            config.global_settings = settings;
+            let mut normalized = settings;
+            normalized.preview_renderer = normalize_preview_renderer(&normalized.preview_renderer);
+            config.global_settings = normalized;
             save_app_config_unlocked(&app, &config)
         })
     })
@@ -343,24 +375,64 @@ pub(crate) fn append_log(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fs_utils::unique_test_dir;
 
     #[test]
     fn global_settings_defaults_use_webgl_video_export_to_true_for_legacy_configs() {
         let legacy_json = r#"{
             "playheadStepMs": 16.666667,
             "danmakuDuration": { "mode": "ms", "value": 5000 },
-            "aggressiveOptimization": false
+            "aggressiveOptimization": true
         }"#;
         let parsed: GlobalSettings = serde_json::from_str(legacy_json).unwrap();
         assert!(parsed.use_webgl_video_export);
+        assert_eq!(parsed.preview_renderer, "webgl");
+        let reserialized = serde_json::to_value(&parsed).unwrap();
+        assert!(reserialized.get("aggressiveOptimization").is_none());
+        assert_eq!(reserialized.get("previewRenderer").and_then(|v| v.as_str()), Some("webgl"));
 
         let disabled_json = r#"{
             "playheadStepMs": 16.666667,
             "danmakuDuration": { "mode": "ms", "value": 5000 },
             "aggressiveOptimization": false,
-            "useWebglVideoExport": false
+            "useWebglVideoExport": false,
+            "previewRenderer": "dom"
         }"#;
         let disabled: GlobalSettings = serde_json::from_str(disabled_json).unwrap();
         assert!(!disabled.use_webgl_video_export);
+        assert_eq!(disabled.preview_renderer, "dom");
+    }
+
+    #[test]
+    fn read_and_clean_app_config_flags_and_strips_legacy_aggressive_optimization() {
+        let root = unique_test_dir("m7_editor_config_cleanup_test");
+        fs::create_dir_all(&root).unwrap();
+        let config_path = root.join(APP_CONFIG_FILE);
+
+        let legacy_config = r#"{
+            "version": "1.13.0",
+            "projects": [],
+            "globalSettings": {
+                "playheadStepMs": 20.0,
+                "danmakuDuration": { "mode": "ms", "value": 1500 },
+                "aggressiveOptimization": true,
+                "useWebglVideoExport": true
+            }
+        }"#;
+        fs::write(&config_path, legacy_config).unwrap();
+
+        let (config, needs_cleanup) = read_and_clean_app_config(&config_path).unwrap();
+        assert!(needs_cleanup);
+        assert_eq!(config.global_settings.playhead_step_ms, 20.0);
+        assert_eq!(config.global_settings.danmaku_duration.value, 1500.0);
+
+        write_json(&config_path, &config).unwrap();
+        let (_, needs_cleanup_after) = read_and_clean_app_config(&config_path).unwrap();
+        assert!(!needs_cleanup_after);
+
+        let raw_after = fs::read_to_string(&config_path).unwrap();
+        assert!(!raw_after.contains("aggressiveOptimization"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

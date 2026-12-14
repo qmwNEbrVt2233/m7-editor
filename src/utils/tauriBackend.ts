@@ -50,16 +50,18 @@ export type FileSystemState = {
   globalSettings: GlobalSettings
 }
 
+export type PreviewRendererMode = 'webgl' | 'dom'
+
 export type GlobalSettings = {
   playheadStepMs: number
   danmakuDuration: {
     mode: 'ms' | 'multiplier'
     value: number
   }
-  aggressiveOptimization: boolean
   selectedDanmakuTemplateName?: string | null
   replaceDefaultDanmakuWithTemplate?: boolean
   useWebglVideoExport?: boolean
+  previewRenderer?: PreviewRendererMode
 }
 
 export type FolderProjectPayload = {

@@ -105,7 +105,7 @@ const timelineHeight = ref(computeDefaultTimelineHeight())
 const screenScaleBeforeRecording = ref(store.screenScale)
 const currentTimeBeforeRecording = ref(store.currentTime)
 const timeLineOffsetBeforeRecording = ref(store.timelineOffset)
-const aggressiveOptimizationBeforeRecording = ref(store.aggressiveOptimization)
+const playbackRateBeforeRecording = ref(store.playbackRate)
 const H_LONG_PRESS_MS = 150
 const DANMAKU_VISIBILITY_EVENT = 'danmaku-selection-visibility'
 
@@ -639,7 +639,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     const confirmed = await notice.confirm('确定要退出屏幕录制模式吗？')
     if (confirmed) {
       store.screenRecordingMode = false
-      store.aggressiveOptimization = aggressiveOptimizationBeforeRecording.value
+      store.setPlaybackRate(playbackRateBeforeRecording.value)
       store.screenScale = screenScaleBeforeRecording.value
       store.setTime(currentTimeBeforeRecording.value)
       store.timelineOffset = timeLineOffsetBeforeRecording.value
@@ -711,11 +711,11 @@ async function handleKeyDown(e: KeyboardEvent) {
       screenScaleBeforeRecording.value = store.screenScale
       currentTimeBeforeRecording.value = store.currentTime
       timeLineOffsetBeforeRecording.value = store.timelineOffset
-      aggressiveOptimizationBeforeRecording.value = store.aggressiveOptimization
+      playbackRateBeforeRecording.value = store.playbackRate
       store.showCreationTools = false
       help.hide()
       store.screenRecordingMode = true
-      store.aggressiveOptimization = true
+      store.setPlaybackRate(1)
     }
     store.setTime(0)
     store.screenScale = computeRecordingScreenScale()

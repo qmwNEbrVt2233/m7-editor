@@ -51,6 +51,7 @@ import {
   type EditFolderProjectInput,
   type FileSystemState,
   type GlobalSettings,
+  type PreviewRendererMode,
   type FolderProjectConfig,
   type FolderProjectPayload,
   type ProjectPathCheck,
@@ -167,6 +168,45 @@ let playbackAnchorPerfMs = 0
 let playheadMoveTimer: ReturnType<typeof setTimeout> | null = null
 let creationPresetsLoadPromise: Promise<void> | null = null
 const deferredRevokeBlobUrls = new Set<string>()
+
+export const MIN_PLAYBACK_RATE = 0.25
+export const MAX_PLAYBACK_RATE = 4
+
+export function clampPlaybackRate(rate: number): number {
+  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) {
+    return 1
+  }
+  return Math.max(MIN_PLAYBACK_RATE, Math.min(MAX_PLAYBACK_RATE, Math.round(rate * 100) / 100))
+}
+
+export type PlaybackTickListener = (timeMs: number, isSeek: boolean) => void
+const playbackTickListeners = new Set<PlaybackTickListener>()
+
+export function subscribePlaybackTick(listener: PlaybackTickListener): () => void {
+  playbackTickListeners.add(listener)
+  return () => {
+    playbackTickListeners.delete(listener)
+  }
+}
+
+function notifyPlaybackTick(timeMs: number, isSeek: boolean) {
+  for (const listener of playbackTickListeners) {
+    listener(timeMs, isSeek)
+  }
+}
+
+const MEDIA_PREFS_STORAGE_KEY = 'm7-editor-media-prefs'
+
+function readSavedPlaybackRate(): number {
+  try {
+    const raw = localStorage.getItem(MEDIA_PREFS_STORAGE_KEY)
+    if (!raw) return 1
+    const parsed = JSON.parse(raw) as { playbackRate?: unknown }
+    return typeof parsed?.playbackRate === 'number' ? clampPlaybackRate(parsed.playbackRate) : 1
+  } catch {
+    return 1
+  }
+}
 
 function revokeBlobUrlSafely(url: string) {
   if (!url || !url.startsWith('blob:')) return
@@ -547,11 +587,34 @@ function writeLocalDanmakuTemplates(templates: DanmakuTemplateRecord[]) {
 
 function readLocalGlobalSettings(): Partial<GlobalSettings> {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(GLOBAL_SETTINGS_STORAGE_KEY) || '{}')
+    const raw = localStorage.getItem(GLOBAL_SETTINGS_STORAGE_KEY)
+    const parsed: unknown = JSON.parse(raw || '{}')
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    const settings = parsed as Partial<GlobalSettings>
+    const record = parsed as Record<string, unknown>
+    let needsCleanup = false
+    if ('aggressiveOptimization' in record) {
+      delete record.aggressiveOptimization
+      needsCleanup = true
+    }
+    const settings = record as Partial<GlobalSettings>
     if (typeof settings.replaceDefaultDanmakuWithTemplate !== 'boolean') {
-      settings.replaceDefaultDanmakuWithTemplate = localStorage.getItem(LEGACY_TEMPLATE_REPLACEMENT_KEY) === 'true'
+      const legacyFlag = localStorage.getItem(LEGACY_TEMPLATE_REPLACEMENT_KEY)
+      settings.replaceDefaultDanmakuWithTemplate = legacyFlag === 'true'
+      if (legacyFlag !== null) {
+        try {
+          localStorage.removeItem(LEGACY_TEMPLATE_REPLACEMENT_KEY)
+        } catch {
+          // ignore
+        }
+        needsCleanup = true
+      }
+    }
+    if (needsCleanup && raw !== null) {
+      try {
+        localStorage.setItem(GLOBAL_SETTINGS_STORAGE_KEY, JSON.stringify(record))
+      } catch {
+        // 忽略存储配额错误
+      }
     }
     return settings
   } catch {
@@ -583,12 +646,12 @@ function buildLocalGlobalSettings(): GlobalSettings {
       mode,
       value: durationValue
     },
-    aggressiveOptimization: Boolean(saved.aggressiveOptimization),
     selectedDanmakuTemplateName: saved.selectedDanmakuTemplateName || null,
     replaceDefaultDanmakuWithTemplate: Boolean(saved.replaceDefaultDanmakuWithTemplate),
     useWebglVideoExport: typeof saved.useWebglVideoExport === 'boolean'
       ? saved.useWebglVideoExport
-      : true
+      : true,
+    previewRenderer: saved.previewRenderer === 'dom' ? 'dom' : 'webgl'
   }
 }
 
@@ -784,13 +847,16 @@ export const useEditorStore = defineStore('editor', {
       mediaFilePath: '',
 
       danmakus: defaultDanmakus,
+      danmakusRevision: 0,
       selectedIds: [] as string[],
       currentTime: 0,
+      seekVersion: 0,
       timelineScale: initialTimelineScale,
       timelineOffset: 0,
       timelineScrollTop: 0,
       playing: false,
-      aggressiveOptimization: savedGlobalSettings?.aggressiveOptimization ?? false,
+      playbackRate: readSavedPlaybackRate(),
+      previewRenderer: (savedGlobalSettings?.previewRenderer === 'dom' ? 'dom' : 'webgl') as PreviewRendererMode,
       // 屏幕录制模式
       screenRecordingMode: false,
       // 快捷键配置：播放头移动的步长（毫秒）
@@ -941,6 +1007,7 @@ export const useEditorStore = defineStore('editor', {
               return { ...draft, id }
             })
             this.danmakus.push(...created)
+            this.markDanmakusDirty()
             this.selectedIds = created.map((item) => item.id)
             historyManager.recordSnapshot(this.danmakus, `MCP 创建弹幕${created.length}条`, true)
           }
@@ -966,6 +1033,7 @@ export const useEditorStore = defineStore('editor', {
           if (found.length !== requested.size) throw new Error('指定的部分弹幕不存在，未删除任何弹幕')
           historyManager.ensureBaseline(this.danmakus, 'MCP 删除前的状态')
           this.danmakus = this.danmakus.filter((item: DanmakuItem) => !requested.has(item.id))
+          this.markDanmakusDirty()
           this.selectedIds = this.selectedIds.filter((id: string) => !requested.has(id))
           historyManager.recordSnapshot(this.danmakus, `MCP 删除弹幕${found.length}条`, true)
           return {
@@ -1038,6 +1106,7 @@ export const useEditorStore = defineStore('editor', {
           historyManager.ensureBaseline(this.danmakus)
           historyManager.recordSnapshot(this.danmakus, '统一 API 操作前的编辑', true)
           this.danmakus = outcome.danmakus
+          this.markDanmakusDirty()
           historyManager.recordSnapshot(this.danmakus, outcome.historyLabel || `字段更新：${field}`, true)
           const fieldsToCheck = outcome.changedFields?.length
             ? outcome.changedFields
@@ -2229,8 +2298,9 @@ export const useEditorStore = defineStore('editor', {
       this.pausePlayback()
       this._clearPendingEditTimers()
       this.danmakus = danmakus
+      this.markDanmakusDirty()
       this.selectedIds = []
-      this.currentTime = 0
+      this.setTime(0)
 
       await this.enterSingleFileMode(false)
       historyManager.clear()
@@ -2301,14 +2371,34 @@ export const useEditorStore = defineStore('editor', {
       })
     },
 
+    markDanmakusDirty() {
+      this.danmakusRevision += 1
+    },
+
     setTime(time: number) {
       if (typeof time !== 'number' || !Number.isFinite(time)) return
       const nextTime = Math.max(0, time)
       this.currentTime = nextTime
+      this.seekVersion += 1
       if (this.playing) {
         playbackAnchorTimeMs = nextTime
         playbackAnchorPerfMs = performance.now()
       }
+      notifyPlaybackTick(nextTime, true)
+    },
+
+    setPlaybackRate(rate: number) {
+      if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) return
+      const clamped = clampPlaybackRate(rate)
+      if (this.playing) {
+        const now = performance.now()
+        const prevRate = Number.isFinite(this.playbackRate) && this.playbackRate > 0 ? this.playbackRate : 1
+        const liveTime = Math.max(0, playbackAnchorTimeMs + (now - playbackAnchorPerfMs) * prevRate)
+        playbackAnchorTimeMs = liveTime
+        playbackAnchorPerfMs = now
+        this.currentTime = liveTime
+      }
+      this.playbackRate = clamped
     },
 
     applyGlobalSettings(settings: GlobalSettings) {
@@ -2322,12 +2412,12 @@ export const useEditorStore = defineStore('editor', {
           value: typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 1000
         }
       }
-      this.aggressiveOptimization = Boolean(settings.aggressiveOptimization)
       this.selectedDanmakuTemplateName = settings.selectedDanmakuTemplateName || ''
       this.replaceDefaultDanmakuWithTemplate = settings.replaceDefaultDanmakuWithTemplate || false
       this.useWebglVideoExport = typeof settings.useWebglVideoExport === 'boolean'
         ? settings.useWebglVideoExport
         : true
+      this.previewRenderer = settings.previewRenderer === 'dom' ? 'dom' : 'webgl'
       this.globalSettingsLoaded = true
       if (this.danmakuTemplatesLoaded && !this.danmakuTemplates.some(
         (template) => template.name === this.selectedDanmakuTemplateName
@@ -2341,10 +2431,10 @@ export const useEditorStore = defineStore('editor', {
       const settings: GlobalSettings = {
         playheadStepMs: this.playheadStepMs,
         danmakuDuration: { ...this.danmakuDuration },
-        aggressiveOptimization: this.aggressiveOptimization,
         selectedDanmakuTemplateName: this.selectedDanmakuTemplateName || null,
         replaceDefaultDanmakuWithTemplate: this.replaceDefaultDanmakuWithTemplate,
-        useWebglVideoExport: this.useWebglVideoExport
+        useWebglVideoExport: this.useWebglVideoExport,
+        previewRenderer: this.previewRenderer
       }
 
       if (isTauriRuntime()) {
@@ -2393,20 +2483,24 @@ export const useEditorStore = defineStore('editor', {
           media.readyState >= 2 &&
           Number.isFinite(media.currentTime)
         )
-        const rate = mediaPlaying && media && Number.isFinite(media.playbackRate) && media.playbackRate > 0
-          ? media.playbackRate
+        const rate = Number.isFinite(this.playbackRate) && this.playbackRate > 0
+          ? this.playbackRate
           : 1
         let nextTime = playbackAnchorTimeMs + (now - playbackAnchorPerfMs) * rate
         if (mediaPlaying && media) {
           const mediaTimeMs = media.currentTime * 1000
           const drift = mediaTimeMs - nextTime
-          if (Math.abs(drift) > 40 && Math.abs(drift) < 500) {
+          const minDriftMs = Math.max(25, 40 * rate)
+          const maxDriftMs = Math.max(500, 500 * rate)
+          if (Math.abs(drift) > minDriftMs && Math.abs(drift) < maxDriftMs) {
             playbackAnchorTimeMs = mediaTimeMs
             playbackAnchorPerfMs = now
             nextTime = mediaTimeMs
           }
         }
-        this.currentTime = Math.max(0, nextTime)
+        const clampedTime = Math.max(0, nextTime)
+        this.currentTime = clampedTime
+        notifyPlaybackTick(clampedTime, false)
         playbackRafId = requestAnimationFrame(loop)
       }
       playbackRafId = requestAnimationFrame(loop)
@@ -2732,6 +2826,7 @@ export const useEditorStore = defineStore('editor', {
 
     _applyDeepPatch(id: string, obj: any, patch: any) {
       this._mergePatchObject(obj, patch)
+      this.markDanmakusDirty()
       this._schedulePatchCommit(id, patch)
     },
 
@@ -2740,6 +2835,7 @@ export const useEditorStore = defineStore('editor', {
       if (!d) return
 
       this._mergePatchObject(d, patch)
+      this.markDanmakusDirty()
       this._schedulePatchCommit(id, patch)
     },
 
@@ -2754,6 +2850,7 @@ export const useEditorStore = defineStore('editor', {
         }
       })
       if (lastUpdatedId !== null) {
+        this.markDanmakusDirty()
         this._schedulePatchCommit(lastUpdatedId, patch)
       }
     },
@@ -2990,6 +3087,7 @@ export const useEditorStore = defineStore('editor', {
     // 工程参数加载
     async applyProject(project: any, isEditing = false, preserveCurrentMedia = false) {
       this.danmakus = Array.isArray(project?.danmakus) ? project.danmakus : []
+      this.markDanmakusDirty()
       if (!isEditing) {
         this.selectedIds = []
       }
@@ -3131,13 +3229,15 @@ export const useEditorStore = defineStore('editor', {
       this.maxLayers = Math.max(normalized, minimumAllowed)
     },
 
-    setAggressiveOptimization(enabled: boolean) {
-      this.aggressiveOptimization = enabled
+    setUseWebglVideoExport(enabled: boolean) {
+      this.useWebglVideoExport = enabled
       this.persistGlobalSettings()
     },
 
-    setUseWebglVideoExport(enabled: boolean) {
-      this.useWebglVideoExport = enabled
+    setPreviewRenderer(mode: PreviewRendererMode) {
+      const normalized: PreviewRendererMode = mode === 'dom' ? 'dom' : 'webgl'
+      if (this.previewRenderer === normalized) return
+      this.previewRenderer = normalized
       this.persistGlobalSettings()
     },
 
@@ -3310,6 +3410,7 @@ export const useEditorStore = defineStore('editor', {
 
       // 添加弹幕
       this.danmakus.push(newDanmaku)
+      this.markDanmakusDirty()
 
       // 清空选择，并将新弹幕ID加入选择
       this.selectedIds = [newDanmaku.id]
@@ -3797,6 +3898,7 @@ export const useEditorStore = defineStore('editor', {
       this.adjustStartTimesForDanmakus(danmakusToAdd, targetStartTime)
       this.assignLayersForDanmakusSequentially(danmakusToAdd)
       this.danmakus.push(...danmakusToAdd)
+      this.markDanmakusDirty()
       this.selectedIds = danmakusToAdd.map((danmaku) => danmaku.id)
       historyManager.recordSnapshot(this.danmakus, `${historyLabel}${danmakusToAdd.length}条`, true)
       return danmakusToAdd
@@ -3819,6 +3921,7 @@ export const useEditorStore = defineStore('editor', {
       const nextDanmakus = this.danmakus.filter((d: DanmakuItem) => !deleteSet.has(d.id))
       const deletedCount = this.danmakus.length - nextDanmakus.length
       this.danmakus = nextDanmakus
+      this.markDanmakusDirty()
       this.selectedIds = []
 
       if (deletedCount === 0) return
@@ -3910,10 +4013,10 @@ export const useEditorStore = defineStore('editor', {
         const { delay, moveDuration, easing } = d.animation
 
         let progress = 0
-        if (moveDuration <= 0) {
-          progress = 1
-        } else if (t <= delay) {
+        if (t < delay) {
           progress = 0
+        } else if (moveDuration <= 0) {
+          progress = 1
         } else {
           progress = (t - delay) / moveDuration
         }
@@ -4082,6 +4185,7 @@ export const useEditorStore = defineStore('editor', {
       const result = historyManager.undo()
       if (result) {
         this.danmakus = result.danmakus
+        this.markDanmakusDirty()
         this.selectedIds = result.selectedIds
       }
     },
@@ -4094,6 +4198,7 @@ export const useEditorStore = defineStore('editor', {
       const result = historyManager.redo()
       if (result) {
         this.danmakus = result.danmakus
+        this.markDanmakusDirty()
         this.selectedIds = result.selectedIds
       }
     },
@@ -4165,6 +4270,7 @@ export const useEditorStore = defineStore('editor', {
         const currentLayer = Number.isFinite(danmaku.layer) ? danmaku.layer : 0
         danmaku.layer = Math.max(0, Math.min(maxLayers - 1, currentLayer + appliedDelta))
       })
+      this.markDanmakusDirty()
 
       // 防抖处理：清除之前的计时器，设置新的500ms延迟
       if (this._moveSelectedLayersDebounceTimer) {

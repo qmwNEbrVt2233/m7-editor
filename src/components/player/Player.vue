@@ -11,16 +11,47 @@
         @volumechange="onMediaVolumeChange"
         @ratechange="onMediaRateChange"
       />
-      <DanmakuLayer :render-time-ms="exportTimeMs" :render-danmakus="exportDanmakus" />
+      <DanmakuLayer
+        :render-time-ms="exportTimeMs"
+        :render-danmakus="exportDanmakus"
+        :prefer-dom="exportLayout"
+      />
     </div>
 
     <div v-if="!store.screenRecordingMode && !exportLayout" class="media-info" :style="mediaInfoStyle">
-      <span v-if="store.mediaUrl && store.playing">
+      <span v-show="store.mediaUrl && store.playing">
         媒体时长: {{ formatTime(store.mediaDuration) }}
       </span>
-      <span v-else>
-        当前时间: {{ Math.round(Number.isFinite(store.currentTime) ? store.currentTime : 0) }}
+      <span v-show="!(store.mediaUrl && store.playing)">
+        当前时间: <span ref="currentTimeTextRef">{{ initialRoundedTime }}</span>
       </span>
+      <div class="media-speed-controls">
+        <button
+          type="button"
+          class="media-audio-btn"
+          :class="{ active: store.playbackRate !== 1 }"
+          :title="store.playbackRate === 1 ? '当前播放倍速 1x' : '点击恢复 1x 倍速'"
+          @click="resetPlaybackRate($event)"
+        >
+          倍速
+        </button>
+        <select
+          class="media-speed-select"
+          :class="{ active: store.playbackRate !== 1 }"
+          :value="String(store.playbackRate)"
+          aria-label="播放倍速"
+          title="调整预览播放倍速"
+          @change="onPlaybackRateSelectChange"
+        >
+          <option
+            v-for="rate in playbackRateOptions"
+            :key="rate"
+            :value="String(rate)"
+          >
+            {{ formatPlaybackRate(rate) }}
+          </option>
+        </select>
+      </div>
       <div v-if="store.mediaUrl" class="media-audio-controls">
         <button
           type="button"
@@ -47,13 +78,18 @@
 </template>
 
 <script setup lang="ts">
-import { useEditorStore } from '@/store/editor'
+import {
+  clampPlaybackRate,
+  subscribePlaybackTick,
+  useEditorStore
+} from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import DanmakuLayer from './DanmakuLayer.vue'
 import { ref, watch, onMounted, onBeforeUnmount, nextTick, computed } from 'vue'
 import type { DanmakuItem } from '@/core/danmaku'
 
 const MEDIA_PREFS_STORAGE_KEY = 'm7-editor-media-prefs'
+const DEFAULT_PLAYBACK_RATE_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const
 
 type MediaPrefs = {
   muted: boolean
@@ -69,8 +105,8 @@ function loadMediaPrefs(): MediaPrefs {
     const volume = typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
       ? Math.max(0, Math.min(1, parsed.volume))
       : 1
-    const playbackRate = typeof parsed.playbackRate === 'number' && Number.isFinite(parsed.playbackRate)
-      ? Math.max(0.25, Math.min(4, parsed.playbackRate))
+    const playbackRate = typeof parsed.playbackRate === 'number'
+      ? clampPlaybackRate(parsed.playbackRate)
       : 1
     return {
       muted: Boolean(parsed.muted),
@@ -98,7 +134,7 @@ const props = withDefaults(defineProps<{ exportLayout?: boolean; resolveMedia?: 
 })
 const mediaRef = ref<HTMLMediaElement | null>(null)
 const screenRef = ref<HTMLDivElement | null>(null)
-const previousCurrentTime = ref(store.currentTime)
+const currentTimeTextRef = ref<HTMLSpanElement | null>(null)
 const exportTimeMs = ref<number | null>(null)
 const exportDanmakus = ref<DanmakuItem[] | undefined>(undefined)
 const viewportWidth = ref(window.innerWidth)
@@ -106,8 +142,29 @@ const viewportHeight = ref(window.innerHeight)
 const initialPrefs = props.exportLayout ? { muted: false, volume: 1, playbackRate: 1 } : loadMediaPrefs()
 const mediaMuted = ref(initialPrefs.muted)
 const mediaVolume = ref(initialPrefs.volume)
-const mediaPlaybackRate = ref(initialPrefs.playbackRate)
+const initialRoundedTime = Math.round(Number.isFinite(store.currentTime) ? store.currentTime : 0)
+
 let applyingMediaPrefs = false
+let previousCurrentTime = store.currentTime
+let lastHandledSeekVersion = store.seekVersion
+let lastDisplayedRoundedTime = initialRoundedTime
+let unsubscribePlaybackTick: (() => void) | null = null
+
+if (!props.exportLayout && store.playbackRate !== initialPrefs.playbackRate) {
+  store.setPlaybackRate(initialPrefs.playbackRate)
+}
+
+const playbackRateOptions = computed(() => {
+  const current = store.playbackRate
+  if (DEFAULT_PLAYBACK_RATE_OPTIONS.some((option) => option === current)) {
+    return DEFAULT_PLAYBACK_RATE_OPTIONS
+  }
+  return [...DEFAULT_PLAYBACK_RATE_OPTIONS, current].sort((a, b) => a - b)
+})
+
+function formatPlaybackRate(rate: number): string {
+  return `${Number(rate.toFixed(2))}x`
+}
 
 const screenScale = computed(() => {
   const raw = Number.isFinite(store.screenScale) ? store.screenScale : 100
@@ -136,24 +193,33 @@ function handleViewportResize() {
   viewportHeight.value = window.innerHeight
 }
 
+function updateCurrentTimeDisplay(timeMs: number) {
+  const el = currentTimeTextRef.value
+  if (!el) return
+  const rounded = Math.round(Number.isFinite(timeMs) ? timeMs : 0)
+  if (rounded === lastDisplayedRoundedTime) return
+  lastDisplayedRoundedTime = rounded
+  el.textContent = String(rounded)
+}
+
 function applyPrefsToMediaElement(element: HTMLMediaElement | null) {
   if (!element || props.exportLayout || exportTimeMs.value !== null) return
   applyingMediaPrefs = true
   try {
     element.muted = mediaMuted.value
     element.volume = mediaVolume.value
-    element.playbackRate = mediaPlaybackRate.value
+    element.playbackRate = clampPlaybackRate(store.playbackRate)
   } finally {
     applyingMediaPrefs = false
   }
 }
 
 function persistCurrentMediaPrefs() {
-  if (props.exportLayout) return
+  if (props.exportLayout || store.screenRecordingMode) return
   saveMediaPrefs({
     muted: mediaMuted.value,
     volume: mediaVolume.value,
-    playbackRate: mediaPlaybackRate.value
+    playbackRate: clampPlaybackRate(store.playbackRate)
   })
 }
 
@@ -169,9 +235,29 @@ function onMediaRateChange() {
   const video = mediaRef.value
   if (!video || applyingMediaPrefs || props.exportLayout || exportTimeMs.value !== null) return
   if (Number.isFinite(video.playbackRate) && video.playbackRate > 0) {
-    mediaPlaybackRate.value = Math.max(0.25, Math.min(4, video.playbackRate))
+    const clamped = clampPlaybackRate(video.playbackRate)
+    if (store.playbackRate !== clamped) {
+      store.setPlaybackRate(clamped)
+    }
     persistCurrentMediaPrefs()
   }
+}
+
+function onPlaybackRateSelectChange(e: Event) {
+  const select = e.target as HTMLSelectElement
+  const nextRate = Number.parseFloat(select.value)
+  if (Number.isFinite(nextRate) && nextRate > 0) {
+    store.setPlaybackRate(nextRate)
+  }
+  select.blur()
+  window.setTimeout(() => select.blur(), 0)
+}
+
+function resetPlaybackRate(e: MouseEvent) {
+  if (store.playbackRate !== 1) {
+    store.setPlaybackRate(1)
+  }
+  ;(e.currentTarget as HTMLElement | null)?.blur()
 }
 
 function toggleMute(e: MouseEvent) {
@@ -223,9 +309,69 @@ function safePlayMedia(video: HTMLMediaElement) {
   })
 }
 
+function syncMediaForTime(currentTime: number, explicitSeekHint = false) {
+  if (!store.playing || !store.mediaUrl) {
+    updateCurrentTimeDisplay(currentTime)
+  }
+
+  const video = mediaRef.value
+  if (!video || !store.mediaUrl || exportTimeMs.value !== null) {
+    previousCurrentTime = currentTime
+    lastHandledSeekVersion = store.seekVersion
+    return
+  }
+
+  const timeDelta = currentTime - previousCurrentTime
+  previousCurrentTime = currentTime
+  const seekVersionChanged = store.seekVersion !== lastHandledSeekVersion
+  lastHandledSeekVersion = store.seekVersion
+
+  if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
+    return
+  }
+
+  const rate = clampPlaybackRate(store.playbackRate)
+  const targetSeconds = getClampedMediaSeconds(video, currentTime)
+  const mediaDelta = Math.abs(video.currentTime - targetSeconds)
+  const isSeek = !store.playing || explicitSeekHint || seekVersionChanged || timeDelta < 0
+
+  if (!store.playing) {
+    if (mediaDelta > 0.05) {
+      video.currentTime = targetSeconds
+    }
+    return
+  }
+
+  if (isAtOrPastMediaEnd(video, currentTime)) {
+    if (!video.paused) {
+      video.pause()
+    }
+    return
+  }
+
+  if (video.paused && !video.seeking) {
+    if (mediaDelta > 0.05) {
+      video.currentTime = targetSeconds
+    }
+    safePlayMedia(video)
+    return
+  }
+
+  const maxAllowedDriftSeconds = Math.max(0.25, 0.25 * rate)
+  if (isSeek && mediaDelta > 0.05) {
+    video.currentTime = targetSeconds
+  } else if (!video.seeking && mediaDelta > maxAllowedDriftSeconds) {
+    video.currentTime = targetSeconds
+  }
+}
+
 // 初始化视频元素引用，并在 Tauri 中恢复工程内记录的真实媒体路径
 onMounted(async () => {
   window.addEventListener('resize', handleViewportResize)
+  unsubscribePlaybackTick = subscribePlaybackTick((timeMs, isSeek) => {
+    syncMediaForTime(timeMs, isSeek)
+  })
+  updateCurrentTimeDisplay(store.currentTime)
   if (props.resolveMedia) {
     await store.resolveMediaPath()
   }
@@ -236,6 +382,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleViewportResize)
+  unsubscribePlaybackTick?.()
+  unsubscribePlaybackTick = null
   const currentMedia = mediaRef.value
   if (currentMedia) {
     currentMedia.pause()
@@ -250,53 +398,23 @@ watch(mediaRef, (element) => {
   store.setMediaElement(element)
 })
 
-// 监听currentTime变化，同步视频
 watch(
-  () => store.currentTime,
-  (currentTime) => {
-    const video = mediaRef.value
-    if (!video || !store.mediaUrl || exportTimeMs.value !== null) {
-      previousCurrentTime.value = currentTime
-      return
-    }
+  () => store.playbackRate,
+  () => {
+    if (props.exportLayout || exportTimeMs.value !== null) return
+    applyPrefsToMediaElement(mediaRef.value)
+    persistCurrentMediaPrefs()
+  }
+)
 
-    const timeDelta = currentTime - previousCurrentTime.value
-    previousCurrentTime.value = currentTime
-
-    if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
-      return
-    }
-
-    const targetSeconds = getClampedMediaSeconds(video, currentTime)
-    const mediaDelta = Math.abs(video.currentTime - targetSeconds)
-    const isSeek = !store.playing || timeDelta < 0 || Math.abs(timeDelta) > 100
-
-    if (!store.playing) {
-      if (mediaDelta > 0.05) {
-        video.currentTime = targetSeconds
-      }
-      return
-    }
-
-    if (isAtOrPastMediaEnd(video, currentTime)) {
-      if (!video.paused) {
-        video.pause()
-      }
-      return
-    }
-
-    if (video.paused && !video.seeking) {
-      if (mediaDelta > 0.05) {
-        video.currentTime = targetSeconds
-      }
-      safePlayMedia(video)
-      return
-    }
-
-    if (isSeek && mediaDelta > 0.05) {
-      video.currentTime = targetSeconds
-    } else if (!video.seeking && mediaDelta > 0.25) {
-      video.currentTime = targetSeconds
+watch(
+  () => store.screenRecordingMode,
+  (recording) => {
+    if (!recording) {
+      nextTick(() => {
+        lastDisplayedRoundedTime = -1
+        updateCurrentTimeDisplay(store.currentTime)
+      })
     }
   }
 )
@@ -305,10 +423,14 @@ watch(
 watch(
   () => store.playing,
   (isPlaying) => {
+    if (!isPlaying) {
+      updateCurrentTimeDisplay(store.currentTime)
+    }
     const video = mediaRef.value
     if (!video || !store.mediaUrl || exportTimeMs.value !== null) return
 
     if (isPlaying) {
+      applyPrefsToMediaElement(video)
       if (isAtOrPastMediaEnd(video, store.currentTime)) {
         const duration = getValidDurationSeconds(video)
         if (duration > 0 && Math.abs(video.currentTime - duration) > 0.05) {
@@ -507,12 +629,14 @@ async function renderAt(timeMs: number, snapshotDanmakus: DanmakuItem[]) {
 }
 
 async function endRenderSession() {
-  const video = mediaRef.value as HTMLVideoElement | null
-  if (!video) return
-
   exportTimeMs.value = null
   exportDanmakus.value = undefined
   await nextTick()
+
+  const video = mediaRef.value as HTMLVideoElement | null
+  if (!video) return
+
+  applyPrefsToMediaElement(video)
 
   const maxSeconds = Number.isFinite(video.duration) && video.duration > 0
     ? Math.max(0, video.duration - 0.001)
@@ -586,7 +710,8 @@ function formatTime(ms: number) {
   line-height: 20px;
 }
 
-.media-audio-controls {
+.media-audio-controls,
+.media-speed-controls {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -607,6 +732,40 @@ function formatTime(ms: number) {
 .media-audio-btn:hover {
   border-color: #666;
   color: #fff;
+}
+
+.media-audio-btn.active {
+  border-color: #4caf50;
+  color: #81c784;
+}
+
+.media-speed-select {
+  background: #2b2b2b;
+  color: #ccc;
+  border: 1px solid #444;
+  border-radius: 3px;
+  height: 18px;
+  line-height: 16px;
+  padding: 0 4px;
+  font-size: 11px;
+  cursor: pointer;
+  outline: none;
+}
+
+.media-speed-select:hover,
+.media-speed-select:focus {
+  border-color: #666;
+  color: #fff;
+}
+
+.media-speed-select.active {
+  border-color: #4caf50;
+  color: #81c784;
+}
+
+.media-speed-select option {
+  background: #2b2b2b;
+  color: #eee;
 }
 
 .media-volume-slider {

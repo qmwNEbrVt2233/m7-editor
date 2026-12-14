@@ -21,8 +21,8 @@
 
     <!-- 播放头 -->
     <div
+      ref="playheadRef"
       class="playhead"
-      :style="{ left: playheadX + 'px' }"
     ></div>
 
     <!-- 吸附参考线 -->
@@ -51,29 +51,29 @@
         :style="{ top: (layer - 1) * rowHeight + 'px' }"
       >
         <div
-          v-for="d in (visibleDanmakusByLayer[layer - 1] || [])"
-          :key="d.id"
+          v-for="item in (visibleBlockItemsByLayer[layer - 1] || [])"
+          :key="item.d.id"
           class="block"
-          :class="{ selected: selectedIdSet.has(d.id) }"
-          :style="getBlockStyle(d, store.danmakuColorForBlock, selectedIdSet.has(d.id))"
-          @mousedown.stop="onBlockMouseDown($event, d)"
-          @click.stop="onSelect($event, d)"
-          @mouseenter="onBlockMouseEnter(d.id)"
+          :class="{ selected: item.selected }"
+          :style="item.blockStyle"
+          @mousedown.stop="onBlockMouseDown($event, item.d)"
+          @click.stop="onSelect($event, item.d)"
+          @mouseenter="onBlockMouseEnter(item.d.id)"
           @mouseleave="onBlockMouseLeave"
         >
           <!-- 宽度过小时隐藏文字 -->
           <span
-            v-if="getBlockDisplayGeometry(d).duration * scale >= 10"
+            v-if="item.showText"
             class="block-text"
-            :style="getBlockTextStyle(d)"
+            :style="item.textStyle"
           >
-            {{ d.content.text }}
+            {{ item.d.content.text }}
           </span>
 
           <!-- 手柄只在悬停时渲染 -->
-          <template v-if="hoveredBlockId === d.id">
-            <div class="handle left" @mousedown.stop="onResizeStart($event, d, 'left')" />
-            <div class="handle right" @mousedown.stop="onResizeStart($event, d, 'right')" />
+          <template v-if="hoveredBlockId === item.d.id">
+            <div class="handle left" @mousedown.stop="onResizeStart($event, item.d, 'left')" />
+            <div class="handle right" @mousedown.stop="onResizeStart($event, item.d, 'right')" />
           </template>
         </div>
       </div>
@@ -93,7 +93,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, toRaw } from 'vue'
-import { useEditorStore } from '@/store/editor'
+import { subscribePlaybackTick, useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import { historyManager } from '@/core/history'
 import {
@@ -112,6 +112,9 @@ const notice = useNoticeStore()
 const help = useHelpStore()
 const timelineRef = ref<HTMLElement | null>(null)
 const tracksRef = ref<HTMLElement | null>(null)
+const playheadRef = ref<HTMLElement | null>(null)
+let lastPlayheadX = Number.NaN
+let unsubscribePlaybackTick: (() => void) | null = null
 
 const MIN_SCALE = 0.01
 const MAX_SCALE = 3
@@ -223,7 +226,17 @@ function nudgeTracksScroll(delta: number) {
   syncTracksScrollTop(tracksRef.value.scrollTop + delta)
 }
 
-function ensurePlayheadVisible() {
+function syncPlayheadPosition(timeMs = store.currentTime) {
+  const el = playheadRef.value
+  if (!el) return
+  const safeTime = Number.isFinite(timeMs) ? Math.max(0, timeMs) : 0
+  const x = (safeTime - offset.value) * scale.value
+  if (x === lastPlayheadX) return
+  lastPlayheadX = x
+  el.style.transform = `translate3d(${x}px, 0, 0)`
+}
+
+function ensurePlayheadVisible(timeMs = store.currentTime) {
   if (!Number.isFinite(scale.value) || scale.value <= 0 || containerWidth.value <= 0) {
     return
   }
@@ -232,7 +245,7 @@ function ensurePlayheadVisible() {
     return
   }
 
-  const currentTime = Number.isFinite(store.currentTime) ? Math.max(0, store.currentTime) : 0
+  const currentTime = Number.isFinite(timeMs) ? Math.max(0, timeMs) : 0
   const visibleStart = offset.value
   const visibleEnd = visibleStart + visibleDuration
   const edgePaddingPx = containerWidth.value
@@ -640,6 +653,11 @@ function onWindowBlur() {
 onMounted(() => {
   initContainerWidth()
   updateTracksViewHeight()
+  syncPlayheadPosition(store.currentTime)
+  unsubscribePlaybackTick = subscribePlaybackTick((timeMs) => {
+    ensurePlayheadVisible(timeMs)
+    syncPlayheadPosition(timeMs)
+  })
   window.addEventListener('mousemove', onMouseMove)
   window.addEventListener('mouseup', onMouseUp)
   window.addEventListener('blur', onWindowBlur)
@@ -669,6 +687,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  unsubscribePlaybackTick?.()
+  unsubscribePlaybackTick = null
   window.removeEventListener('mousemove', onMouseMove)
   window.removeEventListener('mouseup', onMouseUp)
   window.removeEventListener('blur', onWindowBlur)
@@ -697,9 +717,9 @@ onUnmounted(() => {
 })
 
 watch(
-  () => store.currentTime,
+  [offset, scale],
   () => {
-    ensurePlayheadVisible()
+    syncPlayheadPosition(store.currentTime)
   }
 )
 
@@ -783,75 +803,79 @@ function formatTime(ms: number) {
   return parseFloat((ms / 1000).toFixed(2)).toString()
 }
 
-// ===== 播放头 =====
-const playheadX = computed(() => {
-  return (store.currentTime - offset.value) * scale.value
-})
-
 const scrollbarSpacerHeight = computed(() => {
   return Math.max(store.maxLayers * rowHeight, rowHeight)
 })
 
 // ===== 弹幕块 =====
+const SAFE_HEX_COLOR_CACHE = new Map<string, string>()
+const LIGHT_COLOR_CACHE = new Map<string, boolean>()
+const SELECTED_COLOR_CACHE = new Map<string, string>()
+const MAX_TIMELINE_COLOR_CACHE = 512
+
 function toSafeHexColor(rawColor: unknown, fallback = '#4CAF50'): string {
   if (typeof rawColor !== 'string') return fallback
-  return normalizeColor(rawColor) ?? fallback
+  const cached = SAFE_HEX_COLOR_CACHE.get(rawColor)
+  if (cached !== undefined) return cached
+  const normalized = normalizeColor(rawColor) ?? fallback
+  if (SAFE_HEX_COLOR_CACHE.size >= MAX_TIMELINE_COLOR_CACHE) {
+    SAFE_HEX_COLOR_CACHE.clear()
+  }
+  SAFE_HEX_COLOR_CACHE.set(rawColor, normalized)
+  return normalized
 }
 
-function getBlockStyle(d: any, danmakuColorForBlock: boolean, selected: boolean) {
-  let backgroundcolor = danmakuColorForBlock ? toSafeHexColor(d.content?.color, '#4CAF50') : '#4CAF50'
-  if (selected && !useOriginalColorWhenSelect.value) {
-    backgroundcolor = blendColor(backgroundcolor, '#FFFFFF', 0.2)
+function getSelectedBackgroundColor(baseHex: string): string {
+  const cached = SELECTED_COLOR_CACHE.get(baseHex)
+  if (cached !== undefined) return cached
+  const blended = blendColor(baseHex, '#FFFFFF', 0.2)
+  if (SELECTED_COLOR_CACHE.size >= MAX_TIMELINE_COLOR_CACHE) {
+    SELECTED_COLOR_CACHE.clear()
   }
-  const { startTime, duration, layer } = getBlockDisplayGeometry(d)
-  return {
-    position: 'absolute' as const,
-    background: backgroundcolor,
-    left: (startTime - offset.value) * scale.value + 'px',
-    width: Math.max(2, duration * scale.value) + 'px',
-    top: layer * rowHeight + 'px'
-  }
+  SELECTED_COLOR_CACHE.set(baseHex, blended)
+  return blended
 }
 
-function isLightColor(hexColor: string): boolean {
-  const safeHex = toSafeHexColor(hexColor, '#4CAF50')
+function isLightColor(safeHex: string): boolean {
+  const cached = LIGHT_COLOR_CACHE.get(safeHex)
+  if (cached !== undefined) return cached
   const color = safeHex.slice(1)
   const r = parseInt(color.substring(0, 2), 16)
   const g = parseInt(color.substring(2, 4), 16)
   const b = parseInt(color.substring(4, 6), 16)
 
-  const luminance = 0.299 * r + 0.587 * g + 0.114 * b
-  return luminance > 192
-}
-
-function getBlockTextStyle(d: any) {
-  const { startTime } = getBlockDisplayGeometry(d)
-  const blockLeft = (startTime - offset.value) * scale.value
-  const backgroundcolor = store.danmakuColorForBlock ? toSafeHexColor(d.content?.color, '#4CAF50') : '#4CAF50'
-
-  return {
-    left: Math.max(0, -blockLeft) + 'px',
-    color: isLightColor(backgroundcolor) ? '#222' : '#FFF'
+  const isLight = (0.299 * r + 0.587 * g + 0.114 * b) > 192
+  if (LIGHT_COLOR_CACHE.size >= MAX_TIMELINE_COLOR_CACHE) {
+    LIGHT_COLOR_CACHE.clear()
   }
+  LIGHT_COLOR_CACHE.set(safeHex, isLight)
+  return isLight
 }
 
 // ---------- 横向虚拟滚动 ----------
 const baseVisibleDanmakusByLayer = computed(() => {
   const map: Record<number, any[]> = {}
-  if (!Array.isArray(store.danmakus) || !Number.isFinite(scale.value) || scale.value <= 0) return map
+  // 显式追踪版本与长度，扫描时读取 raw 对象避免数万次 Proxy getter 追踪
+  void store.danmakusRevision
+  const reactiveList = store.danmakus
+  if (!Array.isArray(reactiveList) || !Number.isFinite(scale.value) || scale.value <= 0) return map
+  const count = reactiveList.length
+  const rawList = toRaw(reactiveList) as any[]
   const visStart = offset.value
   const visEnd = offset.value + containerWidth.value / scale.value
-  for (const d of store.danmakus) {
+  const maxLayerIdx = store.maxLayers - 1
+  for (let i = 0; i < count; i += 1) {
+    const d = rawList[i]
     if (!d || typeof d !== 'object') continue
     const blockStart = Number(d.startTime)
+    if (!Number.isFinite(blockStart) || blockStart > visEnd) continue
     const duration = Math.max(0, Number(d.animation?.duration) || 0)
-    if (!Number.isFinite(blockStart)) continue
     const blockEnd = blockStart + duration
     // 相交即渲染
-    if (blockEnd >= visStart && blockStart <= visEnd) {
-      const layer = Math.max(0, Math.min(store.maxLayers - 1, Math.trunc(Number(d.layer) || 0)))
+    if (blockEnd >= visStart) {
+      const layer = Math.max(0, Math.min(maxLayerIdx, Math.trunc(Number(d.layer) || 0)))
       if (!map[layer]) map[layer] = []
-      map[layer].push(d)
+      map[layer].push(reactiveList[i])
     }
   }
   return map
@@ -909,6 +933,89 @@ const visibleDanmakusByLayer = computed(() => {
   }
 
   return map
+})
+
+type RenderedTimelineBlock = {
+  d: any
+  selected: boolean
+  showText: boolean
+  blockStyle: {
+    position: 'absolute'
+    background: string
+    left: string
+    width: string
+    top: string
+  }
+  textStyle: {
+    left: string
+    color: string
+  }
+}
+
+const visibleBlockItemsByLayer = computed<Record<number, RenderedTimelineBlock[]>>(() => {
+  const result: Record<number, RenderedTimelineBlock[]> = {}
+  const layers = visibleLayers.value
+  const sourceByLayer = visibleDanmakusByLayer.value
+  const currentOffset = offset.value
+  const currentScale = scale.value
+  const useDanmakuColor = store.danmakuColorForBlock
+  const keepOriginalOnSelect = useOriginalColorWhenSelect.value
+  const selectedSet = selectedIdSet.value
+  const preview = dragPreview.value
+  const maxLayerIndex = Math.max(0, store.maxLayers - 1)
+
+  for (let i = 0; i < layers.length; i += 1) {
+    const layerIdx = layers[i] - 1
+    const list = sourceByLayer[layerIdx]
+    if (!list || list.length === 0) continue
+
+    const items: RenderedTimelineBlock[] = new Array(list.length)
+    for (let j = 0; j < list.length; j += 1) {
+      const d = list[j]
+      const selected = selectedSet.has(d.id)
+      const baseColor = useDanmakuColor ? toSafeHexColor(d.content?.color, '#4CAF50') : '#4CAF50'
+      const background = selected && !keepOriginalOnSelect
+        ? getSelectedBackgroundColor(baseColor)
+        : baseColor
+
+      let startTime: number
+      let duration: number
+      let layer: number
+      const initial = preview ? dragInitialStates.get(d.id) : undefined
+      if (preview && initial) {
+        const geom = resolveTimelineDragPreviewGeometry(initial, preview)
+        startTime = geom.startTime
+        duration = geom.duration
+        layer = geom.layer
+      } else {
+        startTime = Number(d.startTime) || 0
+        duration = Math.max(0, Number(d.animation?.duration) || 0)
+        layer = Math.max(0, Math.min(maxLayerIndex, Number(d.layer) || 0))
+      }
+
+      const blockLeft = (startTime - currentOffset) * currentScale
+      const pixelWidth = duration * currentScale
+      items[j] = {
+        d,
+        selected,
+        showText: pixelWidth >= 10,
+        blockStyle: {
+          position: 'absolute',
+          background,
+          left: `${blockLeft}px`,
+          width: `${Math.max(2, pixelWidth)}px`,
+          top: `${layer * rowHeight}px`
+        },
+        textStyle: {
+          left: `${Math.max(0, -blockLeft)}px`,
+          color: isLightColor(baseColor) ? '#222' : '#FFF'
+        }
+      }
+    }
+    result[layerIdx] = items
+  }
+
+  return result
 })
 
 // ===== 拖动播放头 =====
@@ -1023,22 +1130,6 @@ function publishDragPreview(
   }
   dragPreview.value = nextPreview
   store.setTimelineDragPreview(nextPreview)
-}
-
-function getBlockDisplayGeometry(d: any) {
-  const preview = dragPreview.value
-  if (preview) {
-    const initial = dragInitialStates.get(d.id)
-    if (initial) {
-      return resolveTimelineDragPreviewGeometry(initial, preview)
-    }
-  }
-  const maxLayerIndex = Math.max(0, store.maxLayers - 1)
-  return {
-    startTime: Number(d.startTime) || 0,
-    duration: Math.max(0, Number(d.animation?.duration) || 0),
-    layer: Math.max(0, Math.min(maxLayerIndex, Number(d.layer) || 0))
-  }
 }
 
 function cancelPendingMoveFrame() {
@@ -1308,6 +1399,7 @@ function commitDragPreview() {
       d.animation.duration = geom.duration
     }
   }
+  store.markDanmakusDirty()
 }
 
 function finishBlockInteraction() {
@@ -1845,10 +1937,12 @@ function onMouseUp(e?: MouseEvent) {
   position: absolute;
   top: 0;
   bottom: 0;
+  left: 0;
   width: 2px;
   background: red;
   z-index: 10;
   pointer-events: none;
+  will-change: transform;
 }
 
 .snap-guide {
