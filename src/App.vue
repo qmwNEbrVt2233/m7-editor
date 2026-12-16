@@ -28,6 +28,10 @@
       :visible="editorReady && store.showCreationTools && !store.screenRecordingMode"
       @update:visible="store.showCreationTools = $event"
     />
+    <CharArtGenerator
+      :visible="editorReady && store.showCharArtGenerator && !store.screenRecordingMode"
+      @update:visible="store.showCharArtGenerator = $event"
+    />
     <DanmakuTemplateManager v-if="editorReady && store.showTemplateManager && !store.screenRecordingMode" />
     <ProjectManager
       :visible="store.showProjectManager"
@@ -50,6 +54,7 @@ import EditorPanel from './components/editor/editorPanel.vue'
 import Timeline from './components/timeline/timeline.vue'
 import ToolBar from './components/editor/ToolBar.vue'
 import CreationTools from './components/editor/creationTools.vue'
+import CharArtGenerator from './components/editor/CharArtGenerator.vue'
 import DanmakuTemplateManager from './components/editor/TemplateManager.vue'
 import About from './components/preference/about.vue'
 import ProjectManager from './components/preference/projectManager.vue'
@@ -384,6 +389,7 @@ function canApplyDanmakuVisibilityShortcut() {
     store.selectedIds.length > 0 &&
     !store.screenRecordingMode &&
     !store.showCreationTools &&
+    !store.showCharArtGenerator &&
     !store.showProjectManager &&
     !store.showTemplateManager &&
     !help.isVisible &&
@@ -435,6 +441,15 @@ function showContextualHelp() {
   if (store.showCreationTools) {
     if (!help.isVisible) {
       help.show('interface-creation')
+    } else {
+      help.hide()
+    }
+    return
+  }
+
+  if (store.showCharArtGenerator) {
+    if (!help.isVisible) {
+      help.show('interface-char-art')
     } else {
       help.hide()
     }
@@ -514,7 +529,8 @@ async function handleKeyDown(e: KeyboardEvent) {
       !store.showProjectManager &&
       !store.showTemplateManager &&
       !help.isVisible &&
-      !store.showCreationTools
+      !store.showCreationTools &&
+      !store.showCharArtGenerator
     ) {
       if (isTextEditingTarget(e.target) && e.target instanceof HTMLElement) {
         e.target.blur()
@@ -587,6 +603,16 @@ async function handleKeyDown(e: KeyboardEvent) {
     e.preventDefault()
     store.showTemplateManager = !store.showTemplateManager
     store.showCreationTools = false
+    store.showCharArtGenerator = false
+    help.hide()
+    return
+  }
+
+  if (e.code === 'Quote' && isCtrl && !isAlt && !isShift && !store.screenRecordingMode && !store.showProjectManager) {
+    e.preventDefault()
+    store.showCharArtGenerator = !store.showCharArtGenerator
+    store.showCreationTools = false
+    store.showTemplateManager = false
     help.hide()
     return
   }
@@ -619,8 +645,19 @@ async function handleKeyDown(e: KeyboardEvent) {
   if (e.code === 'Semicolon' && isCtrl && !isAlt && !isShift && !store.screenRecordingMode && !store.showProjectManager) {
     e.preventDefault()
     store.showCreationTools = !store.showCreationTools
+    store.showCharArtGenerator = false
     store.showTemplateManager = false
     help.hide()
+    return
+  }
+
+  if (e.code === 'Escape' && store.showCharArtGenerator) {
+    e.preventDefault()
+    if (help.isVisible) {
+      help.hide()
+      return
+    }
+    store.showCharArtGenerator = false
     return
   }
 
@@ -649,7 +686,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     return
   }
 
-  if (store.showProjectManager || store.showTemplateManager || help.isVisible) {
+  if (store.showProjectManager || store.showTemplateManager || store.showCharArtGenerator || help.isVisible) {
     return
   }
 
@@ -713,6 +750,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       timeLineOffsetBeforeRecording.value = store.timelineOffset
       playbackRateBeforeRecording.value = store.playbackRate
       store.showCreationTools = false
+      store.showCharArtGenerator = false
       help.hide()
       store.screenRecordingMode = true
       store.setPlaybackRate(1)
@@ -785,6 +823,7 @@ watch(
     store.selectedIds.length > 0 &&
     !store.screenRecordingMode &&
     !store.showCreationTools &&
+    !store.showCharArtGenerator &&
     !store.showProjectManager &&
     !store.showTemplateManager &&
     !help.isVisible &&

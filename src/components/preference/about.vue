@@ -760,6 +760,34 @@ const sectionContents = computed<Record<string, string>>(() => ({
     </table>
   `,
 
+  'interface-char-art': `
+    <subtitle>字符字 / 字符画生成器</subtitle>
+    <p>按下 <code>Ctrl + '</code>、点击右侧工具栏图标，或在顶部设置面板「辅助 → 字符字 / 字符画」中打开。支持直接从<strong>文字</strong>、<strong>本地/剪贴板图片</strong>或<strong>当前视频帧</strong>一键生成贴合 M7 弹幕规范的字符字与彩色字符画。</p>
+
+    <h3>四种转换模式</h3>
+    <ul>
+      <li><strong>方块字符字（█ + 全/半角空格）</strong>：使用 <code>█</code> 与全/半角空格拼出点阵字符字或剪影。默认启用 <strong>0.5 格半格精细对齐</strong>（动态规划自动寻优），笔画斜边平滑度翻倍。</li>
+      <li><strong>斜角字符画（█ + ◣◥◤◢）</strong>：基于 4×4 超采样模板匹配与直边防抖算法，使用 <code>█</code>、<code>◣</code>、<code>◥</code>、<code>◤</code>、<code>◢</code> 还原斜线与曲线轮廓。推荐使用<strong>黑体（SimHei）</strong>，其 <code>█</code> 与 <code>◣◥◤◢</code> 均为等宽 1:1 全格字形。</li>
+      <li><strong>经典 ASCII</strong>：内置标准 10 级、高对比、精细 70 级、极简与汉字密度等预设，支持自由编辑字符阶梯与 Bayer / Floyd-Steinberg 抖动。自动按输出字体的实际字符宽高比校正纵横比。</li>
+      <li><strong>彩色字符画</strong>：提供四种面向不同风格的 M7 彩色拼图引擎，满足从高精度图片还原到极简像素画的全部场景：
+        <ul>
+          <li><strong>智能几何拟合（最接近原图）</strong>：充分调用 M7 的自由坐标、多尺度字号（10~127px）、自由旋转（<code>zRotate</code>）与半透明混色叠加能力，使用真实字体渲染的 <code>█</code>、<code>◣</code>、<code>▲</code>、<code>●</code>、<code>━</code> 等原生图元逐条贪心迭代逼近原图；支持实时渐进预览、暂停/继续、<code>+50 条精修</code> 以及透明抠图边界保护。</li>
+          <li><strong>多尺度真彩块（Quadtree）</strong>：瞬时按局部色差方差自动四叉树细分，高细节区（五官、轮廓、文字）自动加密至小字号，大面积平滑色块保持大字号纯 <code>█</code>，无限真彩色且无旋转偏移。</li>
+          <li><strong>调色板分层（最少实体）</strong>：基于 CIE Lab 感知色空间量化 2~32 色调色板，同色像素合并为极少数跨行弹幕，支持方块 <code>█</code>、<strong>双色互补斜角（◣+◥ / ◤+◢）</strong>与彩色 ASCII；点击下方调色板色块可一键抠除背景色。</li>
+          <li><strong>同色矩形合并（零空格/无缝）</strong>：利用 M7 层级覆盖关系将同色区域贪心合并为纯 <code>█</code> 矩形，完全不含空格与列偏移，搭配<strong>微软雅黑（Microsoft YaHei）</strong>可实现无缝等距像素拼图。</li>
+        </ul>
+      </li>
+    </ul>
+
+    <h3>长度与实体优化</h3>
+    <ul>
+      <li><strong>双半角空格 → 全角空格</strong>：在满足 <code>1 全角空格 = 2 半角空格</code> 的字体下自动将成对半角空格合并为全角空格 <code>　</code>，在比例字体下自动求解最少字符数的空格组合。</li>
+      <li><strong>省略行尾空格</strong>：自动裁掉每行末尾全部空白字符，并跳过顶部/底部空行。</li>
+      <li><strong>左边界坐标紧缩</strong>：自动将每个实体的 X 坐标右移至其最小公共起点，省去整块左侧公共空格。</li>
+      <li><strong>单条字符上限自动分块</strong>：默认按 B 站 M7 规范限制单条 ≤ 255 字符，超长时按最少实体数自动纵向/横向拆分为精确对齐的多条弹幕；若仅用于视频导出也可将上限设为 <code>0</code>（不限）。</li>
+    </ul>
+  `,
+
   'import-export-json': `
     <subtitle>工程 JSON</subtitle>
 

@@ -50,6 +50,7 @@ export const docSections: DocSection[] = [
       { id: 'interface-creation-shortcut', title: '快捷键' }
     ]
   },
+  { id: 'interface-char-art', title: '字符字 / 字符画生成器' },
   {
     id: 'import-export',
     title: '文件导入导出',
@@ -94,6 +95,7 @@ const sectionsWithContent = new Set([
   'interface-creation-presets',
   'interface-creation-expressions',
   'interface-creation-shortcut',
+  'interface-char-art',
   'import-export-json',
   'import-export-xml',
   'import-export-paste',

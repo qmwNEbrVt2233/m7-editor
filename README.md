@@ -148,7 +148,7 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 │   .gitignore
 │   index.html
 │   LICENSE
-│   m7_Editor.bat                             #快速启动脚本
+│   m7-editor.ps1                             #快速启动脚本
 │   mcp-client.example.json                   #MCP客户端配置示例
 │   package-lock.json
 │   package.json

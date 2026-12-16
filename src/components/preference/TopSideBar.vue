@@ -24,6 +24,7 @@
                 <tr><td>Space</td><td>播放 / 暂停</td></tr>
                 <tr><td>`</td><td>开启 / 关闭 工程管理</td></tr>
                 <tr><td>'</td><td>打开 / 关闭 弹幕模板</td></tr>
+                <tr><td>Ctrl + '</td><td>打开 / 关闭 字符字 / 字符画生成器</td></tr>
                 <tr><td>Ctrl + S</td><td>{{ store.projectMode === 'folder' ? (nativeRuntime ? '保存文件夹工程' : '保存本地工程') : '导出工程 JSON' }}</td></tr>
                 <tr v-if="nativeRuntime && store.projectMode === 'folder'"><td>Ctrl + Alt + S</td><td>保存并备份文件夹工程</td></tr>
                 <tr v-if="store.projectMode === 'single'"><td>Ctrl + D</td><td>保存工程到本地缓存</td></tr>
@@ -313,6 +314,10 @@
     </div>
 
     <div v-if="activeMenu === 'assistant'" class="menu-panel">
+      <button @click="openCharArtGenerator" class="btn" title="打开字符字与字符画生成器 (Ctrl + ')">字符字 / 字符画</button>
+
+      <div class="divider"></div>
+
       <label class="config-group checkbox-group">
         <input
         type="checkbox"
@@ -634,6 +639,14 @@ function onSpectrogramColorChange() {
 
 function onDanmakuColorForBlockChange() {
   store.setdanmakuColorForBlock(danmakuColorForBlock.value)
+}
+
+function openCharArtGenerator() {
+  store.showCharArtGenerator = !store.showCharArtGenerator
+  if (store.showCharArtGenerator) {
+    store.showCreationTools = false
+    store.showTemplateManager = false
+  }
 }
 
 function hideShortcutsWithDelay() {

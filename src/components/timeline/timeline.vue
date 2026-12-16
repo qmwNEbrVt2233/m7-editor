@@ -284,6 +284,7 @@ function getDefaultZoomAnchor(): { anchorTime: number; anchorX: number } {
 function isTimelineModalOpen(): boolean {
   return (
     store.showCreationTools ||
+    store.showCharArtGenerator ||
     store.showTemplateManager ||
     store.screenRecordingMode ||
     notice.isVisible ||
