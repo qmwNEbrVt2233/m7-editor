@@ -78,10 +78,10 @@
 		for (; 0 === e.readBits(1) && t < 32;) t++;
 		if (t >= 32) throw new Error("Invalid exponential-Golomb code.");
 		return (1 << t) - 1 + e.readBits(t);
-	}, P = (e, t) => {
+	}, x = (e, t) => {
 		const r = t + 1, i = Math.floor(Math.log2(r));
 		e.writeBits(i, 0), e.writeBits(1, 1), e.writeBits(i, r - 2 ** i);
-	}, x = (e) => {
+	}, P = (e) => {
 		const t = S(e);
 		return 1 & t ? t + 1 >> 1 : -(t >> 1);
 	}, C = (e) => e.constructor === Uint8Array ? e : ArrayBuffer.isView(e) ? new Uint8Array(e.buffer, e.byteOffset, e.byteLength) : new Uint8Array(e), E = (e) => e.constructor === DataView ? e : ArrayBuffer.isView(e) ? new DataView(e.buffer, e.byteOffset, e.byteLength) : new DataView(e), _ = void 0 !== globalThis.TextEncoder ? globalThis.TextEncoder : class {
@@ -157,26 +157,26 @@
 			for (let a = 0; a < r.length; a += 8192) i += String.fromCharCode(...r.slice(a, a + 8192));
 			return i;
 		}
-	}, B = new I(), A = new _(), F = (e) => Object.fromEntries(Object.entries(e).map(([e, t]) => [t, e])), M = {
+	}, B = new I(), A = new _(), M = (e) => Object.fromEntries(Object.entries(e).map(([e, t]) => [t, e])), F = {
 		bt709: 1,
 		bt470bg: 5,
 		smpte170m: 6,
 		bt2020: 9,
 		smpte432: 12
-	}, R = F(M), D = {
+	}, R = M(F), D = {
 		bt709: 1,
 		smpte170m: 6,
 		linear: 8,
 		"iec61966-2-1": 13,
 		pq: 16,
 		hlg: 18
-	}, z = F(D), O = {
+	}, z = M(D), O = {
 		rgb: 0,
 		bt709: 1,
 		bt470bg: 5,
 		smpte170m: 6,
 		"bt2020-ncl": 9
-	}, N = F(O), L = (e) => !!(e && e.primaries && e.transfer && e.matrix && void 0 !== e.fullRange), U = {
+	}, N = M(O), L = (e) => !!(e && e.primaries && e.transfer && e.matrix && void 0 !== e.fullRange), U = {
 		primaries: void 0,
 		transfer: void 0,
 		matrix: void 0,
@@ -298,7 +298,7 @@
 	let ke = null;
 	const ye = () => null !== ke ? ke : ke = "undefined" != typeof navigator && navigator.userAgent?.includes("Firefox");
 	let be = null;
-	const Te = () => null !== be ? be : be = !("undefined" == typeof navigator || !navigator.vendor?.includes("Google Inc") && !/Chrome/.test(navigator.userAgent)), ve = (e) => void 0 === globalThis.isSecureContext || globalThis.isSecureContext ? `${e} is not available in this environment.` : `${e} is not available in this environment; this may be because this page is running in an insecure context. Try serving your page over HTTPS or use localhost.`, Se = (async () => {})().constructor, Pe = (e) => e instanceof Se || e instanceof Promise || "function" == typeof e?.then, xe = (e, t) => -1 !== e ? e : t, Ce = (e, t, r, i) => e <= i && r <= t, Ee = function* (e) {
+	const Te = () => null !== be ? be : be = !("undefined" == typeof navigator || !navigator.vendor?.includes("Google Inc") && !/Chrome/.test(navigator.userAgent)), ve = (e) => void 0 === globalThis.isSecureContext || globalThis.isSecureContext ? `${e} is not available in this environment.` : `${e} is not available in this environment; this may be because this page is running in an insecure context. Try serving your page over HTTPS or use localhost.`, Se = (async () => {})().constructor, xe = (e) => e instanceof Se || e instanceof Promise || "function" == typeof e?.then, Pe = (e, t) => -1 !== e ? e : t, Ce = (e, t, r, i) => e <= i && r <= t, Ee = function* (e) {
 		for (const t in e) {
 			const r = e[t];
 			void 0 !== r && (yield {
@@ -339,11 +339,11 @@
 		const s = r.split("/"), n = [];
 		for (const o of s) ".." === o ? n.pop() : "." !== o && n.push(o);
 		return i + n.join("/");
-	}, Fe = (e, t) => {
+	}, Me = (e, t) => {
 		let r = 0;
 		for (let i = 0; i < e.length; i++) t(e[i]) && r++;
 		return r;
-	}, Me = (e, t) => {
+	}, Fe = (e, t) => {
 		let r = -1, i = 1 / 0;
 		for (let a = 0; a < e.length; a++) {
 			const s = t(e[a]);
@@ -885,7 +885,7 @@
 					const t = e < 6 ? 16 : 64;
 					let i = 8, a = 8;
 					for (let e = 0; e < t; e++) {
-						if (0 !== a) a = (i + x(r) + 256) % 256;
+						if (0 !== a) a = (i + P(r) + 256) % 256;
 						i = 0 === a ? i : a;
 					}
 				}
@@ -894,9 +894,9 @@
 			const u = S(r);
 			if (0 === u) S(r);
 			else if (1 === u) {
-				r.skipBits(1), x(r), x(r);
+				r.skipBits(1), P(r), P(r);
 				const e = S(r);
-				for (let t = 0; t < e; t++) x(r);
+				for (let t = 0; t < e; t++) P(r);
 			}
 			S(r), r.skipBits(1);
 			const h = S(r), f = S(r), m = 16 * (h + 1), p = 16 * (f + 1);
@@ -909,7 +909,7 @@
 				else s = 3 === n ? 1 : 2, o = (1 === n ? 2 : 1) * (2 - k);
 				g -= s * (e + t), w -= o * (i + a);
 			}
-			let y = 2, b = 2, v = 2, P = 0, C = {
+			let y = 2, b = 2, v = 2, x = 0, C = {
 				num: 1,
 				den: 1
 			}, E = null, _ = null, I = null, B = null;
@@ -926,7 +926,7 @@
 						t && (C = t);
 					}
 				}
-				r.readBits(1) && r.skipBits(1), r.readBits(1) && (r.skipBits(3), P = r.readBits(1), r.readBits(1) && (y = r.readBits(8), b = r.readBits(8), v = r.readBits(8))), r.readBits(1) && (S(r), S(r)), r.readBits(1) && (r.skipBits(32), r.skipBits(32), r.skipBits(1));
+				r.readBits(1) && r.skipBits(1), r.readBits(1) && (r.skipBits(3), x = r.readBits(1), r.readBits(1) && (y = r.readBits(8), b = r.readBits(8), v = r.readBits(8))), r.readBits(1) && (S(r), S(r)), r.readBits(1) && (r.skipBits(32), r.skipBits(32), r.skipBits(1));
 				const e = r.readBits(1);
 				e && Tt(r);
 				const t = r.readBits(1);
@@ -956,7 +956,7 @@
 				colourPrimaries: y,
 				matrixCoefficients: v,
 				transferCharacteristics: b,
-				fullRangeFlag: P,
+				fullRangeFlag: x,
 				numReorderFrames: E,
 				maxDecFrameBuffering: _,
 				vuiParametersFlagBitOffset: A,
@@ -974,7 +974,7 @@
 	}, vt = (e) => {
 		c(1 !== e.bitstreamRestrictionFlag);
 		const t = new Uint8Array(e.emulationUnpreventedBytes.byteLength + 64), r = new Ke(e.emulationUnpreventedBytes), i = new Ke(t);
-		null === e.bitstreamRestrictionFlag ? (i.copyBits(e.vuiParametersFlagBitOffset, r), i.writeBits(1, 1), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0)) : (c(null !== e.bitstreamRestrictionFlagBitOffset), i.copyBits(e.bitstreamRestrictionFlagBitOffset, r)), i.writeBits(1, 1), i.writeBits(1, 1), P(i, 2), P(i, 1), P(i, 16), P(i, 16), P(i, e.numReorderFrames), P(i, e.maxDecFrameBuffering), i.writeBits(1, 1), i.writeBits((8 - i.pos % 8) % 8, 0);
+		null === e.bitstreamRestrictionFlag ? (i.copyBits(e.vuiParametersFlagBitOffset, r), i.writeBits(1, 1), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0), i.writeBits(1, 0)) : (c(null !== e.bitstreamRestrictionFlagBitOffset), i.copyBits(e.bitstreamRestrictionFlagBitOffset, r)), i.writeBits(1, 1), i.writeBits(1, 1), x(i, 2), x(i, 1), x(i, 16), x(i, 16), x(i, e.numReorderFrames), x(i, e.maxDecFrameBuffering), i.writeBits(1, 1), i.writeBits((8 - i.pos % 8) % 8, 0);
 		const a = i.pos / 8;
 		return c(Number.isInteger(a)), ((e) => {
 			const t = [];
@@ -988,7 +988,7 @@
 			return lt(e, r);
 		}
 		return ct(e);
-	}, Pt = (e) => e >> 1 & 63, xt = (e) => {
+	}, xt = (e) => e >> 1 & 63, Pt = (e) => {
 		try {
 			const t = new Ke(ht(e));
 			t.skipBits(16), t.readBits(4);
@@ -1017,13 +1017,13 @@
 				for (let r = 0; r < e; r++) S(t), t.skipBits(1);
 			}
 			t.skipBits(1), t.skipBits(1);
-			let T = 2, v = 2, P = 2, x = 0, C = 0, E = {
+			let T = 2, v = 2, x = 2, P = 0, C = 0, E = {
 				num: 1,
 				den: 1
 			};
 			if (t.readBits(1)) {
 				const e = At(t, r);
-				E = e.pixelAspectRatio, T = e.colourPrimaries, v = e.transferCharacteristics, P = e.matrixCoefficients, x = e.fullRangeFlag, C = e.minSpatialSegmentationIdc;
+				E = e.pixelAspectRatio, T = e.colourPrimaries, v = e.transferCharacteristics, x = e.matrixCoefficients, P = e.fullRangeFlag, C = e.minSpatialSegmentationIdc;
 			}
 			return {
 				displayWidth: m,
@@ -1031,8 +1031,8 @@
 				pixelAspectRatio: E,
 				colourPrimaries: T,
 				transferCharacteristics: v,
-				matrixCoefficients: P,
-				fullRangeFlag: x,
+				matrixCoefficients: x,
+				fullRangeFlag: P,
 				maxDecFrameBuffering: y + 1,
 				spsMaxSubLayersMinus1: r,
 				spsTemporalIdNestingFlag: i,
@@ -1054,16 +1054,16 @@
 		try {
 			const t = [], r = [], i = [], a = [];
 			for (const c of ct(e)) {
-				const s = e.subarray(c.offset, c.offset + c.length), n = Pt(s[0]);
+				const s = e.subarray(c.offset, c.offset + c.length), n = xt(s[0]);
 				n === ot.VPS_NUT ? t.push(s) : n === ot.SPS_NUT ? r.push(s) : n === ot.PPS_NUT ? i.push(s) : n !== ot.PREFIX_SEI_NUT && n !== ot.SUFFIX_SEI_NUT || a.push(s);
 			}
 			if (0 === r.length || 0 === i.length) return null;
-			const s = xt(r[0]);
+			const s = Pt(r[0]);
 			if (!s) return null;
 			let n = 0;
 			if (i.length > 0) {
 				const e = i[0], t = new Ke(ht(e));
-				t.skipBits(16), S(t), S(t), t.skipBits(1), t.skipBits(1), t.skipBits(3), t.skipBits(1), t.skipBits(1), S(t), S(t), x(t), t.skipBits(1), t.skipBits(1), t.readBits(1) && S(t), x(t), x(t), t.skipBits(1), t.skipBits(1), t.skipBits(1), t.skipBits(1);
+				t.skipBits(16), S(t), S(t), t.skipBits(1), t.skipBits(1), t.skipBits(3), t.skipBits(1), t.skipBits(1), S(t), S(t), P(t), t.skipBits(1), t.skipBits(1), t.readBits(1) && S(t), P(t), P(t), t.skipBits(1), t.skipBits(1), t.skipBits(1), t.skipBits(1);
 				const r = t.readBits(1), a = t.readBits(1);
 				n = r || a ? r && !a ? 2 : !r && a ? 3 : 0 : 0;
 			}
@@ -1085,7 +1085,7 @@
 				}] : [],
 				...a.length ? [{
 					arrayCompleteness: 1,
-					nalUnitType: Pt(a[0][0]),
+					nalUnitType: xt(a[0][0]),
 					nalUnits: a
 				}] : []
 			];
@@ -1133,8 +1133,8 @@
 	}, _t = (e) => {
 		for (let t = 0; t < 4; t++) for (let r = 0; r < (3 === t ? 2 : 6); r++) if (e.readBits(1)) {
 			const r = Math.min(64, 1 << 4 + (t << 1));
-			t > 1 && x(e);
-			for (let t = 0; t < r; t++) x(e);
+			t > 1 && P(e);
+			for (let t = 0; t < r; t++) P(e);
 		} else S(e);
 	}, It = (e, t) => {
 		const r = [];
@@ -1169,7 +1169,7 @@
 				e && (o = e);
 			}
 		}
-		return e.readBits(1) && e.readBits(1), e.readBits(1) && (e.readBits(3), s = e.readBits(1), e.readBits(1) && (r = e.readBits(8), i = e.readBits(8), a = e.readBits(8))), e.readBits(1) && (S(e), S(e)), e.readBits(1), e.readBits(1), e.readBits(1), e.readBits(1) && (S(e), S(e), S(e), S(e)), e.readBits(1) && (e.readBits(32), e.readBits(32), e.readBits(1) && S(e), e.readBits(1) && Ft(e, !0, t)), e.readBits(1) && (e.readBits(1), e.readBits(1), e.readBits(1), n = S(e), S(e), S(e), S(e), S(e)), {
+		return e.readBits(1) && e.readBits(1), e.readBits(1) && (e.readBits(3), s = e.readBits(1), e.readBits(1) && (r = e.readBits(8), i = e.readBits(8), a = e.readBits(8))), e.readBits(1) && (S(e), S(e)), e.readBits(1), e.readBits(1), e.readBits(1), e.readBits(1) && (S(e), S(e), S(e), S(e)), e.readBits(1) && (e.readBits(32), e.readBits(32), e.readBits(1) && S(e), e.readBits(1) && Mt(e, !0, t)), e.readBits(1) && (e.readBits(1), e.readBits(1), e.readBits(1), n = S(e), S(e), S(e), S(e), S(e)), {
 			pixelAspectRatio: o,
 			colourPrimaries: r,
 			transferCharacteristics: i,
@@ -1177,7 +1177,7 @@
 			fullRangeFlag: s,
 			minSpatialSegmentationIdc: n
 		};
-	}, Ft = (e, t, r) => {
+	}, Mt = (e, t, r) => {
 		let i = !1, a = !1, s = !1;
 		t && (i = 1 === e.readBits(1), a = 1 === e.readBits(1), (i || a) && (s = 1 === e.readBits(1), s && (e.readBits(8), e.readBits(5), e.readBits(1), e.readBits(5)), e.readBits(4), e.readBits(4), s && e.readBits(4), e.readBits(5), e.readBits(5), e.readBits(5)));
 		for (let n = 0; n <= r; n++) {
@@ -1186,9 +1186,9 @@
 			let r = !1;
 			t ? S(e) : r = 1 === e.readBits(1);
 			let n = 1;
-			r || (n = S(e) + 1), i && Mt(e, n, s), a && Mt(e, n, s);
+			r || (n = S(e) + 1), i && Ft(e, n, s), a && Ft(e, n, s);
 		}
-	}, Mt = (e, t, r) => {
+	}, Ft = (e, t, r) => {
 		for (let i = 0; i < t; i++) S(e), S(e), r && (S(e), S(e)), e.readBits(1);
 	};
 	var Rt;
@@ -1203,7 +1203,7 @@
 				r.add(s.offset);
 				continue;
 			}
-			const t = Pt(e[s.offset]);
+			const t = xt(e[s.offset]);
 			if (i === Rt.eoBitstreamAllowed && 37 !== t) {
 				r.add(s.offset);
 				continue;
@@ -1498,7 +1498,7 @@
 				return "delta";
 			case "hevc":
 				for (const e of St(r, t)) {
-					const t = Pt(r[e.offset]);
+					const t = xt(r[e.offset]);
 					if (t < ot.BLA_W_LP) return "delta";
 					if (t <= ot.RSV_IRAP_VCL23) return "key";
 				}
@@ -2559,12 +2559,12 @@
 		"apcn",
 		"apcs",
 		"apco"
-	], Pr = [
+	], xr = [
 		"dtsc",
 		"dtsh",
 		"dtsl",
 		"dtse"
-	], xr = [
+	], Pr = [
 		{
 			fourCc: "apco",
 			bitrate: 45e6,
@@ -2614,7 +2614,7 @@
 			return `av01.${e}.${s.level.toString().padStart(2, "0")}${s.tier}.08`;
 		}
 		if ("prores" === e) {
-			const e = Math.pow(t * r / 2073600, .95), s = xr.filter((e) => e.alpha === a);
+			const e = Math.pow(t * r / 2073600, .95), s = Pr.filter((e) => e.alpha === a);
 			let n = s[0].fourCc, o = 1 / 0;
 			for (const { fourCc: t, bitrate: r } of s) {
 				const a = Math.abs(r * e - i);
@@ -2679,7 +2679,7 @@
 				}
 				return `av01.0.${r.toString().padStart(2, "0")}M.08`;
 			}
-			const t = o.profile, r = o.level.toString().padStart(2, "0"), a = o.tier ? "H" : "M", s = o.bitDepth.toString().padStart(2, "0"), n = o.monochrome ? "1" : "0", c = 100 * o.chromaSubsamplingX + 10 * o.chromaSubsamplingY + 1 * (o.chromaSubsamplingX && o.chromaSubsamplingY ? o.chromaSamplePosition : 0), l = i?.primaries ? M[i.primaries] : 1, d = i?.transfer ? D[i.transfer] : 1, u = i?.matrix ? O[i.matrix] : 1, h = i?.fullRange ? 1 : 0;
+			const t = o.profile, r = o.level.toString().padStart(2, "0"), a = o.tier ? "H" : "M", s = o.bitDepth.toString().padStart(2, "0"), n = o.monochrome ? "1" : "0", c = 100 * o.chromaSubsamplingX + 10 * o.chromaSubsamplingY + 1 * (o.chromaSubsamplingX && o.chromaSubsamplingY ? o.chromaSamplePosition : 0), l = i?.primaries ? F[i.primaries] : 1, d = i?.transfer ? D[i.transfer] : 1, u = i?.matrix ? O[i.matrix] : 1, h = i?.fullRange ? 1 : 0;
 			let f = `av01.${t}.${r}${a}.${s}`;
 			return f += `.${n}.${c.toString().padStart(3, "0")}`, f += `.${l.toString().padStart(2, "0")}`, f += `.${d.toString().padStart(2, "0")}`, f += `.${u.toString().padStart(2, "0")}`, f += `.${h}`, f.endsWith(".0.110.01.01.01.0") && (f = f.slice(0, -17)), f;
 		}
@@ -2715,7 +2715,7 @@
 							const d = t.getUint8(r++), u = (15 & t.getUint8(r++)) << 8 | t.getUint8(r++), h = 3 & t.getUint8(r++), f = 3 & t.getUint8(r++), m = 7 & t.getUint8(r++), p = 7 & t.getUint8(r++), g = t.getUint16(r, !1);
 							r += 2;
 							const w = t.getUint8(r++), k = w >> 6 & 3, y = w >> 3 & 7, b = w >> 2 & 1, T = 3 & w, v = t.getUint8(r++), S = [];
-							for (let P = 0; P < v; P++) {
+							for (let x = 0; x < v; x++) {
 								const i = t.getUint8(r++), a = i >> 7 & 1, s = 63 & i, n = t.getUint16(r, !1);
 								r += 2;
 								const o = [];
@@ -2753,7 +2753,7 @@
 							return qe._error("Error deserializing HEVC Decoder Configuration Record:", t), null;
 						}
 					})(e.codecDescription)?.arrays.find((e) => e.nalUnitType === ot.SPS_NUT)?.nalUnits[0]), t) {
-						const e = xt(t);
+						const e = Pt(t);
 						if (e) return {
 							primaries: R[e.colourPrimaries],
 							transfer: z[e.transferCharacteristics],
@@ -2823,7 +2823,7 @@
 		if ("dts" === t) return a ?? "dtsc";
 		if (t && pr.includes(t)) return t;
 		throw new TypeError(`Unhandled codec '${t}'.`);
-	}, Ar = 48e3, Fr = /^pcm-([usf])(\d+)(be)?$/, Mr = (e) => {
+	}, Ar = 48e3, Mr = /^pcm-([usf])(\d+)(be)?$/, Fr = (e) => {
 		if (c(pr.includes(e)), "ulaw" === e) return {
 			dataType: "ulaw",
 			sampleSize: 1,
@@ -2836,7 +2836,7 @@
 			littleEndian: !0,
 			silentValue: 213
 		};
-		const t = Fr.exec(e);
+		const t = Mr.exec(e);
 		let r;
 		c(t), r = "u" === t[1] ? "unsigned" : "s" === t[1] ? "signed" : "float";
 		return {
@@ -2845,7 +2845,7 @@
 			littleEndian: "be" !== t[3],
 			silentValue: "pcm-u8" === e ? 128 : 0
 		};
-	}, Rr = (e) => e.startsWith("avc1") || e.startsWith("avc3") ? "avc" : e.startsWith("hev1") || e.startsWith("hvc1") ? "hevc" : "vp8" === e ? "vp8" : e.startsWith("vp09") ? "vp9" : e.startsWith("av01") ? "av1" : Sr.includes(e) ? "prores" : "mp3" === e || "mp4a.69" === e || "mp4a.6B" === e || "mp4a.6b" === e || "mp4a.40.34" === e ? "mp3" : e.startsWith("mp4a.40.") || "mp4a.67" === e ? "aac" : "opus" === e || "Opus" === e ? "opus" : "vorbis" === e ? "vorbis" : "flac" === e ? "flac" : "ac-3" === e || "ac3" === e ? "ac3" : "ec-3" === e || "eac3" === e ? "eac3" : Pr.includes(e) ? "dts" : "ulaw" === e ? "ulaw" : "alaw" === e ? "alaw" : Fr.test(e) ? e : "webvtt" === e ? "webvtt" : null, Dr = [
+	}, Rr = (e) => e.startsWith("avc1") || e.startsWith("avc3") ? "avc" : e.startsWith("hev1") || e.startsWith("hvc1") ? "hevc" : "vp8" === e ? "vp8" : e.startsWith("vp09") ? "vp9" : e.startsWith("av01") ? "av1" : Sr.includes(e) ? "prores" : "mp3" === e || "mp4a.69" === e || "mp4a.6B" === e || "mp4a.6b" === e || "mp4a.40.34" === e ? "mp3" : e.startsWith("mp4a.40.") || "mp4a.67" === e ? "aac" : "opus" === e || "Opus" === e ? "opus" : "vorbis" === e ? "vorbis" : "flac" === e ? "flac" : "ac-3" === e || "ac3" === e ? "ac3" : "ec-3" === e || "eac3" === e ? "eac3" : xr.includes(e) ? "dts" : "ulaw" === e ? "ulaw" : "alaw" === e ? "alaw" : Mr.test(e) ? e : "webvtt" === e ? "webvtt" : null, Dr = [
 		"avc1",
 		"avc3",
 		"hev1",
@@ -2870,7 +2870,7 @@
 		if (void 0 !== e.decoderConfig.colorSpace) {
 			const { colorSpace: t } = e.decoderConfig;
 			if ("object" != typeof t) throw new TypeError("Video chunk metadata decoder configuration colorSpace, when provided, must be an object.");
-			const r = Object.keys(M);
+			const r = Object.keys(F);
 			if (null != t.primaries && !r.includes(t.primaries)) throw new TypeError(`Video chunk metadata decoder configuration colorSpace primaries, when defined, must be one of ${r.join(", ")}.`);
 			const i = Object.keys(D);
 			if (null != t.transfer && !i.includes(t.transfer)) throw new TypeError(`Video chunk metadata decoder configuration colorSpace transfer, when defined, must be one of ${i.join(", ")}.`);
@@ -2937,7 +2937,7 @@
 		} else if (e.decoderConfig.codec.startsWith("ec-3") || e.decoderConfig.codec.startsWith("eac3")) {
 			if ("ec-3" !== e.decoderConfig.codec) throw new TypeError("Audio chunk metadata decoder configuration codec string for EC-3 must be \"ec-3\".");
 		} else if (e.decoderConfig.codec.startsWith("dts")) {
-			if (!Pr.includes(e.decoderConfig.codec)) throw new TypeError(`Audio chunk metadata decoder configuration codec string for DTS must be one of the following four-character codes: ${Pr.join(", ")}.`);
+			if (!xr.includes(e.decoderConfig.codec)) throw new TypeError(`Audio chunk metadata decoder configuration codec string for DTS must be one of the following four-character codes: ${xr.join(", ")}.`);
 		} else if ((e.decoderConfig.codec.startsWith("pcm") || e.decoderConfig.codec.startsWith("ulaw") || e.decoderConfig.codec.startsWith("alaw")) && !pr.includes(e.decoderConfig.codec)) throw new TypeError(`Audio chunk metadata decoder configuration codec string for PCM must be one of the supported PCM codecs (${pr.join(", ")}).`);
 		if (null !== t && Rr(e.decoderConfig.codec) !== t) throw new TypeError(`Audio chunk metadata decoder configuration codec string '${e.decoderConfig.codec}' does not fit to the track codec '${t}'.`);
 	}, Vr = [
@@ -3376,7 +3376,7 @@
 				let e = 0, t = !1, r = !1;
 				for (;;) {
 					let i = this.reader.requestSliceRange(e, 8, 16);
-					if (Pe(i) && (i = await i), !i) break;
+					if (xe(i) && (i = await i), !i) break;
 					const a = e, s = ri(i);
 					if (!s) break;
 					if ("ftyp" === s.name || "styp" === s.name) {
@@ -3385,7 +3385,7 @@
 					} else {
 						if ("moov" === s.name) {
 							let e = this.reader.requestSlice(i.filePos, s.contentSize);
-							if (Pe(e) && (e = await e), !e) break;
+							if (xe(e) && (e = await e), !e) break;
 							this.moovSlice = e, this.readContiguousBoxes(this.moovSlice);
 							for (const t of this.tracks) {
 								const e = t.editListPreviousSegmentDurations / this.movieTimescale;
@@ -3405,15 +3405,15 @@
 				if (!r && this.input._initInput && await this.copyMetadataFromInitInput(this.input._initInput), t) {
 					c(null !== this.reader.fileSize);
 					let e = this.reader.requestSlice(this.reader.fileSize - 4, 4);
-					Pe(e) && (e = await e), c(e);
+					xe(e) && (e = await e), c(e);
 					const t = Yo(e), r = this.reader.fileSize - t;
 					if (r >= 0 && r <= this.reader.fileSize - 16) {
 						let e = this.reader.requestSliceRange(r, 8, 16);
-						if (Pe(e) && (e = await e), e) {
+						if (xe(e) && (e = await e), e) {
 							const t = ri(e);
 							if (t && "mfra" === t.name) {
 								let r = this.reader.requestSlice(e.filePos, t.contentSize);
-								Pe(r) && (r = await r), r && this.readContiguousBoxes(r);
+								xe(r) && (r = await r), r && this.readContiguousBoxes(r);
 							}
 						}
 					}
@@ -3471,7 +3471,7 @@
 			const r = this.moovSlice.slice(e.sampleTableByteOffset);
 			if (this.currentTrack = e, this.traverseBox(r), this.currentTrack = null, "audio" === e.info?.type && e.info.codec && pr.includes(e.info.codec) && 0 === t.sampleCompositionTimeOffsets.length) {
 				c("audio" === e.info?.type);
-				const r = Mr(e.info.codec), i = [], a = [];
+				const r = Fr(e.info.codec), i = [], a = [];
 				for (let s = 0; s < t.sampleToChunk.length; s++) {
 					const n = t.sampleToChunk[s], o = t.sampleToChunk[s + 1], c = (o ? o.startChunkIndex : t.chunkOffsets.length) - n.startChunkIndex;
 					for (let s = 0; s < c; s++) {
@@ -3507,23 +3507,23 @@
 		async readFragment(e) {
 			if (this.lastReadFragment?.moofOffset === e) return this.lastReadFragment;
 			let t = this.reader.requestSliceRange(e, 8, 16);
-			Pe(t) && (t = await t), c(t);
+			xe(t) && (t = await t), c(t);
 			const r = ri(t);
 			c("moof" === r?.name);
 			let i = this.reader.requestSlice(e, r.totalSize);
-			Pe(i) && (i = await i), c(i), this.traverseBox(i);
+			xe(i) && (i = await i), c(i), this.traverseBox(i);
 			const a = this.lastReadFragment;
 			c(a && a.moofOffset === e);
 			for (const [, s] of a.trackData) {
 				const e = s.track, { fragmentPositionCache: t } = e;
 				if (!s.startTimestampIsFinal) {
 					const r = e.fragmentLookupTable.find((e) => e.moofOffset === a.moofOffset);
-					if (r) xi(s, r.timestamp);
+					if (r) Pi(s, r.timestamp);
 					else {
 						const e = K(t, a.moofOffset - 1, (e) => e.moofOffset);
 						if (-1 !== e) {
 							const r = t[e];
-							xi(s, r.endTimestamp);
+							Pi(s, r.endTimestamp);
 						}
 					}
 					s.startTimestampIsFinal = !0;
@@ -3741,7 +3741,7 @@
 								else if ("alaw" === u) t.info.codec = "alaw";
 								else if ("ac-3" === u) t.info.codec = "ac3";
 								else if ("ec-3" === u) t.info.codec = "eac3";
-								else if (Pr.includes(u)) t.info.codec = "dts", t.info.dtsFormat = u;
+								else if (xr.includes(u)) t.info.codec = "dts", t.info.dtsFormat = u;
 								else if ("twos" === u) 8 === c ? t.info.codec = "pcm-s8" : 16 === c ? t.info.codec = t.info.pcmLittleEndian ? "pcm-s16" : "pcm-s16be" : (qe._warn(`Unsupported sample size ${c} for codec 'twos'.`), t.info.codec = null);
 								else if ("sowt" === u) 8 === c ? t.info.codec = "pcm-s8" : 16 === c ? t.info.codec = "pcm-s16" : (qe._warn(`Unsupported sample size ${c} for codec 'sowt'.`), t.info.codec = null);
 								else if ("raw " === u) t.info.codec = "pcm-u8";
@@ -4256,7 +4256,7 @@
 							const t = e.samples[e.presentationTimestamps[0].sampleIndex], r = e.samples[T(e.presentationTimestamps).sampleIndex];
 							e.startTimestamp = t.presentationTimestamp, e.endTimestamp = r.presentationTimestamp + r.duration;
 							const { currentFragmentState: i } = this.currentTrack;
-							c(i), null !== i.startTimestamp && (xi(e, i.startTimestamp), e.startTimestampIsFinal = !0), i.encryptionAuxInfo && !e.samples[0].encryption && (e.encryptionAuxInfo = i.encryptionAuxInfo);
+							c(i), null !== i.startTimestamp && (Pi(e, i.startTimestamp), e.startTimestampIsFinal = !0), i.encryptionAuxInfo && !e.samples[0].encryption && (e.encryptionAuxInfo = i.encryptionAuxInfo);
 						}
 						this.currentTrack.currentFragmentState = null, this.currentTrack = null;
 					}
@@ -4687,7 +4687,7 @@
 		async getNextKeyPacket(e, t) {
 			const r = this.packetToSampleIndex.get(e);
 			if (void 0 !== r) {
-				const e = this.internalTrack.demuxer.getSampleTableForTrack(this.internalTrack), i = Pi(e, r);
+				const e = this.internalTrack.demuxer.getSampleTableForTrack(this.internalTrack), i = xi(e, r);
 				return this.fetchPacketForSampleIndex(i, t);
 			}
 			const i = this.packetToFragmentLocation.get(e);
@@ -4723,7 +4723,7 @@
 			if (t.metadataOnly) a = Yr;
 			else {
 				let t = this.internalTrack.demuxer.reader.requestSlice(i.sampleOffset, i.sampleSize);
-				if (Pe(t) && (t = await t), !t) return null;
+				if (xe(t) && (t = await t), !t) return null;
 				if (a = Ho(t, i.sampleSize), this.internalTrack.encryptionInfo) {
 					let t = null;
 					if (this.internalTrack.encryptionAuxInfo) {
@@ -4743,7 +4743,7 @@
 			if (c(i), r.metadataOnly) a = Yr;
 			else {
 				let t = this.internalTrack.demuxer.reader.requestSlice(i.byteOffset, i.byteSize);
-				if (Pe(t) && (t = await t), !t) return null;
+				if (xe(t) && (t = await t), !t) return null;
 				if (a = Ho(t, i.byteSize), this.internalTrack.encryptionInfo) {
 					const t = i.encryption ?? Bi(this.internalTrack.encryptionInfo);
 					t && (a = await Ai(this.internalTrack, t, a, e));
@@ -4771,7 +4771,7 @@
 					if (e && e.startTimestamp > i) break;
 				}
 				let e = s.reader.requestSliceRange(p, 8, 16);
-				if (Pe(e) && (e = await e), !e) break;
+				if (xe(e) && (e = await e), !e) break;
 				const r = p, c = ri(e);
 				if (!c) break;
 				if ("moof" === c.name) {
@@ -4957,11 +4957,11 @@
 			chunkSize: m,
 			isKeyFrame: !e.keySampleIndices || -1 !== $(e.keySampleIndices, t, (e) => e)
 		};
-	}, Pi = (e, t) => {
+	}, xi = (e, t) => {
 		if (!e.keySampleIndices) return t + 1;
 		const r = K(e.keySampleIndices, t, (e) => e);
 		return e.keySampleIndices[r + 1] ?? -1;
-	}, xi = (e, t) => {
+	}, Pi = (e, t) => {
 		e.startTimestamp += t, e.endTimestamp += t;
 		for (const r of e.samples) r.presentationTimestamp += t;
 		for (const r of e.presentationTimestamps) r.presentationTimestamp += t;
@@ -4997,7 +4997,7 @@
 			for (let e = 0; e < r.sampleCount; e++) i += r.sampleSizes[e];
 		}
 		let a = e.requestSlice(r.offset, i);
-		if (Pe(a) && (a = await a), !a) throw new Error("Failed to read auxiliary encryption info.");
+		if (xe(a) && (a = await a), !a) throw new Error("Failed to read auxiliary encryption info.");
 		const s = t.defaultPerSampleIvSize;
 		c(null !== s);
 		const n = [];
@@ -5055,8 +5055,8 @@
 			})();
 			e.demuxer.decryptionKeyCache.set(s, t), n = await t;
 		}
-		return "cenc" === a.scheme || "cens" === a.scheme ? Fi(n, a, t, r) : Mi(n, a, t, r);
-	}, Fi = async (e, t, r, i) => {
+		return "cenc" === a.scheme || "cens" === a.scheme ? Mi(n, a, t, r) : Fi(n, a, t, r);
+	}, Mi = async (e, t, r, i) => {
 		const a = /* @__PURE__ */ new Uint8Array(16);
 		a.set(r.iv, 0);
 		const s = await crypto.subtle.importKey("raw", e, { name: "AES-CTR" }, !1, ["decrypt"]), n = async (e) => {
@@ -5079,7 +5079,7 @@
 		let m = 0;
 		for (const c of o) for (const e of c.perSubsample) f.set(h.subarray(m, m + e.length), e.offset), m += e.length;
 		return f;
-	}, Mi = (e, t, r, i) => {
+	}, Fi = (e, t, r, i) => {
 		const a = new gi();
 		a.init({
 			key: e,
@@ -5212,7 +5212,7 @@
 		let s = t;
 		for (; null === i || s < i;) {
 			let t = e.requestSliceRange(s, 2, 16);
-			if (Pe(t) && (t = await t), !t) break;
+			if (xe(t) && (t = await t), !t) break;
 			const r = Hi(t);
 			if (!r) break;
 			if (a.has(r.id)) return {
@@ -5230,7 +5230,7 @@
 		let s = t;
 		for (; s < i;) {
 			let t = e.requestSliceRange(s, 0, Math.min(65536, i - s));
-			if (Pe(t) && (t = await t), !t) break;
+			if (xe(t) && (t = await t), !t) break;
 			if (t.length < 8) break;
 			for (let e = 0; e < t.length - 8; e++) {
 				t.filePos = s;
@@ -5320,7 +5320,7 @@
 				let e = 0;
 				for (;;) {
 					let t = this.reader.requestSliceRange(e, 2, 16);
-					if (Pe(t) && (t = await t), !t) break;
+					if (xe(t) && (t = await t), !t) break;
 					const r = Hi(t);
 					if (!r) break;
 					const i = r.id;
@@ -5329,7 +5329,7 @@
 					if (i === Di.EBML) {
 						da(a);
 						let e = this.reader.requestSlice(s, a);
-						if (Pe(e) && (e = await e), !e) break;
+						if (xe(e) && (e = await e), !e) break;
 						this.readContiguousElements(e);
 					} else if (i === Di.Segment) {
 						if (await this.readSegment(s, a), void 0 === a) break;
@@ -5369,7 +5369,7 @@
 			const i = /* @__PURE__ */ new Set();
 			for (; null === this.currentSegment.elementEndPos || r < this.currentSegment.elementEndPos;) {
 				let t = this.reader.requestSliceRange(r, 2, 16);
-				if (Pe(t) && (t = await t), !t) break;
+				if (xe(t) && (t = await t), !t) break;
 				const a = r, s = Hi(t);
 				if (!s || !Oi.includes(s.id) && s.id !== Di.Void) {
 					const e = await Qi(this.reader, a, Oi, Math.min(this.currentSegment.elementEndPos ?? 1 / 0, a + pa));
@@ -5384,11 +5384,11 @@
 					const t = ma[l].flag;
 					this.currentSegment[t] = !0, n === Di.SeekHead && i.add(a - e), da(o);
 					let r = this.reader.requestSlice(c, o);
-					Pe(r) && (r = await r), r && this.readContiguousElements(r);
+					xe(r) && (r = await r), r && this.readContiguousElements(r);
 				} else if (n === Di.Tags || n === Di.Attachments) {
 					n === Di.Tags ? this.currentSegment.tagsSeen = !0 : this.currentSegment.attachmentsSeen = !0, da(o);
 					let e = this.reader.requestSlice(c, o);
-					Pe(e) && (e = await e), e && this.readContiguousElements(e);
+					xe(e) && (e = await e), e && this.readContiguousElements(e);
 				} else if (n === Di.Cluster) {
 					this.currentSegment.clusterSeekStartPos = a;
 					break;
@@ -5401,27 +5401,27 @@
 				if (!t) break;
 				i.add(t.segmentPosition);
 				let r = this.reader.requestSliceRange(e + t.segmentPosition, 2, 16);
-				if (Pe(r) && (r = await r), !r) continue;
+				if (xe(r) && (r = await r), !r) continue;
 				const a = Hi(r);
 				if (!a || a.id !== Di.SeekHead) continue;
 				const { size: s } = a;
 				da(s);
 				let n = this.reader.requestSlice(r.filePos, s);
-				Pe(n) && (n = await n), n && this.readContiguousElements(n);
+				xe(n) && (n = await n), n && this.readContiguousElements(n);
 			}
 			if (this.currentSegment.seekEntries.sort((e, t) => e.segmentPosition - t.segmentPosition), null !== this.reader.fileSize) for (const o of this.currentSegment.seekEntries) {
 				const t = ma.find((e) => e.id === o.id);
 				if (!t) continue;
 				if (this.currentSegment[t.flag]) continue;
 				let r = this.reader.requestSliceRange(e + o.segmentPosition, 2, 16);
-				if (Pe(r) && (r = await r), !r) continue;
+				if (xe(r) && (r = await r), !r) continue;
 				const i = Hi(r);
 				if (!i) continue;
 				const { id: a, size: s } = i;
 				if (a !== t.id) continue;
 				da(s), this.currentSegment[t.flag] = !0;
 				let n = this.reader.requestSlice(r.filePos, s);
-				Pe(n) && (n = await n), n && this.readContiguousElements(n);
+				xe(n) && (n = await n), n && this.readContiguousElements(n);
 			}
 			-1 === this.currentSegment.timestampScale && (this.currentSegment.timestampScale = 1e6, this.currentSegment.timestampFactor = 1e3);
 			for (const o of this.currentSegment.tracks) null !== o.defaultDurationNs && (o.defaultDuration = this.currentSegment.timestampFactor * o.defaultDurationNs / 1e9);
@@ -5445,7 +5445,7 @@
 		async readCluster(e, t) {
 			if (t.lastReadCluster?.elementStartPos === e) return t.lastReadCluster;
 			let r = this.reader.requestSliceRange(e, 2, 16);
-			Pe(r) && (r = await r), c(r);
+			xe(r) && (r = await r), c(r);
 			const i = e, a = Hi(r);
 			c(a);
 			c(a.id === Di.Cluster);
@@ -5453,7 +5453,7 @@
 			const n = r.filePos;
 			void 0 === s && (s = (await Xi(this.reader, n, Ni, t.elementEndPos)).pos - n);
 			let o = this.reader.requestSlice(n, s);
-			Pe(o) && (o = await o);
+			xe(o) && (o = await o);
 			const l = {
 				segment: t,
 				elementStartPos: i,
@@ -5579,13 +5579,13 @@
 					if (t.id !== Di.Attachments || e.attachmentsSeen) continue;
 				}
 				let r = this.reader.requestSliceRange(e.dataStartPos + t.segmentPosition, 2, 16);
-				if (Pe(r) && (r = await r), !r) continue;
+				if (xe(r) && (r = await r), !r) continue;
 				const i = Hi(r);
 				if (!i || i.id !== t.id) continue;
 				const { size: a } = i;
 				da(a), c(!this.currentSegment), this.currentSegment = e;
 				let s = this.reader.requestSlice(r.filePos, a);
-				Pe(s) && (s = await s), s && this.readContiguousElements(s), this.currentSegment = null, t.id === Di.Tags ? e.tagsSeen = !0 : t.id === Di.Attachments && (e.attachmentsSeen = !0);
+				xe(s) && (s = await s), s && this.readContiguousElements(s), this.currentSegment = null, t.id === Di.Tags ? e.tagsSeen = !0 : t.id === Di.Attachments && (e.attachmentsSeen = !0);
 			}
 		}
 		readContiguousElements(e, t) {
@@ -6375,7 +6375,7 @@
 					if (e && e.startTimestamp > i) break;
 				}
 				let e = s.reader.requestSliceRange(g, 2, 16);
-				if (Pe(e) && (e = await e), !e) break;
+				if (xe(e) && (e = await e), !e) break;
 				const r = g, u = Hi(e);
 				if (!u || !Oi.includes(u.id) && u.id !== Di.Void) {
 					const e = await Qi(s.reader, r, Oi, Math.min(n.elementEndPos ?? 1 / 0, r + pa));
@@ -6398,7 +6398,7 @@
 				const p = m + f;
 				if (null === n.elementEndPos) {
 					let e = s.reader.requestSliceRange(p, 2, 16);
-					if (Pe(e) && (e = await e), !e) break;
+					if (xe(e) && (e = await e), !e) break;
 					if (qi(e) === Di.Segment) {
 						n.elementEndPos = p;
 						break;
@@ -6532,7 +6532,7 @@
 		for (; null === r || a < r;) {
 			const t = null !== r ? Math.min(65536, r - a) : 65536;
 			let s = e.requestSliceRange(a, 4, t);
-			if (Pe(s) && (s = await s), !s || s.length < 4) break;
+			if (xe(s) && (s = await s), !s || s.length < 4) break;
 			for (; s.remainingLength >= 4;) {
 				const t = s.filePos, r = Yo(s), n = null !== e.fileSize ? e.fileSize - a : null, o = $r(r, n);
 				if (o.header && (!i || o.header.sampleRate === i.sampleRate && o.header.mpegVersionId === i.mpegVersionId && o.header.layer === i.layer && Qr(o.header.channel) === Qr(i.channel))) return {
@@ -6564,7 +6564,7 @@
 		async advanceReader() {
 			if (0 === this.lastLoadedPos) for (;;) {
 				let e = this.reader.requestSlice(this.lastLoadedPos, 10);
-				if (Pe(e) && (e = await e), !e) return void (this.lastSampleLoaded = !0);
+				if (xe(e) && (e = await e), !e) return void (this.lastSampleLoaded = !0);
 				const t = fc(e);
 				if (!t) break;
 				this.lastLoadedPos = e.filePos + t.size;
@@ -6575,12 +6575,12 @@
 			this.lastLoadedPos = e.startPos + t.totalSize - 1;
 			const r = jr(t.mpegVersionId, t.channel);
 			let i = this.reader.requestSlice(e.startPos + r, 4);
-			if (Pe(i) && (i = await i), i) {
+			if (xe(i) && (i = await i), i) {
 				const a = Yo(i);
 				if (1483304551 === a || 1231971951 === a) {
 					if (this.xingFrameHeader || (this.xingFrameHeader = t, this.xingFrameHeaderPos = e.startPos), !this.xingData) {
 						let t = this.reader.requestSlice(e.startPos + r + 4, 12);
-						if (Pe(t) && (t = await t), t) {
+						if (xe(t) && (t = await t), t) {
 							const e = Ho(t, 12), r = E(e), i = r.getUint32(0, !1);
 							this.xingData = {
 								frameCount: i & Xr.FrameCount ? r.getUint32(4, !1) : null,
@@ -6614,17 +6614,17 @@
 				let e = 0, t = !1;
 				for (;;) {
 					let r = this.reader.requestSlice(e, 10);
-					if (Pe(r) && (r = await r), !r) break;
+					if (xe(r) && (r = await r), !r) break;
 					const i = fc(r);
 					if (!i) break;
 					t = !0;
 					let a = this.reader.requestSlice(r.filePos, i.size);
-					if (Pe(a) && (a = await a), !a) break;
+					if (xe(a) && (a = await a), !a) break;
 					mc(a, i, this.metadataTags), e = r.filePos + i.size;
 				}
 				if (!t && null !== this.reader.fileSize && this.reader.fileSize >= 128) {
 					let e = this.reader.requestSlice(this.reader.fileSize - 128, 128);
-					Pe(e) && (e = await e), c(e), "TAG" === nc(e, 3) && uc(e, this.metadataTags);
+					xe(e) && (e = await e), c(e), "TAG" === nc(e, 3) && uc(e, this.metadataTags);
 				}
 				return this.metadataTags;
 			} finally {
@@ -6712,7 +6712,7 @@
 			if (t.metadataOnly) i = Yr;
 			else {
 				let e = this.demuxer.reader.requestSlice(r.dataStart, r.dataSize);
-				if (Pe(e) && (e = await e), !e) return null;
+				if (xe(e) && (e = await e), !e) return null;
 				i = Ho(e, r.dataSize);
 			}
 			return new Zr(i, "key", r.timestamp, r.duration, e, r.dataSize);
@@ -6761,12 +6761,12 @@
 	* file, You can obtain one at https://mozilla.org/MPL/2.0/.
 	*/
 	const Sa = /* @__PURE__ */ new Uint32Array(256);
-	for (let Ju = 0; Ju < 256; Ju++) {
-		let e = Ju << 24;
+	for (let th = 0; th < 256; th++) {
+		let e = th << 24;
 		for (let t = 0; t < 8; t++) e = 2147483648 & e ? e << 1 ^ 79764919 : e << 1;
-		Sa[Ju] = e >>> 0 & 4294967295;
+		Sa[th] = e >>> 0 & 4294967295;
 	}
-	const Pa = (e) => {
+	const xa = (e) => {
 		const t = E(e), r = t.getUint32(22, !0);
 		t.setUint32(22, 0, !0);
 		let i = 0;
@@ -6775,7 +6775,7 @@
 			i = (i << 8 ^ Sa[i >>> 24 ^ t]) >>> 0;
 		}
 		return t.setUint32(22, r, !0), i;
-	}, xa = (e, t, r) => {
+	}, Pa = (e, t, r) => {
 		let i = 0, a = null;
 		if (e.length > 0) if ("vorbis" === t.codec) {
 			c(t.vorbisInfo);
@@ -6846,7 +6846,7 @@
 				let e = 0;
 				for (;;) {
 					let t = this.reader.requestSliceRange(e, 27, 282);
-					if (Pe(t) && (t = await t), !t) break;
+					if (xe(t) && (t = await t), !t) break;
 					const r = Ca(t);
 					if (!r) break;
 					if (!(2 & r.headerType)) break;
@@ -6910,7 +6910,7 @@
 			const n = [];
 			e: for (;;) {
 				let t = this.reader.requestSlice(i.dataStartPos, i.dataSize);
-				Pe(t) && (t = await t), c(t);
+				xe(t) && (t = await t), c(t);
 				const o = Ho(t, i.dataSize);
 				for (;;) {
 					if (s === i.lacingValues.length) {
@@ -6927,7 +6927,7 @@
 				let l = i.headerStartPos + i.totalSize;
 				for (;;) {
 					let t = this.reader.requestSliceRange(l, 27, 282);
-					if (Pe(t) && (t = await t), !t) return null;
+					if (xe(t) && (t = await t), !t) return null;
 					const r = Ca(t);
 					if (!r) return null;
 					if (i = r, i.serialNumber === e.serialNumber) break;
@@ -6958,7 +6958,7 @@
 			let t = e.endPage.headerStartPos + e.endPage.totalSize;
 			for (;;) {
 				let r = this.reader.requestSliceRange(t, 27, 282);
-				if (Pe(r) && (r = await r), !r) return null;
+				if (xe(r) && (r = await r), !r) return null;
 				const i = Ca(r);
 				if (!i) return null;
 				if (i.serialNumber === e.endPage.serialNumber) return {
@@ -7057,7 +7057,7 @@
 		}
 		createEncodedPacketFromOggPacket(e, t, r) {
 			if (!e) return null;
-			const i = xa(e.data, this.bitstream.codecInfo, t.vorbisLastBlocksize), { vorbisBlockSize: a } = i;
+			const i = Pa(e.data, this.bitstream.codecInfo, t.vorbisLastBlocksize), { vorbisBlockSize: a } = i;
 			let { durationInSamples: s } = i;
 			if (4 & e.endPage.headerType && e.endSegmentIndex === e.endPage.lacingValues.length - 1) {
 				const r = this.granulePositionToTimestampInSamples(e.endPage.granulePosition);
@@ -7083,7 +7083,7 @@
 					const e = await this.demuxer.readPacket(t.startPage, t.startSegmentIndex);
 					if (!e) break;
 					if (r ??= e.endPage, e.endPage.headerStartPos !== r.headerStartPos) break;
-					const { durationInSamples: s, vorbisBlockSize: n } = xa(e.data, this.bitstream.codecInfo, a);
+					const { durationInSamples: s, vorbisBlockSize: n } = Pa(e.data, this.bitstream.codecInfo, a);
 					i += s, a = n, t = await this.demuxer.findNextPacketStart(e);
 				}
 				return r ? e + Math.max(r.granulePosition - i, 0) : e;
@@ -7126,22 +7126,22 @@
 				for (;;) {
 					const e = Math.min(i + 65307, n - 27);
 					let a = this.demuxer.reader.requestSlice(i, e - i);
-					if (Pe(a) && (a = await a), c(a), !Ea(a, e)) {
+					if (xe(a) && (a = await a), c(a), !Ea(a, e)) {
 						if (n <= t + 27) break e;
 						n = t + 27;
 						continue e;
 					}
 					let l = this.demuxer.reader.requestSliceRange(a.filePos, 27, 282);
-					Pe(l) && (l = await l), c(l);
+					xe(l) && (l = await l), c(l);
 					const d = Ca(l);
 					c(d);
 					let u = !1;
 					if (d.serialNumber === this.bitstream.serialNumber) u = !0;
 					else {
 						let e = this.demuxer.reader.requestSlice(d.headerStartPos, d.totalSize);
-						Pe(e) && (e = await e), c(e);
+						xe(e) && (e = await e), c(e);
 						const t = Ho(e, d.totalSize);
-						u = Pa(t) === d.checksum;
+						u = xa(t) === d.checksum;
 					}
 					if (u) if (u && d.serialNumber !== this.bitstream.serialNumber) i = d.headerStartPos + d.totalSize;
 					else {
@@ -7164,7 +7164,7 @@
 			for (; d.serialNumber !== this.bitstream.serialNumber || d.granulePosition !== s.granulePosition;) {
 				const e = d.headerStartPos + d.totalSize;
 				let t = this.demuxer.reader.requestSliceRange(e, 27, 282);
-				Pe(t) && (t = await t), c(t);
+				xe(t) && (t = await t), c(t);
 				const r = Ca(t);
 				c(r), d = r, d.serialNumber === this.bitstream.serialNumber && u.push(d);
 			}
@@ -7300,25 +7300,25 @@
 	* License, v. 2.0. If a copy of the MPL was not distributed with this
 	* file, You can obtain one at https://mozilla.org/MPL/2.0/.
 	*/
-	var Fa;
+	var Ma;
 	(function(e) {
 		e[e.PCM = 1] = "PCM", e[e.IEEE_FLOAT = 3] = "IEEE_FLOAT", e[e.ALAW = 6] = "ALAW", e[e.MULAW = 7] = "MULAW", e[e.EXTENSIBLE = 65534] = "EXTENSIBLE";
-	})(Fa || (Fa = {}));
-	var Ma = class extends Gr {
+	})(Ma || (Ma = {}));
+	var Fa = class extends Gr {
 		constructor(e) {
 			super(e), this.metadataPromise = null, this.dataStart = -1, this.dataSize = -1, this.audioInfo = null, this.trackBackings = [], this.lastKnownPacketIndex = 0, this.metadataTags = {}, this.reader = e._reader;
 		}
 		async readMetadata() {
 			return this.metadataPromise ??= (async () => {
 				let e = this.reader.requestSlice(0, 12);
-				Pe(e) && (e = await e), c(e);
+				xe(e) && (e = await e), c(e);
 				const t = nc(e, 4), r = "RIFX" !== t, i = "RF64" === t, a = Go(e, r);
 				let s = i ? this.reader.fileSize : Math.min(a + 8, this.reader.fileSize ?? 1 / 0);
 				if ("WAVE" !== nc(e, 4)) throw new Error("Invalid WAVE file - wrong format");
 				let n = 0, o = null, l = e.filePos;
 				for (; null === s || l < s;) {
 					let e = this.reader.requestSlice(l, 8);
-					if (Pe(e) && (e = await e), !e) break;
+					if (xe(e) && (e = await e), !e) break;
 					const t = nc(e, 4), a = Go(e, r), c = e.filePos;
 					if (i && 0 === n && "ds64" !== t) throw new Error("Invalid RF64 file: First chunk must be \"ds64\".");
 					if ("fmt " === t) await this.parseFmtChunk(c, a, r);
@@ -7326,7 +7326,7 @@
 						if (o ??= a, this.dataStart = e.filePos, this.dataSize = Math.min(o, (s ?? 1 / 0) - this.dataStart), null === this.reader.fileSize) break;
 					} else if ("ds64" === t) {
 						let e = this.reader.requestSlice(c, a);
-						if (Pe(e) && (e = await e), !e) break;
+						if (xe(e) && (e = await e), !e) break;
 						const t = ec(e, r);
 						o = ec(e, r), s = Math.min(t + 8, this.reader.fileSize ?? 1 / 0);
 					} else "LIST" === t ? await this.parseListChunk(c, a, r) : "ID3 " !== t && "id3 " !== t || await this.parseId3Chunk(c, a);
@@ -7340,7 +7340,7 @@
 		}
 		async parseFmtChunk(e, t, r) {
 			let i = this.reader.requestSlice(e, t);
-			if (Pe(i) && (i = await i), !i) return;
+			if (xe(i) && (i = await i), !i) return;
 			let a = $o(i, r);
 			const s = $o(i, r), n = Go(i, r);
 			i.skip(4);
@@ -7348,20 +7348,20 @@
 			let c;
 			if (c = 14 === t ? 8 : $o(i, r), t >= 18 && 357 !== a) {
 				const e = $o(i, r), s = t - 18;
-				if (Math.min(s, e) >= 22 && a === Fa.EXTENSIBLE) {
+				if (Math.min(s, e) >= 22 && a === Ma.EXTENSIBLE) {
 					i.skip(6);
 					const e = Ho(i, 16);
 					a = e[0] | e[1] << 8;
 				}
 			}
-			if (a !== Fa.MULAW && a !== Fa.ALAW || (c = 8), a !== Fa.PCM && a !== Fa.IEEE_FLOAT && a !== Fa.ALAW && a !== Fa.MULAW) throw new Error(`Unsupported WAVE codec (format tag ${a}). Only integer/float PCM, A-law, and μ-law are supported.`);
-			if (a === Fa.PCM && ![
+			if (a !== Ma.MULAW && a !== Ma.ALAW || (c = 8), a !== Ma.PCM && a !== Ma.IEEE_FLOAT && a !== Ma.ALAW && a !== Ma.MULAW) throw new Error(`Unsupported WAVE codec (format tag ${a}). Only integer/float PCM, A-law, and μ-law are supported.`);
+			if (a === Ma.PCM && ![
 				8,
 				16,
 				24,
 				32
 			].includes(c)) throw new Error(`Unsupported WAVE PCM bit depth (${c}). Only 8, 16, 24, and 32 bits are supported.`);
-			if (a === Fa.IEEE_FLOAT && ![32, 64].includes(c)) throw new Error(`Unsupported WAVE float bit depth (${c}). Only 32 and 64 bits are supported.`);
+			if (a === Ma.IEEE_FLOAT && ![32, 64].includes(c)) throw new Error(`Unsupported WAVE float bit depth (${c}). Only 32 and 64 bits are supported.`);
 			this.audioInfo = {
 				format: a,
 				numberOfChannels: s,
@@ -7372,7 +7372,7 @@
 		}
 		async parseListChunk(e, t, r) {
 			let i = this.reader.requestSlice(e, t);
-			if (Pe(i) && (i = await i), !i) return;
+			if (xe(i) && (i = await i), !i) return;
 			const a = nc(i, 4);
 			if ("INFO" !== a && "INF0" !== a) return;
 			let s = i.filePos;
@@ -7430,7 +7430,7 @@
 		}
 		async parseId3Chunk(e, t) {
 			let r = this.reader.requestSlice(e, t);
-			if (Pe(r) && (r = await r), !r) return;
+			if (xe(r) && (r = await r), !r) return;
 			const i = fc(r);
 			if (i) {
 				const a = t - 10;
@@ -7441,15 +7441,15 @@
 			}
 		}
 		getCodec() {
-			if (c(this.audioInfo), this.audioInfo.format === Fa.MULAW) return "ulaw";
-			if (this.audioInfo.format === Fa.ALAW) return "alaw";
-			if (this.audioInfo.format === Fa.PCM) {
+			if (c(this.audioInfo), this.audioInfo.format === Ma.MULAW) return "ulaw";
+			if (this.audioInfo.format === Ma.ALAW) return "alaw";
+			if (this.audioInfo.format === Ma.PCM) {
 				if (1 === this.audioInfo.sampleSizeInBytes) return "pcm-u8";
 				if (2 === this.audioInfo.sampleSizeInBytes) return "pcm-s16";
 				if (3 === this.audioInfo.sampleSizeInBytes) return "pcm-s24";
 				if (4 === this.audioInfo.sampleSizeInBytes) return "pcm-s32";
 			}
-			if (this.audioInfo.format === Fa.IEEE_FLOAT) {
+			if (this.audioInfo.format === Ma.IEEE_FLOAT) {
 				if (4 === this.audioInfo.sampleSizeInBytes) return "pcm-f32";
 				if (8 === this.audioInfo.sampleSizeInBytes) return "pcm-f64";
 			}
@@ -7539,13 +7539,13 @@
 			const i = Math.min(Ra * this.demuxer.audioInfo.blockSizeInBytes, this.demuxer.dataSize - r);
 			if (null === this.demuxer.reader.fileSize) {
 				let e = this.demuxer.reader.requestSlice(this.demuxer.dataStart + r, i);
-				if (Pe(e) && (e = await e), !e) return null;
+				if (xe(e) && (e = await e), !e) return null;
 			}
 			let a;
 			if (t.metadataOnly) a = Yr;
 			else {
 				let e = this.demuxer.reader.requestSlice(this.demuxer.dataStart + r, i);
-				Pe(e) && (e = await e), c(e), a = Ho(e, i);
+				xe(e) && (e = await e), c(e), a = Ho(e, i);
 			}
 			const s = e * Ra / this.demuxer.audioInfo.sampleRate, n = i / this.demuxer.audioInfo.blockSizeInBytes / this.demuxer.audioInfo.sampleRate;
 			return this.demuxer.lastKnownPacketIndex = Math.max(e, this.demuxer.lastKnownPacketIndex), new Zr(a, "key", s, n, e, i);
@@ -7631,13 +7631,13 @@
 		async advanceReader() {
 			if (0 === this.lastLoadedPos) for (;;) {
 				let e = this.reader.requestSlice(this.lastLoadedPos, 10);
-				if (Pe(e) && (e = await e), !e) return void (this.lastSampleLoaded = !0);
+				if (xe(e) && (e = await e), !e) return void (this.lastSampleLoaded = !0);
 				const t = fc(e);
 				if (!t) break;
 				this.lastLoadedPos = e.filePos + t.size;
 			}
 			let e = this.reader.requestSliceRange(this.lastLoadedPos, 7, 9);
-			if (Pe(e) && (e = await e), !e) return void (this.lastSampleLoaded = !0);
+			if (xe(e) && (e = await e), !e) return void (this.lastSampleLoaded = !0);
 			const t = za(e);
 			if (!t) return void (this.lastSampleLoaded = !0);
 			if (null !== this.reader.fileSize && t.startPos + t.frameLength > this.reader.fileSize) return void (this.lastSampleLoaded = !0);
@@ -7666,11 +7666,11 @@
 				let e = 0;
 				for (;;) {
 					let t = this.reader.requestSlice(e, 10);
-					if (Pe(t) && (t = await t), !t) break;
+					if (xe(t) && (t = await t), !t) break;
 					const r = fc(t);
 					if (!r) break;
 					let i = this.reader.requestSlice(t.filePos, r.size);
-					if (Pe(i) && (i = await i), !i) break;
+					if (xe(i) && (i = await i), !i) break;
 					mc(i, r, this.metadataTags), e = t.filePos + r.size;
 				}
 				return this.metadataTags;
@@ -7755,7 +7755,7 @@
 			if (t.metadataOnly) i = Yr;
 			else {
 				let e = this.demuxer.reader.requestSlice(r.dataStart, r.dataSize);
-				if (Pe(e) && (e = await e), !e) return null;
+				if (xe(e) && (e = await e), !e) return null;
 				i = Ho(e, r.dataSize);
 			}
 			return new Zr(i, "key", r.timestamp, r.duration, e, r.dataSize);
@@ -7821,21 +7821,21 @@
 				let e = 0;
 				for (;;) {
 					let t = this.reader.requestSlice(e, 10);
-					if (Pe(t) && (t = await t), !t) return void (this.lastSampleLoaded = !0);
+					if (xe(t) && (t = await t), !t) return void (this.lastSampleLoaded = !0);
 					const r = fc(t);
 					if (!r) break;
 					let i = this.reader.requestSlice(t.filePos, r.size);
-					Pe(i) && (i = await i), c(i), mc(i, r, this.metadataTags), e = t.filePos + r.size;
+					xe(i) && (i = await i), c(i), mc(i, r, this.metadataTags), e = t.filePos + r.size;
 				}
 				for (e += 4; null === this.reader.fileSize || e < this.reader.fileSize;) {
 					let t = this.reader.requestSlice(e, 4);
-					if (Pe(t) && (t = await t), e += 4, null === t) throw new Error(`Metadata block at position ${e} is too small! Corrupted file.`);
+					if (xe(t) && (t = await t), e += 4, null === t) throw new Error(`Metadata block at position ${e} is too small! Corrupted file.`);
 					c(t);
 					const r = jo(t), i = Xo(t), a = !!(128 & r);
 					switch (127 & r) {
 						case jt.STREAMINFO: {
 							let t = this.reader.requestSlice(e, i);
-							if (Pe(t) && (t = await t), c(t), null === t) throw new Error(`StreamInfo block at position ${e} is too small! Corrupted file.`);
+							if (xe(t) && (t = await t), c(t), null === t) throw new Error(`StreamInfo block at position ${e} is too small! Corrupted file.`);
 							const r = Ho(t, 34), a = new Ke(r), s = a.readBits(16), n = a.readBits(16), o = a.readBits(24), l = a.readBits(24), d = a.readBits(20), u = a.readBits(3) + 1;
 							a.readBits(5);
 							const h = a.readBits(36);
@@ -7865,12 +7865,12 @@
 						}
 						case jt.VORBIS_COMMENT: {
 							let t = this.reader.requestSlice(e, i);
-							Pe(t) && (t = await t), c(t), $t(Ho(t, i), this.metadataTags);
+							xe(t) && (t = await t), c(t), $t(Ho(t, i), this.metadataTags);
 							break;
 						}
 						case jt.PICTURE: {
 							let t = this.reader.requestSlice(e, i);
-							Pe(t) && (t = await t), c(t);
+							xe(t) && (t = await t), c(t);
 							const r = Yo(t), a = Yo(t), s = B.decode(Ho(t, a)), n = Yo(t), o = B.decode(Ho(t, n));
 							t.skip(16);
 							const l = Yo(t), d = Ho(t, l);
@@ -8134,7 +8134,7 @@
 			if (t.metadataOnly) i = Yr;
 			else {
 				let e = this.demuxer.reader.requestSlice(r.byteOffset, r.byteSize);
-				if (Pe(e) && (e = await e), !e) return null;
+				if (xe(e) && (e = await e), !e) return null;
 				i = Ho(e, r.byteSize);
 			}
 			c(this.demuxer.audioInfo);
@@ -8165,7 +8165,7 @@
 		async readMetadata() {
 			return this.metadataPromise ??= (async () => {
 				let e = this.reader.requestSlice(0, 205);
-				Pe(e) && (e = await e), c(e);
+				xe(e) && (e = await e), c(e);
 				const t = Ho(e, 205);
 				if (71 === t[0] && 71 === t[188]) this.packetOffset = 0, this.packetStride = 188;
 				else if (71 === t[0] && 71 === t[204]) this.packetOffset = 0, this.packetStride = 204;
@@ -8230,7 +8230,7 @@
 										if (e.info.hevcCodecInfo = Ct(i.suppliedPacket.data), !e.info.hevcCodecInfo) continue;
 										const t = e.info.hevcCodecInfo.arrays.find((e) => e.nalUnitType === ot.SPS_NUT).nalUnits[0];
 										c(t);
-										const r = xt(t);
+										const r = Pt(t);
 										e.info.width = r.displayWidth, e.info.height = r.displayHeight, r.pixelAspectRatio.num > r.pixelAspectRatio.den ? (e.info.squarePixelWidth = Math.round(e.info.width * r.pixelAspectRatio.num / r.pixelAspectRatio.den), e.info.squarePixelHeight = e.info.height) : (e.info.squarePixelWidth = e.info.width, e.info.squarePixelHeight = Math.round(e.info.height * r.pixelAspectRatio.den / r.pixelAspectRatio.num)), e.info.colorSpace = {
 											primaries: R[r.colourPrimaries],
 											transfer: z[r.transferCharacteristics],
@@ -8512,7 +8512,7 @@
 		}
 		async readPacketHeader(e) {
 			let t = this.reader.requestSlice(e, 4);
-			if (Pe(t) && (t = await t), !t) return null;
+			if (xe(t) && (t = await t), !t) return null;
 			if (71 !== jo(t)) throw new Error("Invalid TS packet sync byte. Likely an internal bug, please report this file.");
 			const r = Ko(t);
 			return {
@@ -8523,7 +8523,7 @@
 		}
 		async readPacket(e) {
 			let t = this.reader.requestSlice(e, 188);
-			if (Pe(t) && (t = await t), !t) return null;
+			if (xe(t) && (t = await t), !t) return null;
 			const r = Ho(t, 188);
 			if (71 !== r[0]) throw new Error("Invalid TS packet sync byte. Likely an internal bug, please report this file.");
 			const i = (r[1] << 8) + r[2];
@@ -9026,7 +9026,7 @@
 				let a = null, s = !1, n = 0;
 				for (;;) {
 					let e = this.ensureBuffered(r);
-					if (Pe(e) && (e = await e), 0 === e) break;
+					if (xe(e) && (e = await e), 0 === e) break;
 					const o = this.currentPos, c = this.readBytes(e), l = c.byteLength;
 					let d = 0;
 					for (; d < l;) {
@@ -9055,22 +9055,22 @@
 						let b, T, v;
 						if ("avc" === t) b = ut(y), T = b === nt.NON_IDR_SLICE || b === nt.SLICE_DPA || b === nt.IDR, v = b === nt.SEI || b === nt.SPS || b === nt.PPS || b === nt.AUD;
 						else {
-							if (b = Pt(y), ((1 & y) << 5 | c[g + 1] >> 3) > 0) {
+							if (b = xt(y), ((1 & y) << 5 | c[g + 1] >> 3) > 0) {
 								d += m;
 								continue;
 							}
 							T = b <= ot.RASL_R || b >= ot.BLA_W_LP && b <= 21, v = b >= ot.VPS_NUT && b <= 37 || b === ot.PREFIX_SEI_NUT || b >= 41 && b <= 44 || b >= 48 && b <= 55;
 						}
-						let P = !1;
+						let x = !1;
 						if (T) {
 							let e;
 							if ("avc" === t) {
 								const t = c.subarray(w, w + k), r = S(new Ke(t));
 								e = !s || r <= n, n = r;
 							} else e = c[w] >> 7 == 1;
-							e && (s ? P = !0 : s = !0);
-						} else v && s && (P = !0);
-						if (P) {
+							e && (s ? x = !0 : s = !0);
+						} else v && s && (x = !0);
+						if (x) {
 							const e = p - a;
 							return this.seekTo(a), this.supplyPacket(e, 0);
 						}
@@ -9086,7 +9086,7 @@
 				const t = e.info.codec, r = 128;
 				for (;;) {
 					let i = this.ensureBuffered(r);
-					Pe(i) && (i = await i);
+					xe(i) && (i = await i);
 					const a = this.currentPos;
 					for (; this.currentPos - a < i;) {
 						const r = this.readU8();
@@ -9095,12 +9095,12 @@
 							this.skip(-1);
 							const t = this.currentPos;
 							let i = this.ensureBuffered(9);
-							if (Pe(i) && (i = await i), i < 9) return;
+							if (xe(i) && (i = await i), i < 9) return;
 							const a = this.readBytes(9), s = za(qo.tempFromBytes(a));
 							if (s) {
 								this.seekTo(t);
 								let r = this.ensureBuffered(s.frameLength);
-								return Pe(r) && (r = await r), this.supplyPacket(r, Math.round(9216e4 / e.info.sampleRate));
+								return xe(r) && (r = await r), this.supplyPacket(r, Math.round(9216e4 / e.info.sampleRate));
 							}
 							this.seekTo(t + 1);
 						} else {
@@ -9110,7 +9110,7 @@
 									this.skip(-1);
 									const t = this.currentPos;
 									let i = this.ensureBuffered(5);
-									if (Pe(i) && (i = await i), i < 5) return;
+									if (xe(i) && (i = await i), i < 5) return;
 									const a = this.readBytes(5);
 									if (11 !== a[0] || 119 !== a[1]) {
 										this.seekTo(t + 1);
@@ -9122,7 +9122,7 @@
 										continue;
 									}
 									const o = Qt[3 * n + s];
-									c(void 0 !== o), this.seekTo(t), i = this.ensureBuffered(o), Pe(i) && (i = await i);
+									c(void 0 !== o), this.seekTo(t), i = this.ensureBuffered(o), xe(i) && (i = await i);
 									const l = Math.round(13824e4 / e.info.sampleRate);
 									return this.supplyPacket(i, l);
 								}
@@ -9131,14 +9131,14 @@
 									this.skip(-1);
 									const t = this.currentPos;
 									let i = this.ensureBuffered(5);
-									if (Pe(i) && (i = await i), i < 5) return;
+									if (xe(i) && (i = await i), i < 5) return;
 									const a = this.readBytes(5);
 									if (11 !== a[0] || 119 !== a[1]) {
 										this.seekTo(t + 1);
 										continue;
 									}
 									const s = 2 * (1 + ((7 & a[2]) << 8 | a[3])), n = a[4] >> 6 == 3 ? 3 : a[4] >> 4 & 3, o = Gt[n];
-									this.seekTo(t), i = this.ensureBuffered(s), Pe(i) && (i = await i);
+									this.seekTo(t), i = this.ensureBuffered(s), xe(i) && (i = await i);
 									const c = 256 * o, l = Math.round(c * qa / e.info.sampleRate);
 									return this.supplyPacket(i, l);
 								}
@@ -9147,7 +9147,7 @@
 									this.skip(-1);
 									const t = this.currentPos;
 									let i = this.ensureBuffered(18);
-									if (Pe(i) && (i = await i), i < 18) return;
+									if (xe(i) && (i = await i), i < 18) return;
 									const a = this.readBytes(18), s = dr(a);
 									let n = s ? null : ur(a);
 									if (!s && !n) {
@@ -9158,7 +9158,7 @@
 										this.seekTo(t);
 										const e = Math.min(n.frameSize, 4096);
 										let r = this.ensureBuffered(e);
-										Pe(r) && (r = await r), n = ur(this.readBytes(r)) ?? n;
+										xe(r) && (r = await r), n = ur(this.readBytes(r)) ?? n;
 									}
 									let o = s ? s.frameSize : n.frameSize;
 									if (s) {
@@ -9167,7 +9167,7 @@
 											this.seekTo(t);
 											const r = e + 10;
 											let i = this.ensureBuffered(r);
-											if (Pe(i) && (i = await i), i < r) break;
+											if (xe(i) && (i = await i), i < r) break;
 											this.seekTo(t + e);
 											const a = ur(this.readBytes(10));
 											if (!a) break;
@@ -9179,7 +9179,7 @@
 										this.seekTo(t + 1);
 										continue;
 									}
-									this.seekTo(t), i = this.ensureBuffered(o), Pe(i) && (i = await i);
+									this.seekTo(t), i = this.ensureBuffered(o), xe(i) && (i = await i);
 									const l = Math.round(c * qa / e.info.sampleRate);
 									return this.supplyPacket(i, l);
 								}
@@ -9190,12 +9190,12 @@
 								this.skip(-1);
 								const t = this.currentPos;
 								let i = this.ensureBuffered(4);
-								if (Pe(i) && (i = await i), i < 4) return;
+								if (xe(i) && (i = await i), i < 4) return;
 								const a = this.readBytes(4), s = E(a).getUint32(0), n = $r(s, null);
 								if (n.header) {
 									this.seekTo(t);
 									let r = this.ensureBuffered(n.header.totalSize);
-									Pe(r) && (r = await r);
+									xe(r) && (r = await r);
 									const i = n.header.audioSamplesInFrame * qa / e.info.sampleRate;
 									return this.supplyPacket(r, Math.round(i));
 								}
@@ -9387,23 +9387,23 @@
 				const e = [];
 				if (this.trackDeclarations) {
 					for (const t of this.trackDeclarations) if ("video" === t.type) {
-						const r = Fe(e, (e) => "video" === e.getType()) + 1;
+						const r = Me(e, (e) => "video" === e.getType()) + 1;
 						e.push(new ds(this, t, r));
 					} else if ("audio" === t.type) {
-						const r = Fe(e, (e) => "audio" === e.getType()) + 1;
+						const r = Me(e, (e) => "audio" === e.getType()) + 1;
 						e.push(new us(this, t, r));
 					}
 				} else {
 					if (this.firstSegment = await this.getFirstSegment({}), !this.firstSegment) return [];
 					const t = await this.getInputForSegment(this.firstSegment).getTracks();
 					for (const r of t) if ("video" === r.type) {
-						const t = Fe(e, (e) => "video" === e.getType()) + 1;
+						const t = Me(e, (e) => "video" === e.getType()) + 1;
 						e.push(new ds(this, {
 							id: e.length + 1,
 							type: "video"
 						}, t));
 					} else if ("audio" === r.type) {
-						const t = Fe(e, (e) => "audio" === e.getType()) + 1;
+						const t = Me(e, (e) => "audio" === e.getType()) + 1;
 						e.push(new us(this, {
 							id: e.length + 1,
 							type: "audio"
@@ -9708,7 +9708,7 @@
 				const t = e instanceof ms ? e.ref() : e;
 				return t.source._usedForHls ||= this._usedForHls, t;
 			};
-			return Pe(t) ? t.then(r) : r(t);
+			return xe(t) ? t.then(r) : r(t);
 		}
 	};
 	const ws = (e, t) => e.path === t.path;
@@ -9726,7 +9726,7 @@
 						const t = e instanceof ms ? e.ref() : e;
 						return this._root = t, this._rootRequest = null, t;
 					};
-					Pe(e) ? this._rootRequest = e.then(t) : (t(e), c(this._root));
+					xe(e) ? this._rootRequest = e.then(t) : (t(e), c(this._root));
 				}
 				if (this._rootRequest) return this._rootRequest.then((a) => a.source._read(e, t, r, i));
 			}
@@ -9785,7 +9785,7 @@
 				maxWorkerCount: r.parallelism ?? 2,
 				runWorker: this._runWorker.bind(this),
 				onIdleWorkerRemoved: (e) => this._abortControllers.delete(e),
-				prefetchProfile: xs.network,
+				prefetchProfile: Ps.network,
 				handleUnhandledError: r.handleUnhandledError
 			});
 		}
@@ -9797,7 +9797,7 @@
 		_read(e, t, r, i) {
 			if (null !== this._length && t > this._length) return null;
 			const a = this._offset, s = this._sequentialBacking ? this._sequentialBacking._read(a + e, a + t) : this._orchestrator.read(a + e, a + t, Math.max(a + r, a), a + Math.min(i, this._length ?? 1 / 0)), n = (e) => e ? (e.offset -= this._offset, e) : null;
-			return Pe(s) ? s.then(n) : n(s);
+			return xe(s) ? s.then(n) : n(s);
 		}
 		async _runWorker(e) {
 			for (;;) {
@@ -9865,7 +9865,7 @@
 		_transitionToSequentialMode(e, t) {
 			this._sequentialAbortController = t;
 			let r = e.getReader(), i = 0, a = 0;
-			const n = new Ps(new ReadableStream({
+			const n = new xs(new ReadableStream({
 				pull: async (e) => {
 					for (;;) {
 						let s;
@@ -9911,7 +9911,7 @@
 			this._abortControllers.clear();
 			for (const l of o) {
 				const e = n._read(l.start, l.start + l.bytes.length);
-				Pe(e) ? e.then((e) => {
+				xe(e) ? e.then((e) => {
 					e ? (c(e.offset === l.start), l.resolve(e.bytes)) : l.resolve(null);
 				}, (e) => l.reject(e)) : (c(null === e), l.resolve(null));
 			}
@@ -9931,7 +9931,7 @@
 			length: null !== i ? i - r + 1 : null
 		};
 	};
-	var Ps = class extends ms {
+	var xs = class extends ms {
 		constructor(e, t = {}) {
 			if (!(e instanceof ReadableStream)) throw new TypeError("stream must be a ReadableStream.");
 			if (!t || "object" != typeof t) throw new TypeError("options must be an object.");
@@ -10023,7 +10023,7 @@
 			this._pendingSlices.length = 0, this._cache.length = 0, this._reader?.cancel().catch(() => {});
 		}
 	};
-	const xs = {
+	const Ps = {
 		none: (e, t) => ({
 			start: e,
 			end: t
@@ -10318,7 +10318,7 @@
 		_read(e, t, r, i) {
 			if (null !== this._length && t > this._length) return null;
 			const a = this._baseSource._read(this._offset + e, this._offset + t, this._offset + r, this._offset + i), s = (e) => e ? (e.offset -= this._offset, e) : null;
-			return Pe(a) ? a.then(s) : s(a);
+			return xe(a) ? a.then(s) : s(a);
 		}
 		_dispose() {
 			this._ref?.free();
@@ -10379,7 +10379,7 @@
 		return i.name = "SuppressedError", i.error = e, i.suppressed = t, i;
 	});
 	const Bs = /^0[xX][0-9a-fA-F]+$/, As = /^data:.*;base64,/i;
-	var Fs = class extends cs {
+	var Ms = class extends cs {
 		constructor(e, t, r, i) {
 			super(e.input, t, r), this.segments = [], this.nextLines = null, this.currentUpdateSegmentsPromise = null, this.streamHasEnded = !1, this.lastSegmentUpdateTime = -1 / 0, this.refreshInterval = 5, this.rootPath = t, this.demuxer = e, this.nextLines = i;
 		}
@@ -10652,14 +10652,14 @@
 							const e = s.source.slice(t.location.offset, t.location.length ?? void 0).ref();
 							s.free(), s = e;
 						}
-						i = new Ps(((e, t, r) => {
+						i = new xs(((e, t, r) => {
 							let i = !1, a = 0;
 							const s = new gi();
 							return new ReadableStream({
 								pull: async (n) => {
 									i || (s.init(await t()), i = !0);
 									let o = e.requestSliceRange(a, 0, 65552);
-									if (Pe(o) && (o = await o), !o || 0 === o.length) throw new Error("Invalid ciphertext.");
+									if (xe(o) && (o = await o), !o || 0 === o.length) throw new Error("Invalid ciphertext.");
 									const c = o.length;
 									if (c % 16 != 0) throw new Error("Invalid ciphertext.");
 									const l = 65552 === c ? c - 16 : c, d = Ho(o, l), u = new Uint8Array(l);
@@ -10718,7 +10718,7 @@
 				input: s,
 				age: this.nextInputCacheAge++
 			}), this.inputCache.length > 4) {
-				const e = Me(this.inputCache, (e) => e.age);
+				const e = Fe(this.inputCache, (e) => e.age);
 				c(-1 !== e), this.inputCache.splice(e, 1);
 			}
 			return s;
@@ -10726,7 +10726,7 @@
 		async getLiveRefreshInterval() {
 			return 0 === this.getRemainingWaitTimeMs() && await this.runUpdateSegments(), this.streamHasEnded ? null : this.refreshInterval;
 		}
-	}, Ms = class extends Gr {
+	}, Fs = class extends Gr {
 		constructor(e) {
 			super(e), this.metadataPromise = null, this.trackBackings = null, this.internalTracks = null, this.segmentedInputs = [], this.hasMasterPlaylist = !0, this.masterPlaylistVariables = null;
 		}
@@ -10776,7 +10776,7 @@
 						});
 					} else if ("#EXT-X-I-FRAMES-ONLY" === e);
 					else if (e.startsWith("#EXTINF:")) {
-						const e = new Fs(this, r, null, t);
+						const e = new Ms(this, r, null, t);
 						this.segmentedInputs = [e], this.hasMasterPlaylist = !1, this.trackBackings = await e.getTrackBackings();
 						return;
 					}
@@ -10968,7 +10968,7 @@
 			return this.internalTracks && (r = this.internalTracks.filter((t) => t.fullPath === e).map((e) => ({
 				id: e.id,
 				type: e.info.type
-			}))), t = new Fs(this, e, r, null), this.segmentedInputs.push(t), t;
+			}))), t = new Ms(this, e, r, null), this.segmentedInputs.push(t), t;
 		}
 		async getMetadataTags() {
 			return {};
@@ -11195,7 +11195,7 @@
 		}
 		async _getMajorBrand(e) {
 			let t = e._reader.requestSlice(0, 12);
-			if (Pe(t) && (t = await t), !t) return null;
+			if (xe(t) && (t = await t), !t) return null;
 			t.skip(4);
 			const r = nc(t, 4);
 			return "ftyp" !== r && "styp" !== r ? null : nc(t, 4);
@@ -11210,11 +11210,11 @@
 			let r = 0;
 			for (let i = 0; i < 10; i++) {
 				let t = e._reader.requestSlice(r, 8);
-				if (Pe(t) && (t = await t), !t) return !1;
+				if (xe(t) && (t = await t), !t) return !1;
 				let i = Yo(t), a = 8;
 				if (1 === i) {
 					let t = e._reader.requestSlice(r + 8, 8);
-					if (Pe(t) && (t = await t), !t) return !1;
+					if (xe(t) && (t = await t), !t) return !1;
 					i = tc(t), a = 16;
 				}
 				if (i < a) return !1;
@@ -11244,7 +11244,7 @@
 	}, Hs = class extends Us {
 		async isSupportedEBMLOfDocType(e, t) {
 			let r = e._reader.requestSlice(0, 16);
-			if (Pe(r) && (r = await r), !r) return !1;
+			if (xe(r) && (r = await r), !r) return !1;
 			const i = Li(r);
 			if (null === i) return !1;
 			if (i < 1 || i > 8) return !1;
@@ -11252,7 +11252,7 @@
 			const a = Vi(r);
 			if ("number" != typeof a) return !1;
 			let s = e._reader.requestSlice(r.filePos, a);
-			if (Pe(s) && (s = await s), !s) return !1;
+			if (xe(s) && (s = await s), !s) return !1;
 			const n = r.filePos;
 			for (; s.filePos <= n + a - 2;) {
 				const e = Hi(s);
@@ -11300,7 +11300,7 @@
 			let t = 0;
 			for (;;) {
 				let r = e._reader.requestSlice(t, 10);
-				if (Pe(r) && (r = await r), !r) break;
+				if (xe(r) && (r = await r), !r) break;
 				const i = fc(r);
 				if (!i) break;
 				t = r.filePos + i.size;
@@ -11309,7 +11309,7 @@
 			if (!r) return !1;
 			const i = r.header, a = jr(i.mpegVersionId, i.channel);
 			let s = e._reader.requestSlice(r.startPos + a, 4);
-			if (Pe(s) && (s = await s), !s) return !1;
+			if (xe(s) && (s = await s), !s) return !1;
 			const n = Yo(s);
 			if (1483304551 === n || 1231971951 === n) return !0;
 			t = r.startPos + r.header.totalSize;
@@ -11330,12 +11330,12 @@
 	}, Ks = class extends Us {
 		async _canReadInput(e) {
 			let t = e._reader.requestSlice(0, 12);
-			if (Pe(t) && (t = await t), !t) return !1;
+			if (xe(t) && (t = await t), !t) return !1;
 			const r = nc(t, 4);
 			return ("RIFF" === r || "RIFX" === r || "RF64" === r) && (t.skip(4), "WAVE" === nc(t, 4));
 		}
 		_createDemuxer(e) {
-			return new Ma(e);
+			return new Fa(e);
 		}
 		get name() {
 			return "WAVE";
@@ -11346,7 +11346,7 @@
 	}, Xs = class extends Us {
 		async _canReadInput(e) {
 			let t = e._reader.requestSlice(0, 4);
-			return Pe(t) && (t = await t), !!t && "OggS" === nc(t, 4);
+			return xe(t) && (t = await t), !!t && "OggS" === nc(t, 4);
 		}
 		_createDemuxer(e) {
 			return new _a(e);
@@ -11362,13 +11362,13 @@
 			let t = 0;
 			for (;;) {
 				let r = e._reader.requestSlice(t, 10);
-				if (Pe(r) && (r = await r), !r) break;
+				if (xe(r) && (r = await r), !r) break;
 				const i = fc(r);
 				if (!i) break;
 				t = r.filePos + i.size;
 			}
 			let r = e._reader.requestSlice(t, 4);
-			return Pe(r) && (r = await r), !!r && "fLaC" === nc(r, 4);
+			return xe(r) && (r = await r), !!r && "fLaC" === nc(r, 4);
 		}
 		get name() {
 			return "FLAC";
@@ -11384,16 +11384,16 @@
 			let t = 0;
 			for (;;) {
 				let r = e._reader.requestSlice(t, 10);
-				if (Pe(r) && (r = await r), !r) break;
+				if (xe(r) && (r = await r), !r) break;
 				const i = fc(r);
 				if (!i) break;
 				t = r.filePos + i.size;
 			}
 			let r = e._reader.requestSliceRange(t, 7, 9);
-			if (Pe(r) && (r = await r), !r) return !1;
+			if (xe(r) && (r = await r), !r) return !1;
 			const i = za(r);
 			if (!i) return !1;
-			if (t += i.frameLength, r = e._reader.requestSliceRange(t, 7, 9), Pe(r) && (r = await r), !r) return !1;
+			if (t += i.frameLength, r = e._reader.requestSliceRange(t, 7, 9), xe(r) && (r = await r), !r) return !1;
 			const a = za(r);
 			return !!a && i.objectType === a.objectType && i.samplingFrequencyIndex === a.samplingFrequencyIndex && i.channelConfiguration === a.channelConfiguration;
 		}
@@ -11409,7 +11409,7 @@
 	}, Ys = class extends Us {
 		async _canReadInput(e) {
 			let t = e._reader.requestSlice(0, 205);
-			if (Pe(t) && (t = await t), !t) return !1;
+			if (xe(t) && (t = await t), !t) return !1;
 			const r = Ho(t, 205);
 			return 71 === r[0] && 71 === r[188] || 71 === r[0] && 71 === r[204] || 71 === r[4] && 71 === r[196];
 		}
@@ -11425,13 +11425,13 @@
 	}, Zs = class extends Us {
 		async _canReadInput(e) {
 			let t = e._reader.requestSlice(0, 7);
-			if (Pe(t) && (t = await t), !t) return !1;
+			if (xe(t) && (t = await t), !t) return !1;
 			if ("#EXTM3U" !== nc(t, 7)) return !1;
 			if (!(e._rootSource instanceof gs)) throw new TypeError("HLS inputs require `InputOptions.source` to be a PathedSource or a ref to one.");
 			return e._rootSource._usedForHls = !0, !0;
 		}
 		_createDemuxer(e) {
-			return new Ms(e);
+			return new Fs(e);
 		}
 		get name() {
 			return "HTTP Live Streaming (HLS)";
@@ -11614,7 +11614,7 @@
 					top: r.visibleRect?.top ?? 0,
 					width: r.visibleRect?.width ?? r.codedWidth,
 					height: r.visibleRect?.height ?? r.codedHeight
-				}, void 0 !== r.displayWidth ? (this.squarePixelWidth = this.rotation % 180 == 0 ? r.displayWidth : r.displayHeight, this.squarePixelHeight = this.rotation % 180 == 0 ? r.displayHeight : r.displayWidth) : (this.squarePixelWidth = this.visibleRect.width, this.squarePixelHeight = this.visibleRect.height), this._data = r._doNotCopy ? C(t) : C(t).slice(), this._layout = e, this.colorSpace = new Pn(i);
+				}, void 0 !== r.displayWidth ? (this.squarePixelWidth = this.rotation % 180 == 0 ? r.displayWidth : r.displayHeight, this.squarePixelHeight = this.rotation % 180 == 0 ? r.displayHeight : r.displayWidth) : (this.squarePixelWidth = this.visibleRect.width, this.squarePixelHeight = this.visibleRect.height), this._data = r._doNotCopy ? C(t) : C(t).slice(), this._layout = e, this.colorSpace = new xn(i);
 			} else if ("undefined" != typeof VideoFrame && t instanceof VideoFrame) {
 				if (void 0 !== r?.rotation && ![
 					0,
@@ -11630,7 +11630,7 @@
 					top: t.visibleRect?.y ?? 0,
 					width: t.visibleRect?.width ?? t.codedWidth,
 					height: t.visibleRect?.height ?? t.codedHeight
-				}, this.rotation = r?.rotation ?? 0, this.flip = r?.flip ?? !1, this.squarePixelWidth = t.displayWidth, this.squarePixelHeight = t.displayHeight, this.timestamp = r?.timestamp ?? t.timestamp / 1e6, this.duration = r?.duration ?? (t.duration ?? 0) / 1e6, this.colorSpace = new Pn(t.colorSpace);
+				}, this.rotation = r?.rotation ?? 0, this.flip = r?.flip ?? !1, this.squarePixelWidth = t.displayWidth, this.squarePixelHeight = t.displayHeight, this.timestamp = r?.timestamp ?? t.timestamp / 1e6, this.duration = r?.duration ?? (t.duration ?? 0) / 1e6, this.colorSpace = new xn(t.colorSpace);
 			} else if ("undefined" != typeof HTMLImageElement && t instanceof HTMLImageElement || "undefined" != typeof SVGImageElement && t instanceof SVGImageElement || "undefined" != typeof ImageBitmap && t instanceof ImageBitmap || "undefined" != typeof HTMLVideoElement && t instanceof HTMLVideoElement || "undefined" != typeof HTMLCanvasElement && t instanceof HTMLCanvasElement || "undefined" != typeof OffscreenCanvas && t instanceof OffscreenCanvas) {
 				if (!r || "object" != typeof r) throw new TypeError("init must be an object.");
 				if (void 0 !== r.rotation && ![
@@ -11669,7 +11669,7 @@
 					top: 0,
 					width: s.width,
 					height: s.height
-				}, this.squarePixelWidth = s.width, this.squarePixelHeight = s.height, this.rotation = r.rotation ?? 0, this.flip = r.flip ?? !1, this.timestamp = r.timestamp, this.duration = r.duration ?? 0, this.colorSpace = new Pn({
+				}, this.squarePixelWidth = s.width, this.squarePixelHeight = s.height, this.rotation = r.rotation ?? 0, this.flip = r.flip ?? !1, this.timestamp = r.timestamp, this.duration = r.duration ?? 0, this.colorSpace = new xn({
 					matrix: "rgb",
 					primaries: "bt709",
 					transfer: "iec61966-2-1",
@@ -11715,7 +11715,7 @@
 				rotation: this.rotation,
 				flip: this.flip,
 				encodeOptions: this.encodeOptions
-			}) : xn(this._data) ? new e(this._data.clone(), {
+			}) : Pn(this._data) ? new e(this._data.clone(), {
 				timestamp: this.timestamp,
 				duration: this.duration,
 				rotation: this.rotation,
@@ -11752,18 +11752,18 @@
 			});
 		}
 		close() {
-			this._closed || (pn?.unregister(this), this._data instanceof gn ? (this._data._referenceCount--, 0 === this._data._referenceCount && this._data.close()) : xn(this._data) ? this._data.close() : this._data = null, this._closed = !0);
+			this._closed || (pn?.unregister(this), this._data instanceof gn ? (this._data._referenceCount--, 0 === this._data._referenceCount && this._data.close()) : Pn(this._data) ? this._data.close() : this._data = null, this._closed = !0);
 		}
 		allocationSize(e = {}) {
 			if (_n(e), this._closed) throw new Error("VideoSample is closed.");
 			if (null == (e.format ?? this.format)) throw new Error("Cannot get allocation size when format is null.");
-			return xn(this._data) ? this._data.allocationSize(e) : An(this, e).allocationSize;
+			return Pn(this._data) ? this._data.allocationSize(e) : An(this, e).allocationSize;
 		}
 		async copyTo(t, r = {}) {
 			if (!W(t)) throw new TypeError("destination must be an ArrayBuffer or an ArrayBuffer view.");
 			if (_n(r), this._closed) throw new Error("VideoSample is closed.");
 			if (null == (r.format ?? this.format)) throw new Error("Cannot copy video sample data when format is null.");
-			if (c(null !== this._data), xn(this._data)) return this._data.copyTo(t, r);
+			if (c(null !== this._data), Pn(this._data)) return this._data.copyTo(t, r);
 			if (r.format && ![
 				"RGBA",
 				"RGBX",
@@ -11816,7 +11816,7 @@
 			let n;
 			if (this._data instanceof gn) {
 				let e = this._data.getDataPlanes();
-				if (Pe(e) && (e = await e), !Array.isArray(e) || e.some((e) => !(e.data instanceof Uint8Array) || !Number.isInteger(e.stride) || e.stride < 0)) throw new TypeError("getDataPlanes() must return an array of objects with a Uint8Array \"data\" property and a non-negative integer \"stride\" property.");
+				if (xe(e) && (e = await e), !Array.isArray(e) || e.some((e) => !(e.data instanceof Uint8Array) || !Number.isInteger(e.stride) || e.stride < 0)) throw new TypeError("getDataPlanes() must return an array of objects with a Uint8Array \"data\" property and a non-negative integer \"stride\" property.");
 				n = e;
 			} else if (this._data instanceof Uint8Array) c(this._layout), c(this._layout.length === s.length), n = this._layout.map((e, t) => {
 				const r = Math.ceil(this.codedHeight / s[t].heightDivisor);
@@ -11869,7 +11869,7 @@
 			if (c(null !== this._data), this._data instanceof gn) {
 				if (null === this.format) throw new Error("Cannot convert a VideoSampleResource-backed VideoSample to VideoFrame if format is null.");
 				const e = this._data.getDataPlanes();
-				if (Pe(e)) throw new Error("Cannot convert a VideoSampleResource-backed VideoSample to VideoFrame if getDataPlanes() returns a promise.");
+				if (xe(e)) throw new Error("Cannot convert a VideoSampleResource-backed VideoSample to VideoFrame if getDataPlanes() returns a promise.");
 				const t = e.reduce((e, t) => e + t.data.byteLength, 0), r = new Uint8Array(t);
 				let i = 0;
 				const a = [];
@@ -11890,7 +11890,7 @@
 					displayHeight: this.squarePixelHeight
 				});
 			}
-			return xn(this._data) ? new VideoFrame(this._data, {
+			return Pn(this._data) ? new VideoFrame(this._data, {
 				timestamp: this.microsecondTimestamp,
 				duration: this.microsecondDuration || void 0
 			}) : this._data instanceof Uint8Array ? (c(this._layout), new VideoFrame(this._data, {
@@ -12046,7 +12046,7 @@
 			};
 			for (const e of bn) {
 				let t = e(this, h);
-				if (Pe(t) && (t = await t), null !== t) return t;
+				if (xe(t) && (t = await t), null !== t) return t;
 			}
 			const { canvas: f, context: m, isNew: p } = Sn(h.width, h.height);
 			return this._drawWithFitAndMipmapping(f, m, {
@@ -12111,7 +12111,7 @@
 			willReadFrequently: !1
 		});
 		if (!i) throw new Error("The '2d' canvas context is required to transform VideoSamples. Register a custom transformer using registerVideoSampleTransformer to work around this limitation.");
-		return Tn.length >= 3 && Tn.splice(Me(Tn, (e) => e.age), 1), Tn.push({
+		return Tn.length >= 3 && Tn.splice(Fe(Tn, (e) => e.age), 1), Tn.push({
 			canvas: r,
 			context: i,
 			age: vn++
@@ -12121,11 +12121,11 @@
 			isNew: !0
 		};
 	};
-	var Pn = class {
+	var xn = class {
 		constructor(e) {
 			if (void 0 !== e) {
 				if (!e || "object" != typeof e) throw new TypeError("init.colorSpace, when provided, must be an object.");
-				const t = Object.keys(M);
+				const t = Object.keys(F);
 				if (null != e.primaries && !t.includes(e.primaries)) throw new TypeError(`init.colorSpace.primaries, when provided, must be one of ${t.join(", ")}.`);
 				const r = Object.keys(D);
 				if (null != e.transfer && !r.includes(e.transfer)) throw new TypeError(`init.colorSpace.transfer, when provided, must be one of ${r.join(", ")}.`);
@@ -12144,7 +12144,7 @@
 			};
 		}
 	};
-	const xn = (e) => "undefined" != typeof VideoFrame && e instanceof VideoFrame, Cn = (e, t, r) => {
+	const Pn = (e) => "undefined" != typeof VideoFrame && e instanceof VideoFrame, Cn = (e, t, r) => {
 		const i = Math.min(e.left, t), a = Math.min(e.top, r), s = Math.min(e.width, t - i), n = Math.min(e.height, r - a);
 		return c(s >= 0), c(n >= 0), {
 			left: i,
@@ -12257,7 +12257,7 @@
 			top: 0,
 			width: e.codedWidth,
 			height: e.codedHeight
-		}, i = t.rect, a = Fn(r, i, e.codedWidth, e.codedHeight, e.format), s = t.layout;
+		}, i = t.rect, a = Mn(r, i, e.codedWidth, e.codedHeight, e.format), s = t.layout;
 		let n;
 		if (t.format && t.format !== e.format) {
 			if (![
@@ -12269,7 +12269,7 @@
 			n = t.format;
 		} else n = e.format;
 		return Rn(a, n, s);
-	}, Fn = (e, t, r, i, a) => {
+	}, Mn = (e, t, r, i, a) => {
 		const s = { ...e };
 		if (void 0 !== t) {
 			if (0 === t.width || 0 === t.height) throw new TypeError("visibleRect dimensions cannot be zero.");
@@ -12277,9 +12277,9 @@
 			if ((t.y || 0) + (t.height || 0) > i) throw new TypeError("visibleRect exceeds codedHeight.");
 			s.x = t.x || 0, s.y = t.y || 0, s.width = t.width || 0, s.height = t.height || 0;
 		}
-		if (!Mn(a, s)) throw new TypeError("visibleRect alignment is invalid for the format.");
+		if (!Fn(a, s)) throw new TypeError("visibleRect alignment is invalid for the format.");
 		return s;
-	}, Mn = (e, t) => {
+	}, Fn = (e, t) => {
 		if (null === e) return !0;
 		const r = Bn(e);
 		for (let i = 0; i < r.length; i++) {
@@ -13013,7 +13013,7 @@
 	}) : t;
 	var fo = class {
 		constructor(e) {
-			if (!(e instanceof xo)) throw new TypeError("track must be an InputTrack.");
+			if (!(e instanceof Po)) throw new TypeError("track must be an InputTrack.");
 			this._track = e;
 		}
 		async getFirstPacket(e = {}) {
@@ -13414,7 +13414,7 @@
 		}
 		hasHevcRaslPicture(e) {
 			for (const t of St(e, this.decoderConfig)) {
-				const r = Pt(e[t.offset]);
+				const r = xt(e[t.offset]);
 				if (r === ot.RASL_N || r === ot.RASL_R) return !0;
 			}
 			return !1;
@@ -13688,7 +13688,7 @@
 	}, So = class extends mo {
 		constructor(e, t, r) {
 			super(e, t), this.decoderConfig = r, this.currentTimestamp = null, c(pr.includes(r.codec)), this.codec = r.codec;
-			const { dataType: i, sampleSize: a, littleEndian: s } = Mr(this.codec);
+			const { dataType: i, sampleSize: a, littleEndian: s } = Fr(this.codec);
 			switch (this.inputSampleSize = a, a) {
 				case 1:
 					"unsigned" === i ? this.readInputValue = (e, t) => e.getUint8(t) - 128 : "signed" === i ? this.readInputValue = (e, t) => e.getInt8(t) : "ulaw" === i ? this.readInputValue = (e, t) => ((e) => {
@@ -13761,7 +13761,7 @@
 		}
 		async flush() {}
 		close() {}
-	}, Po = class extends po {
+	}, xo = class extends po {
 		constructor(e) {
 			if (!(e instanceof Io)) throw new TypeError("audioTrack must be an InputAudioTrack.");
 			super(), this._track = e;
@@ -13788,7 +13788,7 @@
 		samplesAtTimestamps(e, t = {}) {
 			return this.mediaSamplesAtTimestamps(e, t);
 		}
-	}, xo = class e {
+	}, Po = class e {
 		constructor(e, t) {
 			this.input = e, this._backing = t;
 		}
@@ -13889,19 +13889,19 @@
 			return this.input === t.input && this !== t && 0n !== (this._backing.getPairingMask() & t._backing.getPairingMask());
 		}
 		async getPairableTracks(e) {
-			return this.input.getTracks(Mo({ filter: (e) => e.canBePairedWith(this) }, e));
+			return this.input.getTracks(Fo({ filter: (e) => e.canBePairedWith(this) }, e));
 		}
 		async getPairableVideoTracks(e) {
-			return this.input.getVideoTracks(Mo({ filter: (e) => e.canBePairedWith(this) }, e));
+			return this.input.getVideoTracks(Fo({ filter: (e) => e.canBePairedWith(this) }, e));
 		}
 		async getPairableAudioTracks(e) {
-			return this.input.getAudioTracks(Mo({ filter: (e) => e.canBePairedWith(this) }, e));
+			return this.input.getAudioTracks(Fo({ filter: (e) => e.canBePairedWith(this) }, e));
 		}
 		async getPrimaryPairableVideoTrack(e) {
-			return this.input.getPrimaryVideoTrack(Mo({ filter: (e) => e.canBePairedWith(this) }, e));
+			return this.input.getPrimaryVideoTrack(Fo({ filter: (e) => e.canBePairedWith(this) }, e));
 		}
 		async getPrimaryPairableAudioTrack(e) {
-			return this.input.getPrimaryAudioTrack(Mo({ filter: (e) => e.canBePairedWith(this) }, e));
+			return this.input.getPrimaryAudioTrack(Fo({ filter: (e) => e.canBePairedWith(this) }, e));
 		}
 		async hasPairableTrack(e) {
 			e &&= Eo(e);
@@ -13917,7 +13917,7 @@
 		}
 	};
 	const Co = (e, t, r) => {
-		if (Pe(e)) throw new Error(`'${t}' is deprecated and not available synchronously for this track. Use the preferred '${r}()' instead.`);
+		if (xe(e)) throw new Error(`'${t}' is deprecated and not available synchronously for this track. Use the preferred '${r}()' instead.`);
 		return e;
 	}, Eo = (e) => {
 		if (void 0 !== e && "function" != typeof e) throw new TypeError("predicate, when provided, must be a function.");
@@ -13926,10 +13926,10 @@
 				if ("boolean" != typeof e) throw new TypeError("predicate must return or resolve to a boolean value.");
 				return e;
 			}, i = e(t);
-			return Pe(i) ? i.then(r) : r(i);
+			return xe(i) ? i.then(r) : r(i);
 		} : void 0;
 	};
-	var _o = class extends xo {
+	var _o = class extends Po {
 		constructor(e, t) {
 			super(e, t), this._pixelAspectRatioCache = null;
 		}
@@ -14059,15 +14059,15 @@
 			if (void 0 !== e.targetPacketCount && (!Be(e.targetPacketCount) || e.targetPacketCount < 0)) throw new TypeError("options.targetPacketCount must be a non-negative number.");
 			const t = await this.getTimeResolution(), r = e.targetPacketCount ?? 256, i = new fo(this), a = [];
 			let s = -1 / 0, n = 0;
-			for await (const x of i.packets(void 0, void 0, { metadataOnly: !0 })) {
-				if (a.length >= r && x.timestamp >= s) break;
-				a.push(x.timestamp), s = Math.max(s, x.timestamp), n++;
+			for await (const P of i.packets(void 0, void 0, { metadataOnly: !0 })) {
+				if (a.length >= r && P.timestamp >= s) break;
+				a.push(P.timestamp), s = Math.max(s, P.timestamp), n++;
 			}
 			const o = new Float64Array(a.length);
-			for (let x = 0; x < a.length; x++) o[x] = Math.round(a[x] * t);
+			for (let P = 0; P < a.length; P++) o[P] = Math.round(a[P] * t);
 			o.sort();
 			let c = 1;
-			for (let x = 1; x < o.length; x++) o[x] !== o[c - 1] && (o[c++] = o[x]);
+			for (let P = 1; P < o.length; P++) o[P] !== o[c - 1] && (o[c++] = o[P]);
 			if (c < 2) return {
 				underlyingFrameRate: null,
 				bestGuessFrameRate: t,
@@ -14080,29 +14080,29 @@
 			};
 			const l = o.subarray(0, c), d = Do(l, t), u = d ?? t, h = null !== d ? t / d : null, f = /* @__PURE__ */ new Map();
 			let m = 1 / 0, p = -1 / 0, g = 0;
-			for (let x = 1; x < c; x++) {
-				const e = l[x] - l[x - 1], t = null !== h ? Math.max(1, Math.round(e / h)) : e;
+			for (let P = 1; P < c; P++) {
+				const e = l[P] - l[P - 1], t = null !== h ? Math.max(1, Math.round(e / h)) : e;
 				f.set(t, (f.get(t) ?? 0) + 1), m = Math.min(m, t), p = Math.max(p, t), g += t;
 			}
 			const w = c - 1, k = [...f.keys()].sort((e, t) => e - t), y = w - 1 >> 1, b = w >> 1;
 			let T = 0, v = 0, S = 0;
-			for (const x of k) if (S += f.get(x), 0 === T && S > y && (T = x), S > b) {
-				v = x;
+			for (const P of k) if (S += f.get(P), 0 === T && S > y && (T = P), S > b) {
+				v = P;
 				break;
 			}
-			const P = (u / T + u / v) / 2;
+			const x = (u / T + u / v) / 2;
 			return {
 				underlyingFrameRate: d,
-				bestGuessFrameRate: null !== d ? d : Oo(P),
+				bestGuessFrameRate: null !== d ? d : Oo(x),
 				minFrameRate: u / p,
 				maxFrameRate: u / m,
 				averageFrameRate: u * w / g,
-				medianFrameRate: P,
+				medianFrameRate: x,
 				frameRateIsConstant: null !== d && 1 === m && 1 === p,
 				probedPacketCount: n
 			};
 		}
-	}, Io = class extends xo {
+	}, Io = class extends Po {
 		constructor(e, t) {
 			super(e, t);
 		}
@@ -14152,7 +14152,7 @@
 			return null === await this.getCodec() ? null : "key";
 		}
 	};
-	const Bo = (e) => -(e ?? -1 / 0), Ao = (e) => -e, Fo = (e) => {
+	const Bo = (e) => -(e ?? -1 / 0), Ao = (e) => -e, Mo = (e) => {
 		if ("object" != typeof e || !e) throw new TypeError("query must be an object.");
 		if (void 0 !== e.filter && "function" != typeof e.filter) throw new TypeError("query.filter, when provided, must be a function.");
 		if (void 0 !== e.sortBy && "function" != typeof e.sortBy) throw new TypeError("query.sortBy, when provided, must be a function.");
@@ -14162,36 +14162,36 @@
 					if ("boolean" != typeof e) throw new TypeError("query.filter must return or resolve to a boolean.");
 					return e;
 				}, i = e.filter(t);
-				return Pe(i) ? i.then(r) : r(i);
+				return xe(i) ? i.then(r) : r(i);
 			} : void 0,
 			sortBy: e.sortBy ? (t) => {
 				const r = (e) => {
 					if (!("number" == typeof e || Array.isArray(e) && e.every((e) => "number" == typeof e))) throw new TypeError("query.sortBy must return or resolve to a number or an array of numbers.");
 					return e;
 				}, i = e.sortBy(t);
-				return Pe(i) ? i.then(r) : r(i);
+				return xe(i) ? i.then(r) : r(i);
 			} : void 0
 		};
-	}, Mo = (e, t) => ({
+	}, Fo = (e, t) => ({
 		filter: e?.filter || t?.filter ? (r) => {
 			const i = e?.filter?.(r) ?? !0, a = (e) => !1 !== e && (t?.filter?.(r) ?? !0);
-			return Pe(i) ? i.then(a) : a(i);
+			return xe(i) ? i.then(a) : a(i);
 		} : void 0,
 		sortBy: e?.sortBy || t?.sortBy ? (r) => {
 			const i = e?.sortBy?.(r) ?? [], a = t?.sortBy?.(r) ?? [], s = (e, t) => [...Array.isArray(e) ? e : [e], ...Array.isArray(t) ? t : [t]];
-			return Pe(i) || Pe(a) ? Promise.all([i, a]).then(([e, t]) => s(e, t)) : s(i, a);
+			return xe(i) || xe(a) ? Promise.all([i, a]).then(([e, t]) => s(e, t)) : s(i, a);
 		} : void 0
 	}), Ro = async (e, t) => {
 		let r = e;
 		if (t?.filter) {
 			const i = e.map((e) => t.filter(e));
-			if (i.some((e) => Pe(e))) {
+			if (i.some((e) => xe(e))) {
 				const t = await Promise.all(i);
 				r = e.filter((e, r) => t[r]);
 			} else r = e.filter((e, t) => i[t]);
 		}
 		if (!t?.sortBy) return r;
-		const i = r.map((e) => t.sortBy(e)), a = i.some((e) => Pe(e)) ? await Promise.all(i) : i;
+		const i = r.map((e) => t.sortBy(e)), a = i.some((e) => xe(e)) ? await Promise.all(i) : i;
 		return r.map((e, t) => ({
 			track: e,
 			sortValue: a[t]
@@ -14363,8 +14363,8 @@
 			if (i) return i.promise.then((e) => e.sourceRef.source.ref());
 			const a = (async () => {
 				const r = await this._getSourceUncached(e);
-				if (Fe(this._sourceCache, (e) => e.cacheGroup === t && 1 === e.sourceRef.source._refCount) >= 4) {
-					const e = Me(this._sourceCache, (e) => e.cacheGroup === t && 1 === e.sourceRef.source._refCount ? e.age : 1 / 0);
+				if (Me(this._sourceCache, (e) => e.cacheGroup === t && 1 === e.sourceRef.source._refCount) >= 4) {
+					const e = Fe(this._sourceCache, (e) => e.cacheGroup === t && 1 === e.sourceRef.source._refCount ? e.age : 1 / 0);
 					c(-1 !== e);
 					const r = this._sourceCache[e];
 					this._sourceCache.splice(e, 1), r.sourceRef.free(), G(this._sourceRefs, r.sourceRef);
@@ -14432,23 +14432,23 @@
 			return 0 === i.length ? null : Math.max(...i);
 		}
 		async getTracks(e) {
-			e &&= Fo(e);
+			e &&= Mo(e);
 			const t = (await this._getTrackBackings()).map((e) => this._wrapBackingAsTrack(e));
 			return Ro(t, e);
 		}
 		async getVideoTracks(e) {
-			e &&= Fo(e);
+			e &&= Mo(e);
 			const t = (await this.getTracks()).filter((e) => e.isVideoTrack());
 			return Ro(t, e);
 		}
 		async getAudioTracks(e) {
-			e &&= Fo(e);
+			e &&= Mo(e);
 			const t = (await this.getTracks()).filter((e) => e.isAudioTrack());
 			return Ro(t, e);
 		}
 		async getPrimaryVideoTrack(e) {
-			e &&= Fo(e);
-			const t = Mo(e, { sortBy: async (e) => [
+			e &&= Mo(e);
+			const t = Fo(e, { sortBy: async (e) => [
 				Ao((await e.getDisposition()).default),
 				Ao(await e.hasPairableAudioTrack()),
 				Ao(!await e.hasOnlyKeyPackets()),
@@ -14457,8 +14457,8 @@
 			return (await this.getVideoTracks(t))[0] ?? null;
 		}
 		async getPrimaryAudioTrack(e) {
-			e &&= Fo(e);
-			const t = await this.getPrimaryVideoTrack(), r = Mo(e, { sortBy: async (e) => [
+			e &&= Mo(e);
+			const t = await this.getPrimaryVideoTrack(), r = Fo(e, { sortBy: async (e) => [
 				Ao(!t || e.canBePairedWith(t)),
 				Ao((await e.getDisposition()).default),
 				Bo(await e.getBitrate())
@@ -14520,7 +14520,7 @@
 				return new qo(t, E(t), 0, e, e);
 			}
 			const r = e + t, i = this.source._read(e, r, 0, hs);
-			return Pe(i) ? i.then((t) => t ? new qo(t.bytes, t.view, t.offset, e, r) : null) : i ? new qo(i.bytes, i.view, i.offset, e, r) : null;
+			return xe(i) ? i.then((t) => t ? new qo(t.bytes, t.view, t.offset, e, r) : null) : i ? new qo(i.bytes, i.view, i.offset, e, r) : null;
 		}
 		requestSliceRange(e, t, r) {
 			if (this.source._disposed) throw new Uo();
@@ -14528,7 +14528,7 @@
 			if (null !== this.fileSizeNonStrict) return this.requestSlice(e, re(this.fileSizeNonStrict - e, t, r));
 			{
 				const i = this.requestSlice(e, r), a = (i) => i || (c(null !== this.fileSizeNonStrict), this.requestSlice(e, re(this.fileSizeNonStrict - e, t, r)));
-				return Pe(i) ? i.then(a) : a(i);
+				return xe(i) ? i.then(a) : a(i);
 			}
 		}
 		requestEntireFile() {
@@ -14539,7 +14539,7 @@
 				for (;;) {
 					if (1 === e.length && null !== this.fileSizeNonStrict) return this.requestSlice(0, this.fileSizeNonStrict);
 					let r = this.requestSliceRange(t, 0, 1024);
-					if (Pe(r) && (r = await r), !r || 0 === r.length) break;
+					if (xe(r) && (r = await r), !r || 0 === r.length) break;
 					const i = Ho(r, r.length);
 					e.push(i), t += r.length;
 				}
@@ -14865,7 +14865,7 @@
 		const d = jo(e);
 		d < dc.length && (t.genre ??= dc[d]);
 	}, hc = (e, t) => {
-		const r = Ho(e, t), i = xe(r.indexOf(0), r.length), a = r.subarray(0, i);
+		const r = Ho(e, t), i = Pe(r.indexOf(0), r.length), a = r.subarray(0, i);
 		let s = "";
 		for (let n = 0; n < a.length; n++) s += String.fromCharCode(a[n]);
 		return s.trimEnd();
@@ -15127,23 +15127,23 @@
 				}
 				case lc.UTF_16_WITH_BOM:
 					if (255 === i[0] && 254 === i[1]) {
-						const e = new I("utf-16le"), t = xe(i.findIndex((e, t) => 0 === e && 0 === i[t + 1] && t % 2 == 0), i.length);
+						const e = new I("utf-16le"), t = Pe(i.findIndex((e, t) => 0 === e && 0 === i[t + 1] && t % 2 == 0), i.length);
 						return this.pos = r + Math.min(t + 2, i.length), e.decode(i.subarray(2, t));
 					}
 					if (254 === i[0] && 255 === i[1]) {
-						const e = new I("utf-16be"), t = xe(i.findIndex((e, t) => 0 === e && 0 === i[t + 1] && t % 2 == 0), i.length);
+						const e = new I("utf-16be"), t = Pe(i.findIndex((e, t) => 0 === e && 0 === i[t + 1] && t % 2 == 0), i.length);
 						return this.pos = r + Math.min(t + 2, i.length), e.decode(i.subarray(2, t));
 					}
 					{
-						const e = xe(i.findIndex((e) => 0 === e), i.length);
+						const e = Pe(i.findIndex((e) => 0 === e), i.length);
 						return this.pos = r + Math.min(e + 1, i.length), B.decode(i.subarray(0, e));
 					}
 				case lc.UTF_16_BE_NO_BOM: {
-					const e = new I("utf-16be"), t = xe(i.findIndex((e, t) => 0 === e && 0 === i[t + 1] && t % 2 == 0), i.length);
+					const e = new I("utf-16be"), t = Pe(i.findIndex((e, t) => 0 === e && 0 === i[t + 1] && t % 2 == 0), i.length);
 					return this.pos = r + Math.min(t + 2, i.length), e.decode(i.subarray(0, t));
 				}
 				case lc.UTF_8: {
-					const e = xe(i.findIndex((e) => 0 === e), i.length);
+					const e = Pe(i.findIndex((e) => 0 === e), i.length);
 					return this.pos = r + Math.min(e + 1, i.length), B.decode(i.subarray(0, e));
 				}
 			}
@@ -15241,7 +15241,7 @@
 			}
 		}
 	};
-	const bc = /* @__PURE__ */ new Uint8Array(8), Tc = new DataView(bc.buffer), vc = (e) => [(e % 256 + 256) % 256], Sc = (e) => (Tc.setUint16(0, e, !1), [bc[0], bc[1]]), Pc = (e) => (Tc.setInt16(0, e, !1), [bc[0], bc[1]]), xc = (e) => (Tc.setUint32(0, e, !1), [
+	const bc = /* @__PURE__ */ new Uint8Array(8), Tc = new DataView(bc.buffer), vc = (e) => [(e % 256 + 256) % 256], Sc = (e) => (Tc.setUint16(0, e, !1), [bc[0], bc[1]]), xc = (e) => (Tc.setInt16(0, e, !1), [bc[0], bc[1]]), Pc = (e) => (Tc.setUint32(0, e, !1), [
 		bc[1],
 		bc[2],
 		bc[3]
@@ -15278,12 +15278,12 @@
 		bc[1],
 		bc[2],
 		bc[3]
-	]), Fc = (e) => (Tc.setInt32(0, 2 ** 30 * e, !1), [
+	]), Mc = (e) => (Tc.setInt32(0, 2 ** 30 * e, !1), [
 		bc[0],
 		bc[1],
 		bc[2],
 		bc[3]
-	]), Mc = (e, t) => {
+	]), Fc = (e, t) => {
 		const r = [];
 		let i = e;
 		do {
@@ -15297,20 +15297,20 @@
 	}, Dc = (e) => [
 		Ac(e[0]),
 		Ac(e[1]),
-		Fc(e[2]),
+		Mc(e[2]),
 		Ac(e[3]),
 		Ac(e[4]),
-		Fc(e[5]),
+		Mc(e[5]),
 		Ac(e[6]),
 		Ac(e[7]),
-		Fc(e[8])
+		Mc(e[8])
 	], zc = (e, t, r) => ({
 		type: e,
 		contents: t && new Uint8Array(t.flat(10)),
 		children: r
 	}), Oc = (e, t, r, i, a) => zc(e, [
 		vc(t),
-		xc(r),
+		Pc(r),
 		i ?? []
 	], a), Nc = () => zc("styp", [
 		Rc("iso5"),
@@ -15464,8 +15464,8 @@
 			t ? Cl(e) : null,
 			t ? El(e) : null,
 			Sl(e),
-			Pl(e),
 			xl(e),
+			Pl(e),
 			vl(e)
 		]);
 	}, il = (e) => {
@@ -15493,7 +15493,7 @@
 			Rc(st),
 			Array(13).fill(0),
 			Sc(t.info.hasAlphaChannel ? 32 : 24),
-			Pc(65535)
+			xc(65535)
 		], [
 			Yl[t.track.source._codec]?.(t) ?? null,
 			nl(t),
@@ -15509,14 +15509,14 @@
 		const t = e.info.decoderConfig.colorSpace;
 		return zc("colr", [
 			Rc(e.muxer.isQuickTime ? "nclc" : "nclx"),
-			Sc(null != t?.primaries ? M[t.primaries] : 2),
+			Sc(null != t?.primaries ? F[t.primaries] : 2),
 			Sc(null != t?.transfer ? D[t.transfer] : 2),
 			Sc(null != t?.matrix ? O[t.matrix] : 2),
 			e.muxer.isQuickTime ? [] : vc((t?.fullRange ? 1 : 0) << 7)
 		]);
 	}, cl = (e) => {
 		if (!e.info.decoderConfig) return null;
-		const t = e.info.decoderConfig, r = t.codec.split("."), i = Number(r[1]), a = Number(r[2]), s = (Number(r[3]) << 4) + ((r[4] ? Number(r[4]) : 1) << 1) + (r[8] ? Number(r[8]) : Number(t.colorSpace?.fullRange ?? 0)), n = r[5] ? Number(r[5]) : t.colorSpace?.primaries ? M[t.colorSpace.primaries] : 1, o = r[6] ? Number(r[6]) : t.colorSpace?.transfer ? D[t.colorSpace.transfer] : 1, c = r[7] ? Number(r[7]) : t.colorSpace?.matrix ? O[t.colorSpace.matrix] : 1;
+		const t = e.info.decoderConfig, r = t.codec.split("."), i = Number(r[1]), a = Number(r[2]), s = (Number(r[3]) << 4) + ((r[4] ? Number(r[4]) : 1) << 1) + (r[8] ? Number(r[8]) : Number(t.colorSpace?.fullRange ?? 0)), n = r[5] ? Number(r[5]) : t.colorSpace?.primaries ? F[t.colorSpace.primaries] : 1, o = r[6] ? Number(r[6]) : t.colorSpace?.transfer ? D[t.colorSpace.transfer] : 1, c = r[7] ? Number(r[7]) : t.colorSpace?.matrix ? O[t.colorSpace.matrix] : 1;
 		return Oc("vpcC", 1, 0, [
 			vc(i),
 			vc(a),
@@ -15530,7 +15530,7 @@
 		let r, i = 0, a = 16;
 		const s = pr.includes(t.track.source._codec);
 		if (s) {
-			const e = t.track.source._codec, { sampleSize: r } = Mr(e);
+			const e = t.track.source._codec, { sampleSize: r } = Fr(e);
 			a = 8 * r, a > 16 && (i = 1);
 		}
 		if (t.muxer.isQuickTime && (i = 1), 0 === i) r = [
@@ -15556,7 +15556,7 @@
 				Cc(0),
 				Sc(t.info.numberOfChannels),
 				Sc(Math.min(a, 16)),
-				Pc(e),
+				xc(e),
 				Sc(0),
 				Sc(t.info.sampleRate < 65536 ? t.info.sampleRate : 0),
 				Sc(0),
@@ -15590,7 +15590,7 @@
 		let r = [
 			...vc(t),
 			...vc(21),
-			...xc(0),
+			...Pc(0),
 			...Cc(e.maxBitrate),
 			...Cc(e.avgBitrate)
 		];
@@ -15599,7 +15599,7 @@
 			r = [
 				...r,
 				...vc(5),
-				...Mc(t.byteLength),
+				...Fc(t.byteLength),
 				...t
 			];
 		}
@@ -15607,14 +15607,14 @@
 			...Sc(1),
 			...vc(0),
 			...vc(4),
-			...Mc(r.length),
+			...Fc(r.length),
 			...r,
 			...vc(6),
 			...vc(1),
 			...vc(2)
 		], r = [
 			...vc(3),
-			...Mc(r.length),
+			...Fc(r.length),
 			...r
 		], Oc("esds", 0, 0, r);
 	}, ul = (e) => zc("wave", void 0, [
@@ -15622,7 +15622,7 @@
 		fl(e),
 		zc("\0\0\0\0")
 	]), hl = (e) => zc("frma", [Rc(Zl(e.track.source._codec, e.info.decoderConfig.codec, e.muxer.isQuickTime))]), fl = (e) => {
-		const { littleEndian: t } = Mr(e.track.source._codec);
+		const { littleEndian: t } = Fr(e.track.source._codec);
 		return zc("enda", [Sc(+t)]);
 	}, ml = (e) => {
 		let t = e.info.numberOfChannels, r = 3840, i = e.info.sampleRate, a = 0, s = 0, n = /* @__PURE__ */ new Uint8Array(0);
@@ -15637,7 +15637,7 @@
 			vc(t),
 			Sc(r),
 			Cc(i),
-			Pc(a),
+			xc(a),
 			vc(s),
 			...n
 		]);
@@ -15647,7 +15647,7 @@
 		const r = C(t);
 		return Oc("dfLa", 0, 0, [...r.subarray(4)]);
 	}, gl = (e) => {
-		const { littleEndian: t, sampleSize: r } = Mr(e.track.source._codec);
+		const { littleEndian: t, sampleSize: r } = Fr(e.track.source._codec);
 		return Oc("pcmC", 0, 0, [vc(+t), vc(8 * r)]);
 	}, wl = (e) => {
 		c(e.info.primingPacket);
@@ -15678,9 +15678,9 @@
 		Cc(e.firstChunk),
 		Cc(e.samplesPerChunk),
 		Cc(1)
-	])]), Pl = (e) => {
+	])]), xl = (e) => {
 		if ("audio" === e.type && e.info.requiresPcmTransformation) {
-			const { sampleSize: t } = Mr(e.track.source._codec);
+			const { sampleSize: t } = Fr(e.track.source._codec);
 			return Oc("stsz", 0, 0, [Cc(t * e.info.numberOfChannels), Cc(e.samples.reduce((t, r) => t + md(r.duration, e.timescale), 0))]);
 		}
 		return Oc("stsz", 0, 0, [
@@ -15688,7 +15688,7 @@
 			Cc(e.samples.length),
 			e.samples.map((e) => Cc(e.size))
 		]);
-	}, xl = (e) => e.finalizedChunks.length > 0 && T(e.finalizedChunks).offset >= 2 ** 32 ? Oc("co64", 0, 0, [Cc(e.finalizedChunks.length), e.finalizedChunks.map((e) => _c(e.offset))]) : Oc("stco", 0, 0, [Cc(e.finalizedChunks.length), e.finalizedChunks.map((e) => Cc(e.offset))]), Cl = (e) => Oc("ctts", 1, 0, [Cc(e.compositionTimeOffsetTable.length), e.compositionTimeOffsetTable.map((e) => [Cc(e.sampleCount), Ec(e.sampleCompositionTimeOffset)])]), El = (e) => {
+	}, Pl = (e) => e.finalizedChunks.length > 0 && T(e.finalizedChunks).offset >= 2 ** 32 ? Oc("co64", 0, 0, [Cc(e.finalizedChunks.length), e.finalizedChunks.map((e) => _c(e.offset))]) : Oc("stco", 0, 0, [Cc(e.finalizedChunks.length), e.finalizedChunks.map((e) => Cc(e.offset))]), Cl = (e) => Oc("ctts", 1, 0, [Cc(e.compositionTimeOffsetTable.length), e.compositionTimeOffsetTable.map((e) => [Cc(e.sampleCount), Ec(e.sampleCompositionTimeOffset)])]), El = (e) => {
 		let t = 1 / 0, r = -1 / 0, i = 1 / 0, a = -1 / 0;
 		c(e.compositionTimeOffsetTable.length > 0), c(e.samples.length > 0);
 		for (let n = 0; n < e.compositionTimeOffsetTable.length; n++) {
@@ -15713,11 +15713,11 @@
 		Cc(0),
 		Cc(0),
 		Cc(0)
-	]), Bl = (e, t) => zc("moof", void 0, [Al(e), ...t.map(Ml)]), Al = (e) => Oc("mfhd", 0, 0, [Cc(e)]), Fl = (e) => {
+	]), Bl = (e, t) => zc("moof", void 0, [Al(e), ...t.map(Fl)]), Al = (e) => Oc("mfhd", 0, 0, [Cc(e)]), Ml = (e) => {
 		let t = 0, r = 0;
 		const i = "delta" === e.type;
 		return r |= +i, t |= i ? 1 : 2, t << 24 | r << 16;
-	}, Ml = (e) => zc("traf", void 0, [
+	}, Fl = (e) => zc("traf", void 0, [
 		Rl(e),
 		Dl(e),
 		zl(e)
@@ -15728,7 +15728,7 @@
 		const r = e.currentChunk.samples[1] ?? e.currentChunk.samples[0], i = {
 			duration: r.timescaleUnitsToNextSample,
 			size: r.size,
-			flags: Fl(r)
+			flags: Ml(r)
 		};
 		return Oc("tfhd", 0, 131128, [
 			Cc(e.track.id),
@@ -15738,7 +15738,7 @@
 		]);
 	}, Dl = (e) => (c(e.currentChunk), Oc("tfdt", 1, 0, [_c(md(e.currentChunk.startTimestamp, e.timescale))])), zl = (e) => {
 		c(e.currentChunk);
-		const t = e.currentChunk.samples.map((e) => e.timescaleUnitsToNextSample), r = e.currentChunk.samples.map((e) => e.size), i = e.currentChunk.samples.map(Fl), a = e.currentChunk.samples.map((t) => md(t.timestamp - t.decodeTimestamp, e.timescale)), s = new Set(t), n = new Set(r), o = new Set(i), l = new Set(a), d = 2 === o.size && i[0] !== i[1], u = s.size > 1, h = n.size > 1, f = !d && o.size > 1, m = l.size > 1 || [...l].some((e) => 0 !== e);
+		const t = e.currentChunk.samples.map((e) => e.timescaleUnitsToNextSample), r = e.currentChunk.samples.map((e) => e.size), i = e.currentChunk.samples.map(Ml), a = e.currentChunk.samples.map((t) => md(t.timestamp - t.decodeTimestamp, e.timescale)), s = new Set(t), n = new Set(r), o = new Set(i), l = new Set(a), d = 2 === o.size && i[0] !== i[1], u = s.size > 1, h = n.size > 1, f = !d && o.size > 1, m = l.size > 1 || [...l].some((e) => 0 !== e);
 		let p = 0;
 		return p |= 1, p |= 4 * +d, p |= 256 * +u, p |= 512 * +h, p |= 1024 * +f, p |= 2048 * +m, Oc("trun", 1, p, [
 			Cc(e.currentChunk.samples.length),
@@ -16653,7 +16653,7 @@
 				this.validateTimestamp(i.track, t.timestamp, "key" === t.type);
 				let s = t.timestamp, n = t.duration;
 				if (i.info.requiresPcmTransformation) {
-					const e = Mr(i.info.decoderConfig.codec).sampleSize * i.info.numberOfChannels;
+					const e = Fr(i.info.decoderConfig.codec).sampleSize * i.info.numberOfChannels;
 					if (n = a.byteLength / e / i.info.sampleRate, null !== i.info.expectedNextPcmPacketTimestamp) {
 						const e = s - i.info.expectedNextPcmPacketTimestamp;
 						if (e < .01) s = i.info.expectedNextPcmPacketTimestamp;
@@ -16673,7 +16673,7 @@
 		async padWithSilence(e, t, r) {
 			const i = md(r, e.timescale);
 			if (r = i / e.timescale, i > 0) {
-				const { sampleSize: a, silentValue: s } = Mr(e.info.decoderConfig.codec), n = i * e.info.numberOfChannels, o = new Uint8Array(a * n).fill(s), c = this.createSampleForTrack(e, new Uint8Array(o.buffer), t, r, "key");
+				const { sampleSize: a, silentValue: s } = Fr(e.info.decoderConfig.codec), n = i * e.info.numberOfChannels, o = new Uint8Array(a * n).fill(s), c = this.createSampleForTrack(e, new Uint8Array(o.buffer), t, r, "key");
 				await this.registerSample(e, c);
 			}
 			return r;
@@ -17218,7 +17218,7 @@
 			if (void 0 !== t && (!t || "object" != typeof t)) throw new TypeError("meta, when provided, must be an object.");
 			return this._ensureValidAdd(), vd(this._connectedTrack, e), this._connectedTrack.output._muxer.addEncodedVideoPacket(this._connectedTrack, e, t);
 		}
-	}, Pd = class {
+	}, xd = class {
 		setError(e) {
 			this.errorSet || (this.error = e, this.errorSet = !0);
 		}
@@ -17268,7 +17268,7 @@
 			let i;
 			if (r.transform?.process) {
 				let t = r.transform.process(e);
-				if (Pe(t) && (t = await t), null === t) return;
+				if (xe(t) && (t = await t), null === t) return;
 				Array.isArray(t) || (t = [t]);
 				const s = [];
 				try {
@@ -17486,18 +17486,18 @@
 			if (this.errorSet) throw this.error;
 		}
 	};
-	let xd = null;
+	let Pd = null;
 	var Cd = class {
 		constructor() {
 			this.worker = null, this.pendingRequests = /* @__PURE__ */ new Map(), this.nextRequestId = 0;
 		}
 		split(e) {
 			if (!this.worker) {
-				if (!xd) {
+				if (!Pd) {
 					const e = new Blob([`(${Ed.toString()})()`], { type: "application/javascript" });
-					xd = URL.createObjectURL(e);
+					Pd = URL.createObjectURL(e);
 				}
-				this.worker = new Worker(xd), this.worker.addEventListener("message", (e) => {
+				this.worker = new Worker(Pd), this.worker.addEventListener("message", (e) => {
 					const t = e.data, r = this.pendingRequests.get(t.id);
 					r && (this.pendingRequests.delete(t.id), "error" in t ? r.reject(new Error(t.error)) : r.resolve({
 						colorFrame: t.colorFrame,
@@ -17653,7 +17653,7 @@
 				if (void 0 !== e.onEncoderConfig && "function" != typeof e.onEncoderConfig) throw new TypeError("config.onEncoderConfig, when provided, must be a function.");
 				if (void 0 !== e.onEncodedSample && "function" != typeof e.onEncodedSample) throw new TypeError("config.onEncodedSample, when provided, must be a function.");
 				$n(e.codec, e);
-			})(e), super(e.codec), this._encoder = new Pd(this, e);
+			})(e), super(e.codec), this._encoder = new xd(this, e);
 		}
 		add(e, t) {
 			if (!(e instanceof yn)) throw new TypeError("videoSample must be a VideoSample.");
@@ -17733,7 +17733,7 @@
 			}
 			if (r.transform?.process) try {
 				let t = r.transform.process(e);
-				if (Pe(t) && (t = await t), null === t) return;
+				if (xe(t) && (t = await t), null === t) return;
 				Array.isArray(t) || (t = [t]);
 				try {
 					for (const e of t) if (!(e instanceof On)) throw new TypeError("The audio process function must return an AudioSample, null, or an array of AudioSamples.");
@@ -17880,7 +17880,7 @@
 		}
 		initPcmEncoder() {
 			this.isPcmEncoder = !0;
-			const e = this.encodingConfig.codec, { dataType: t, sampleSize: r, littleEndian: i } = Mr(e);
+			const e = this.encodingConfig.codec, { dataType: t, sampleSize: r, littleEndian: i } = Fr(e);
 			switch (this.outputSampleSize = r, r) {
 				case 1:
 					"unsigned" === t ? this.writeOutputValue = (e, t, r) => e.setUint8(t, re(Math.round(128 * r) + 128, 0, 255)) : "signed" === t ? this.writeOutputValue = (e, t, r) => {
@@ -17932,7 +17932,7 @@
 		checkForEncoderError() {
 			if (this.errorSet) throw this.error;
 		}
-	}, Fd = class extends Id {
+	}, Md = class extends Id {
 		constructor(e) {
 			((e) => {
 				if (!e || "object" != typeof e) throw new TypeError("Encoding config must be an object.");
@@ -17967,7 +17967,7 @@
 		_flushAndClose(e) {
 			return this._encoder.flushAndClose(e);
 		}
-	}, Md = class extends bd {
+	}, Fd = class extends bd {
 		constructor(e) {
 			if (super(), !kr.includes(e)) throw new TypeError(`Invalid subtitle codec '${e}'. Must be one of: ${kr.join(", ")}.`);
 			this._codec = e;
@@ -18212,7 +18212,7 @@
 			const e = "Output.target cannot be used when using PathedTarget with an async callback. Use the 'target' event instead.";
 			if (this._rootTargetPromise) throw new TypeError(e);
 			const t = this._getRootTarget();
-			if (Pe(t)) throw new TypeError(e);
+			if (xe(t)) throw new TypeError(e);
 			return t;
 		}
 		constructor(e) {
@@ -18229,7 +18229,7 @@
 				if (!(e instanceof ad)) throw new TypeError("getTarget must return a Target.");
 				return e;
 			};
-			return Pe(t) ? t.then(r) : r(t);
+			return xe(t) ? t.then(r) : r(t);
 		}
 		async _getTarget(e) {
 			c(this._target instanceof ud);
@@ -18268,7 +18268,7 @@
 				request: e,
 				isRoot: !0
 			}), this._rootTarget = t, t);
-			return Pe(t) ? this._rootTargetPromise = t.then(r) : r(t);
+			return xe(t) ? this._rootTargetPromise = t.then(r) : r(t);
 		}
 		_getRootWriter(e) {
 			return this._rootWriterPromise ??= (async () => {
@@ -18306,7 +18306,7 @@
 			return r.group ??= this.defaultTrackGroup, this._addTrack(new qd(this.tracks.length + 1, this, e, r));
 		}
 		addSubtitleTrack(e, t = {}) {
-			if (!(e instanceof Md)) throw new TypeError("source must be a SubtitleSource.");
+			if (!(e instanceof Fd)) throw new TypeError("source must be a SubtitleSource.");
 			jd(t);
 			const r = { ...t };
 			return r.group ??= this.defaultTrackGroup, this._addTrack(new Vd(this.tracks.length + 1, this, e, r));
@@ -18719,11 +18719,11 @@
 			k && (k = Cn(k, g, w));
 			const [y, T] = k ? [k.width, k.height] : [g, w];
 			let v = y, S = T;
-			const P = v / S;
-			void 0 !== t.width && void 0 === t.height ? (v = Le(t.width), S = Le(Math.round(v / P))) : void 0 === t.width && void 0 !== t.height ? (S = Le(t.height), v = Le(Math.round(S * P))) : void 0 !== t.width && void 0 !== t.height && (v = Le(t.width), S = Le(t.height));
-			let x = this.output.format.getSupportedVideoCodecs();
+			const x = v / S;
+			void 0 !== t.width && void 0 === t.height ? (v = Le(t.width), S = Le(Math.round(v / x))) : void 0 === t.width && void 0 !== t.height ? (S = Le(t.height), v = Le(Math.round(S * x))) : void 0 !== t.width && void 0 !== t.height && (v = Le(t.width), S = Le(t.height));
+			let P = this.output.format.getSupportedVideoCodecs();
 			const C = t.alpha ?? "discard";
-			let E = !this._copyMode || !!t.forceTranscode || !!t.frameRate || void 0 !== t.keyFrameInterval || void 0 !== t.process || void 0 !== t.quality || void 0 !== t.bitrate || !x.includes(i) || t.codec && t.codec !== i || v !== y || S !== T || 0 !== o && !f || l && !f || !!k, _ = null;
+			let E = !this._copyMode || !!t.forceTranscode || !!t.frameRate || void 0 !== t.keyFrameInterval || void 0 !== t.process || void 0 !== t.quality || void 0 !== t.bitrate || !P.includes(i) || t.codec && t.codec !== i || v !== y || S !== T || 0 !== o && !f || l && !f || !!k, _ = null;
 			if (!E) {
 				const t = new fo(e);
 				let r = await t.getKeyPacket(this._startTimestamp, { verifyKeyPackets: !0 }) ?? await t.getFirstKeyPacket({ verifyKeyPackets: !0 });
@@ -18753,11 +18753,11 @@
 					reason: "undecodable_source_codec",
 					trackOptions: t
 				});
-				t.codec && (x = x.filter((e) => e === t.codec));
+				t.codec && (P = P.filter((e) => e === t.codec));
 				const i = io(t.quality, t.bitrate) ?? new Gn("high"), s = await (async (e, t) => {
 					for (const r of e) if (await ro(r, t)) return r;
 					return null;
-				})(x, {
+				})(P, {
 					width: t.process && t.processedWidth ? t.processedWidth : v,
 					height: t.process && t.processedHeight ? t.processedHeight : S,
 					quality: i
@@ -18872,18 +18872,18 @@
 			}
 			let I = null;
 			t.group || this._composable || (I = new Hd());
-			const B = await e.getLanguageCode(), A = await e.getName(), F = await e.getDisposition(), M = E ? null : await e.getBitrate(), R = E ? null : await e.getAverageBitrate(), D = "keep" === C && await e.canBeTransparent();
+			const B = await e.getLanguageCode(), A = await e.getName(), M = await e.getDisposition(), F = E ? null : await e.getBitrate(), R = E ? null : await e.getAverageBitrate(), D = "keep" === C && await e.canBeTransparent();
 			this.output.addVideoTrack(a, {
 				frameRate: t.frameRate,
 				languageCode: de(B) ? B : void 0,
 				name: A ?? void 0,
-				disposition: F,
+				disposition: M,
 				rotation: d,
 				flip: u,
 				transformationMatrix: h ?? void 0,
 				canBeTransparent: D,
 				group: I ?? t.group,
-				bitrate: M ?? void 0,
+				bitrate: F ?? void 0,
 				averageBitrate: R ?? void 0
 			}), this.utilizedTracks.push(e), this._outputTrackIds.push(r), this._outputOwnTrackGroups.push(I);
 		}
@@ -18963,10 +18963,10 @@
 				f.onEncodedSample = (e) => {
 					m = e.timestamp;
 				};
-				const p = new Fd(f);
+				const p = new Md(f);
 				a = p, this._registerTrackPump(async (t) => {
 					let i = null;
-					const a = new Po(e);
+					const a = new xo(e);
 					for await (const e of a.samples(this._startTimestamp, this._endTimestamp)) {
 						const a = {
 							stack: [],
@@ -19180,8 +19180,8 @@
 			0,
 			1
 		]
-	};
-	function iu(e) {
+	}, iu = /* @__PURE__ */ new Map();
+	function au(e) {
 		const t = String(e || "#ffffff").trim().toLowerCase();
 		if (!t) return [
 			1,
@@ -19190,104 +19190,157 @@
 		];
 		const r = ru[t];
 		if (r) return r;
+		if (iu.has(t)) return iu.get(t) ?? null;
+		let i = null;
 		if (t.startsWith("#")) {
 			const e = t.slice(1);
-			return /^[0-9a-f]{3}$/.test(e) || /^[0-9a-f]{4}$/.test(e) ? 4 === e.length && "f" !== e[3] ? null : [
+			/^[0-9a-f]{3}$/.test(e) || /^[0-9a-f]{4}$/.test(e) ? 4 === e.length && "f" !== e[3] || (i = [
 				17 * parseInt(e[0], 16) / 255,
 				17 * parseInt(e[1], 16) / 255,
 				17 * parseInt(e[2], 16) / 255
-			] : /^[0-9a-f]{6}$/.test(e) || /^[0-9a-f]{8}$/.test(e) ? 8 === e.length && "ff" !== e.slice(6, 8) ? null : [
+			]) : (/^[0-9a-f]{6}$/.test(e) || /^[0-9a-f]{8}$/.test(e)) && (8 === e.length && "ff" !== e.slice(6, 8) || (i = [
 				parseInt(e.slice(0, 2), 16) / 255,
 				parseInt(e.slice(2, 4), 16) / 255,
 				parseInt(e.slice(4, 6), 16) / 255
-			] : null;
+			]));
+		} else {
+			const e = /^rgba?\(\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)$/.exec(t);
+			if (e && (void 0 === e[4] || Number(e[4]) >= .999)) {
+				const t = (e) => Math.max(0, Math.min(255, e)) / 255;
+				i = [
+					t(Number(e[1])),
+					t(Number(e[2])),
+					t(Number(e[3]))
+				];
+			}
 		}
-		const i = /^rgba?\(\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)$/.exec(t);
-		if (i) {
-			if (void 0 !== i[4] && Number(i[4]) < .999) return null;
-			const e = (e) => Math.max(0, Math.min(255, e)) / 255;
-			return [
-				e(Number(i[1])),
-				e(Number(i[2])),
-				e(Number(i[3]))
-			];
+		if (iu.size >= 512) {
+			const e = iu.keys().next().value;
+			void 0 !== e && iu.delete(e);
 		}
-		return null;
+		return iu.set(t, i), i;
 	}
-	function au(e) {
-		return function(e) {
-			return !e.stroke && !tu.test(e.text) && null !== iu(e.color);
-		}(e) ? `m\0${e.size}\0${e.font}\0${e.text}` : `c\0${e.size}\0${e.stroke ? "1" : "0"}\0${e.color}\0${e.font}\0${e.text}`;
+	function su(e) {
+		const t = function(e) {
+			return tu.test(e.text) || null === au(e.color) ? null : e.stroke ? "rg8" : "r8";
+		}(e);
+		return "r8" === t ? `m\0${e.size}\0${e.font}\0${e.text}` : "rg8" === t ? `s\0${e.size}\0${e.font}\0${e.text}` : `c\0${e.size}\0${e.stroke ? "1" : "0"}\0${e.color}\0${e.font}\0${e.text}`;
 	}
-	function su(e, t) {
+	function nu(e, t) {
 		const r = Number(e);
 		return Number.isFinite(r) ? r : t;
 	}
-	function nu(e) {
+	function ou(e) {
 		return !Number.isFinite(e) || e <= 0 ? 0 : e >= 1 ? 1 : e;
 	}
-	function ou(e, t) {
-		if ("speedup" === t) return e * e;
-		const r = 1 - e;
-		return 1 - r * r;
+	function cu(e, t, r, i, a) {
+		const s = i ?? e.startTime, n = a ?? e.duration, o = t - s, c = n > 0 ? ou(o / n) : 1, l = ou(e.opacityFrom + (e.opacityTo - e.opacityFrom) * c);
+		if (l <= .001 || e.spriteSpec.size <= 0 || !e.spriteSpec.text) return !1;
+		let d;
+		d = o < e.delay ? 0 : e.moveDuration <= 0 ? 1 : ou((o - e.delay) / e.moveDuration);
+		const u = function(e, t) {
+			if ("speedup" === t) return e * e;
+			const r = 1 - e;
+			return 1 - r * r;
+		}(d, e.easing);
+		return r.x = e.startX + (e.endX - e.startX) * u, r.y = e.startY + (e.endY - e.startY) * u, r.opacity = l, !0;
 	}
-	var cu = class {
+	const lu = 64;
+	var du = class {
 		entries;
 		maxSpriteBatchNeeded;
 		blockMaxEndTimes;
+		byIdMap = null;
 		active = [];
 		nextInsertIdx = 0;
 		lastQueryTime = -1 / 0;
 		constructor(e) {
-			const t = e.map((e) => {
-				const t = su(e.startTime, 0), r = su(e.layer, 0), i = Math.max(0, su(e.animation?.duration, 0)), a = su(e.animation?.moveDuration, 0), s = su(e.animation?.delay, 0), n = "speedup" === e.animation?.easing ? "speedup" : "speeddown", o = Number(e.content?.size), c = Number.isFinite(o) ? o : 24, l = {
-					text: "string" == typeof e.content?.text ? e.content.text : "",
-					font: "string" == typeof e.content?.font ? e.content.font : "",
-					size: c,
-					color: "string" == typeof e.content?.color && e.content.color ? e.content.color : "#ffffff",
-					stroke: Boolean(e.content?.stroke)
-				}, d = su(e.transform?.yRotate, 0), u = 0 === d ? 0 : 360 - d, h = su(e.transform?.zRotate, 0);
-				return {
-					layer: r,
-					indexed: {
-						item: e,
-						startTime: t,
-						endTime: t + i,
-						duration: i,
-						moveDuration: a,
-						delay: s,
-						easing: n,
-						startX: su(e.transform?.start?.x, 0),
-						startY: su(e.transform?.start?.y, 0),
-						endX: su(e.transform?.end?.x, 0),
-						endY: su(e.transform?.end?.y, 0),
-						zRotateRad: h * Math.PI / 180,
-						yRotateRad: u * Math.PI / 180,
-						opacityFrom: su(e.opacity?.from, 1),
-						opacityTo: su(e.opacity?.to, 1),
-						spriteKey: au(l),
-						colorRgb: iu(l.color) ?? [
-							1,
-							1,
-							1
-						],
-						spriteSpec: l
-					}
+			const t = e.length, r = new Array(t);
+			let i = !1, a = -1 / 0, s = -1 / 0;
+			for (let o = 0; o < t; o += 1) {
+				const t = e[o], n = nu(t.startTime, 0), c = nu(t.layer, 0);
+				(n < a || n === a && c < s) && (i = !0), a = n, s = c;
+				const l = Math.max(0, nu(t.animation?.duration, 0)), d = nu(t.animation?.moveDuration, 0), u = nu(t.animation?.delay, 0), h = "speedup" === t.animation?.easing ? "speedup" : "speeddown", f = Number(t.content?.size), m = Number.isFinite(f) ? f : 24, p = {
+					text: "string" == typeof t.content?.text ? t.content.text : "",
+					font: "string" == typeof t.content?.font ? t.content.font : "",
+					size: m,
+					color: "string" == typeof t.content?.color && t.content.color ? t.content.color : "#ffffff",
+					stroke: Boolean(t.content?.stroke)
+				}, g = nu(t.transform?.yRotate, 0), w = 0 === g ? 0 : 360 - g, k = nu(t.transform?.zRotate, 0);
+				r[o] = {
+					item: t,
+					layer: c,
+					startTime: n,
+					endTime: n + l,
+					duration: l,
+					moveDuration: d,
+					delay: u,
+					easing: h,
+					startX: nu(t.transform?.start?.x, 0),
+					startY: nu(t.transform?.start?.y, 0),
+					endX: nu(t.transform?.end?.x, 0),
+					endY: nu(t.transform?.end?.y, 0),
+					zRotateRad: k * Math.PI / 180,
+					yRotateRad: w * Math.PI / 180,
+					opacityFrom: nu(t.opacity?.from, 1),
+					opacityTo: nu(t.opacity?.to, 1),
+					spriteKey: su(p),
+					colorRgb: au(p.color) ?? [
+						1,
+						1,
+						1
+					],
+					spriteSpec: p
 				};
-			});
-			t.sort((e, t) => e.indexed.startTime - t.indexed.startTime || e.layer - t.layer), this.entries = t.map((e) => e.indexed), this.maxSpriteBatchNeeded = this.entries.length;
-			const r = Math.ceil(this.entries.length / 64);
-			this.blockMaxEndTimes = new Float64Array(r);
-			for (let i = 0; i < r; i += 1) {
-				const e = 64 * i, t = Math.min(this.entries.length, e + 64);
-				let r = -1 / 0;
-				for (let i = e; i < t; i += 1) this.entries[i].endTime > r && (r = this.entries[i].endTime);
-				this.blockMaxEndTimes[i] = r;
+			}
+			i && r.sort((e, t) => e.startTime - t.startTime || e.layer - t.layer), this.entries = r, this.maxSpriteBatchNeeded = r.length;
+			const n = Math.ceil(r.length / lu);
+			this.blockMaxEndTimes = new Float64Array(n);
+			for (let o = 0; o < n; o += 1) {
+				const e = o * lu, t = Math.min(r.length, e + lu);
+				let i = -1 / 0;
+				for (let a = e; a < t; a += 1) r[a].endTime > i && (i = r[a].endTime);
+				this.blockMaxEndTimes[o] = i;
 			}
 		}
-		evaluateAt(e, t) {
-			if (t.length = 0, 0 === this.entries.length || !Number.isFinite(e)) return t;
-			e < this.lastQueryTime && (this.active.length = 0, this.nextInsertIdx = 0), this.lastQueryTime = e;
+		getById(e) {
+			if (!this.byIdMap) {
+				const e = /* @__PURE__ */ new Map();
+				for (let t = 0; t < this.entries.length; t += 1) {
+					const r = this.entries[t];
+					e.set(r.item.id, r);
+				}
+				this.byIdMap = e;
+			}
+			return this.byIdMap.get(e);
+		}
+		upperBoundStartTime(e) {
+			let t = 0, r = this.entries.length;
+			for (; t < r;) {
+				const i = t + r >>> 1;
+				this.entries[i].startTime <= e ? t = i + 1 : r = i;
+			}
+			return t;
+		}
+		rebuildActiveAt(e) {
+			this.active.length = 0;
+			const t = this.upperBoundStartTime(e), r = Math.ceil(t / lu);
+			for (let i = 0; i < r; i += 1) {
+				if (this.blockMaxEndTimes[i] < e) continue;
+				const r = i * lu, a = Math.min(t, r + lu);
+				for (let t = r; t < a; t += 1) {
+					const r = this.entries[t];
+					r.endTime >= e && this.active.push(r);
+				}
+			}
+			this.nextInsertIdx = t;
+		}
+		syncActiveEntries(e) {
+			if (0 === this.entries.length || !Number.isFinite(e)) return this.active.length = 0, this.nextInsertIdx = 0, this.lastQueryTime = -1 / 0, this.active;
+			if (e < this.lastQueryTime || this.lastQueryTime === -1 / 0) return this.rebuildActiveAt(e), this.lastQueryTime = e, this.active;
+			const t = this.nextInsertIdx + 128;
+			if (t < this.entries.length && this.entries[t].startTime <= e) return this.rebuildActiveAt(e), this.lastQueryTime = e, this.active;
+			this.lastQueryTime = e;
 			let r = 0;
 			for (let i = 0; i < this.active.length; i += 1) {
 				const t = this.active[i];
@@ -19298,16 +19351,22 @@
 				if (t.startTime > e) break;
 				t.endTime >= e && this.active.push(t), this.nextInsertIdx += 1;
 			}
-			for (let i = 0; i < this.active.length; i += 1) {
-				const r = this.active[i], a = e - r.startTime;
-				let s;
-				s = r.moveDuration <= 0 ? 1 : a <= r.delay ? 0 : nu((a - r.delay) / r.moveDuration);
-				const n = ou(s, r.easing), o = r.startX + (r.endX - r.startX) * n, c = r.startY + (r.endY - r.startY) * n, l = r.duration > 0 ? nu(a / r.duration) : 1, d = nu(r.opacityFrom + (r.opacityTo - r.opacityFrom) * l);
-				d <= .001 || r.spriteSpec.size <= 0 || !r.spriteSpec.text || t.push({
-					entry: r,
-					x: o,
-					y: c,
-					opacity: d
+			return this.active;
+		}
+		evaluateAt(e, t) {
+			t.length = 0;
+			const r = this.syncActiveEntries(e), i = {
+				x: 0,
+				y: 0,
+				opacity: 1
+			};
+			for (let a = 0; a < r.length; a += 1) {
+				const s = r[a];
+				cu(s, e, i) && t.push({
+					entry: s,
+					x: i.x,
+					y: i.y,
+					opacity: i.opacity
 				});
 			}
 			return t;
@@ -19317,10 +19376,10 @@
 			if (0 === this.entries.length || !Number.isFinite(e) || !Number.isFinite(t) || t < e || i <= 0) return a;
 			const s = this.blockMaxEndTimes.length;
 			for (let n = 0; n < s; n += 1) {
-				const s = 64 * n;
+				const s = n * lu;
 				if (this.entries[s].startTime > t) break;
 				if (this.blockMaxEndTimes[n] < e) continue;
-				const o = Math.min(this.entries.length, s + 64);
+				const o = Math.min(this.entries.length, s + lu);
 				for (let n = s; n < o; n += 1) {
 					const s = this.entries[n];
 					if (s.startTime > t) return a;
@@ -19332,8 +19391,28 @@
 			}
 			return a;
 		}
+		findMissingSpritesInRange(e, t, r, i) {
+			const a = [];
+			if (0 === this.entries.length || !Number.isFinite(e) || !Number.isFinite(t) || t < e || i <= 0) return a;
+			const s = /* @__PURE__ */ new Set(), n = this.blockMaxEndTimes.length;
+			for (let o = 0; o < n; o += 1) {
+				const n = o * lu;
+				if (this.entries[n].startTime > t) break;
+				if (this.blockMaxEndTimes[o] < e) continue;
+				const c = Math.min(this.entries.length, n + lu);
+				for (let o = n; o < c; o += 1) {
+					const n = this.entries[o];
+					if (n.startTime > t) return a;
+					if (!(n.endTime < e || n.spriteSpec.size <= 0) && n.spriteSpec.text && !r(n.spriteKey) && !s.has(n.spriteKey) && (s.add(n.spriteKey), a.push({
+						key: n.spriteKey,
+						spec: n.spriteSpec
+					}), a.length >= i)) return a;
+				}
+			}
+			return a;
+		}
 	};
-	const lu = new Float32Array([
+	const uu = new Float32Array([
 		0,
 		0,
 		0,
@@ -19347,7 +19426,7 @@
 		1,
 		1
 	]);
-	function du(e, t, r) {
+	function hu(e, t, r) {
 		const i = e.createShader(t);
 		if (!i) throw new Error("Failed to create WebGL2 shader");
 		if (e.shaderSource(i, r), e.compileShader(i), !e.getShaderParameter(i, e.COMPILE_STATUS)) {
@@ -19356,8 +19435,8 @@
 		}
 		return i;
 	}
-	function uu(e, t, r) {
-		const i = du(e, e.VERTEX_SHADER, t), a = du(e, e.FRAGMENT_SHADER, r), s = e.createProgram();
+	function fu(e, t, r) {
+		const i = hu(e, e.VERTEX_SHADER, t), a = hu(e, e.FRAGMENT_SHADER, r), s = e.createProgram();
 		if (!s) throw e.deleteShader(i), e.deleteShader(a), /* @__PURE__ */ new Error("Failed to create WebGL2 program");
 		if (e.attachShader(s, i), e.attachShader(s, a), e.linkProgram(s), e.deleteShader(i), e.deleteShader(a), !e.getProgramParameter(s, e.LINK_STATUS)) {
 			const t = e.getProgramInfoLog(s) || "Unknown program link error";
@@ -19365,7 +19444,7 @@
 		}
 		return s;
 	}
-	var hu = class {
+	var mu = class {
 		canvas;
 		outputWidth;
 		outputHeight;
@@ -19414,11 +19493,11 @@
 			this.gl = n, this.maxTextureSize = Number(n.getParameter(n.MAX_TEXTURE_SIZE)) || 4096, this.maxSpriteCacheBytes = s, n.viewport(0, 0, t, r), n.disable(n.DEPTH_TEST), n.disable(n.CULL_FACE), n.clearColor(0, 0, 0, 1);
 			let o = null, c = null, l = null, d = null, u = null, h = null, f = null;
 			try {
-				if (o = uu(n, "#version 300 es\nin vec2 a_pos;\nin vec2 a_uv;\nout vec2 v_uv;\nvoid main() {\n  gl_Position = vec4(a_pos, 0.0, 1.0);\n  v_uv = a_uv;\n}", "#version 300 es\nprecision highp float;\nuniform sampler2D u_tex;\nin vec2 v_uv;\nout vec4 outColor;\nvoid main() {\n  outColor = vec4(texture(u_tex, v_uv).rgb, 1.0);\n}"), this.videoProgram = o, this.videoTexLoc = n.getUniformLocation(this.videoProgram, "u_tex"), c = n.createVertexArray(), l = n.createBuffer(), d = n.createTexture(), !c || !l || !d) throw new Error("Failed to allocate WebGL2 video resources");
+				if (o = fu(n, "#version 300 es\nin vec2 a_pos;\nin vec2 a_uv;\nout vec2 v_uv;\nvoid main() {\n  gl_Position = vec4(a_pos, 0.0, 1.0);\n  v_uv = a_uv;\n}", "#version 300 es\nprecision highp float;\nuniform sampler2D u_tex;\nin vec2 v_uv;\nout vec4 outColor;\nvoid main() {\n  outColor = vec4(texture(u_tex, v_uv).rgb, 1.0);\n}"), this.videoProgram = o, this.videoTexLoc = n.getUniformLocation(this.videoProgram, "u_tex"), c = n.createVertexArray(), l = n.createBuffer(), d = n.createTexture(), !c || !l || !d) throw new Error("Failed to allocate WebGL2 video resources");
 				this.videoVao = c, this.videoVbo = l, this.videoTex = d, n.bindVertexArray(this.videoVao), n.bindBuffer(n.ARRAY_BUFFER, this.videoVbo), n.bufferData(n.ARRAY_BUFFER, this.videoQuadData.byteLength, n.DYNAMIC_DRAW);
 				const e = n.getAttribLocation(this.videoProgram, "a_pos"), t = n.getAttribLocation(this.videoProgram, "a_uv");
-				if (n.enableVertexAttribArray(e), n.vertexAttribPointer(e, 2, n.FLOAT, !1, 16, 0), n.enableVertexAttribArray(t), n.vertexAttribPointer(t, 2, n.FLOAT, !1, 16, 8), n.bindTexture(n.TEXTURE_2D, this.videoTex), n.texParameteri(n.TEXTURE_2D, n.TEXTURE_MIN_FILTER, n.LINEAR), n.texParameteri(n.TEXTURE_2D, n.TEXTURE_MAG_FILTER, n.LINEAR), n.texParameteri(n.TEXTURE_2D, n.TEXTURE_WRAP_S, n.CLAMP_TO_EDGE), n.texParameteri(n.TEXTURE_2D, n.TEXTURE_WRAP_T, n.CLAMP_TO_EDGE), u = uu(n, "#version 300 es\nin vec2 a_unitPos;\n\nuniform vec4 u_quadRect;\nuniform vec2 u_screenSize;\nuniform vec2 u_translate;\nuniform float u_zRotateRad;\nuniform float u_yRotateRad;\n\nout vec2 v_uv;\n\nvoid main() {\n  vec2 localPos = u_quadRect.xy + a_unitPos * u_quadRect.zw;\n  // CSS right-to-left transform order: translate3d(x, y, 0) * rotateZ(rz) * rotateY(ry)\n  float cosY = cos(u_yRotateRad);\n  float sinY = sin(u_yRotateRad);\n  float px = localPos.x * cosY;\n  float py = localPos.y;\n  float pz = -localPos.x * sinY;\n\n  float cosZ = cos(u_zRotateRad);\n  float sinZ = sin(u_zRotateRad);\n  float rx = px * cosZ - py * sinZ;\n  float ry = px * sinZ + py * cosZ;\n  float rz = pz;\n\n  float worldX = rx + u_translate.x;\n  float worldY = ry + u_translate.y;\n\n  float dx = worldX - u_screenSize.x * 0.5;\n  float dy = worldY - u_screenSize.y * 0.5;\n  float w = 1.0 - rz / 500.0;\n\n  float clipX = dx / (u_screenSize.x * 0.5);\n  float clipY = -dy / (u_screenSize.y * 0.5);\n  gl_Position = vec4(clipX, clipY, 0.0, w);\n  v_uv = a_unitPos;\n}", "#version 300 es\nprecision highp float;\nuniform sampler2D u_tex;\nuniform float u_opacity;\nuniform int u_isMask;\nuniform vec3 u_color;\nin vec2 v_uv;\nout vec4 outColor;\nvoid main() {\n  if (u_isMask != 0) {\n    float a = texture(u_tex, v_uv).r;\n    outColor = vec4(u_color * a, a) * u_opacity;\n  } else {\n    outColor = texture(u_tex, v_uv) * u_opacity;\n  }\n}"), this.danmakuProgram = u, this.uQuadRectLoc = n.getUniformLocation(this.danmakuProgram, "u_quadRect"), this.uScreenSizeLoc = n.getUniformLocation(this.danmakuProgram, "u_screenSize"), this.uTranslateLoc = n.getUniformLocation(this.danmakuProgram, "u_translate"), this.uZRotateLoc = n.getUniformLocation(this.danmakuProgram, "u_zRotateRad"), this.uYRotateLoc = n.getUniformLocation(this.danmakuProgram, "u_yRotateRad"), this.uDanmakuTexLoc = n.getUniformLocation(this.danmakuProgram, "u_tex"), this.uOpacityLoc = n.getUniformLocation(this.danmakuProgram, "u_opacity"), this.uIsMaskLoc = n.getUniformLocation(this.danmakuProgram, "u_isMask"), this.uColorLoc = n.getUniformLocation(this.danmakuProgram, "u_color"), h = n.createVertexArray(), f = n.createBuffer(), !h || !f) throw new Error("Failed to allocate WebGL2 danmaku resources");
-				this.danmakuVao = h, this.danmakuVbo = f, n.bindVertexArray(this.danmakuVao), n.bindBuffer(n.ARRAY_BUFFER, this.danmakuVbo), n.bufferData(n.ARRAY_BUFFER, lu, n.STATIC_DRAW);
+				if (n.enableVertexAttribArray(e), n.vertexAttribPointer(e, 2, n.FLOAT, !1, 16, 0), n.enableVertexAttribArray(t), n.vertexAttribPointer(t, 2, n.FLOAT, !1, 16, 8), n.bindTexture(n.TEXTURE_2D, this.videoTex), n.texParameteri(n.TEXTURE_2D, n.TEXTURE_MIN_FILTER, n.LINEAR), n.texParameteri(n.TEXTURE_2D, n.TEXTURE_MAG_FILTER, n.LINEAR), n.texParameteri(n.TEXTURE_2D, n.TEXTURE_WRAP_S, n.CLAMP_TO_EDGE), n.texParameteri(n.TEXTURE_2D, n.TEXTURE_WRAP_T, n.CLAMP_TO_EDGE), u = fu(n, "#version 300 es\nin vec2 a_unitPos;\n\nuniform vec4 u_quadRect;\nuniform vec2 u_screenSize;\nuniform vec2 u_translate;\nuniform float u_zRotateRad;\nuniform float u_yRotateRad;\n\nout vec2 v_uv;\n\nvoid main() {\n  vec2 localPos = u_quadRect.xy + a_unitPos * u_quadRect.zw;\n  // CSS right-to-left transform order: translate3d(x, y, 0) * rotateZ(rz) * rotateY(ry)\n  float cosY = cos(u_yRotateRad);\n  float sinY = sin(u_yRotateRad);\n  float px = localPos.x * cosY;\n  float py = localPos.y;\n  float pz = -localPos.x * sinY;\n\n  float cosZ = cos(u_zRotateRad);\n  float sinZ = sin(u_zRotateRad);\n  float rx = px * cosZ - py * sinZ;\n  float ry = px * sinZ + py * cosZ;\n  float rz = pz;\n\n  float worldX = rx + u_translate.x;\n  float worldY = ry + u_translate.y;\n\n  float dx = worldX - u_screenSize.x * 0.5;\n  float dy = worldY - u_screenSize.y * 0.5;\n  float w = 1.0 - rz / 500.0;\n\n  float clipX = dx / (u_screenSize.x * 0.5);\n  float clipY = -dy / (u_screenSize.y * 0.5);\n  gl_Position = vec4(clipX, clipY, 0.0, w);\n  v_uv = a_unitPos;\n}", "#version 300 es\nprecision highp float;\nuniform sampler2D u_tex;\nuniform float u_opacity;\nuniform int u_isMask;\nuniform vec3 u_color;\nin vec2 v_uv;\nout vec4 outColor;\nvoid main() {\n  if (u_isMask == 1) {\n    float a = texture(u_tex, v_uv).r;\n    outColor = vec4(u_color * a, a) * u_opacity;\n  } else if (u_isMask == 2) {\n    vec2 rg = texture(u_tex, v_uv).rg;\n    outColor = vec4(u_color * rg.r, rg.g) * u_opacity;\n  } else {\n    outColor = texture(u_tex, v_uv) * u_opacity;\n  }\n}"), this.danmakuProgram = u, this.uQuadRectLoc = n.getUniformLocation(this.danmakuProgram, "u_quadRect"), this.uScreenSizeLoc = n.getUniformLocation(this.danmakuProgram, "u_screenSize"), this.uTranslateLoc = n.getUniformLocation(this.danmakuProgram, "u_translate"), this.uZRotateLoc = n.getUniformLocation(this.danmakuProgram, "u_zRotateRad"), this.uYRotateLoc = n.getUniformLocation(this.danmakuProgram, "u_yRotateRad"), this.uDanmakuTexLoc = n.getUniformLocation(this.danmakuProgram, "u_tex"), this.uOpacityLoc = n.getUniformLocation(this.danmakuProgram, "u_opacity"), this.uIsMaskLoc = n.getUniformLocation(this.danmakuProgram, "u_isMask"), this.uColorLoc = n.getUniformLocation(this.danmakuProgram, "u_color"), h = n.createVertexArray(), f = n.createBuffer(), !h || !f) throw new Error("Failed to allocate WebGL2 danmaku resources");
+				this.danmakuVao = h, this.danmakuVbo = f, n.bindVertexArray(this.danmakuVao), n.bindBuffer(n.ARRAY_BUFFER, this.danmakuVbo), n.bufferData(n.ARRAY_BUFFER, uu, n.STATIC_DRAW);
 				const r = n.getAttribLocation(this.danmakuProgram, "a_unitPos");
 				n.enableVertexAttribArray(r), n.vertexAttribPointer(r, 2, n.FLOAT, !1, 8, 0), n.useProgram(this.danmakuProgram), n.uniform2f(this.uScreenSizeLoc, this.screenWidth, this.screenHeight), n.uniform1i(this.uDanmakuTexLoc, 0), n.useProgram(this.videoProgram), n.uniform1i(this.videoTexLoc, 0), n.bindVertexArray(null);
 			} catch (m) {
@@ -19433,7 +19512,7 @@
 			const r = this.spriteCache.get(e.key);
 			if (r) return this.spriteCache.delete(e.key), void this.spriteCache.set(e.key, r);
 			if (!Number.isInteger(e.pixelWidth) || !Number.isInteger(e.pixelHeight) || e.pixelWidth <= 0 || e.pixelHeight <= 0) return;
-			const i = "r8" === e.format ? e.pixelWidth * e.pixelHeight : e.pixelWidth * e.pixelHeight * 4;
+			const i = "r8" === e.format ? e.pixelWidth * e.pixelHeight : "rg8" === e.format ? e.pixelWidth * e.pixelHeight * 2 : e.pixelWidth * e.pixelHeight * 4;
 			if (e.data.byteLength < i) return;
 			if (this.spriteCache.size > 0 && this.spriteCacheBytes + i > this.maxSpriteCacheBytes) for (const o of this.spriteCache.keys()) {
 				if (this.spriteCacheBytes + i <= this.maxSpriteCacheBytes) break;
@@ -19444,7 +19523,7 @@
 			const a = this.gl, s = a.createTexture();
 			if (!s) throw new Error("Failed to create WebGL2 texture for danmaku sprite");
 			try {
-				a.activeTexture(a.TEXTURE0), a.bindTexture(a.TEXTURE_2D, s), a.texParameteri(a.TEXTURE_2D, a.TEXTURE_MIN_FILTER, a.LINEAR), a.texParameteri(a.TEXTURE_2D, a.TEXTURE_MAG_FILTER, a.LINEAR), a.texParameteri(a.TEXTURE_2D, a.TEXTURE_WRAP_S, a.CLAMP_TO_EDGE), a.texParameteri(a.TEXTURE_2D, a.TEXTURE_WRAP_T, a.CLAMP_TO_EDGE), a.pixelStorei(a.UNPACK_FLIP_Y_WEBGL, !1), "r8" === e.format ? (a.pixelStorei(a.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !1), a.pixelStorei(a.UNPACK_ALIGNMENT, 1), a.texImage2D(a.TEXTURE_2D, 0, a.R8, e.pixelWidth, e.pixelHeight, 0, a.RED, a.UNSIGNED_BYTE, e.data)) : (a.pixelStorei(a.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !0), a.pixelStorei(a.UNPACK_ALIGNMENT, 4), a.texImage2D(a.TEXTURE_2D, 0, a.RGBA, e.pixelWidth, e.pixelHeight, 0, a.RGBA, a.UNSIGNED_BYTE, e.data));
+				a.activeTexture(a.TEXTURE0), a.bindTexture(a.TEXTURE_2D, s), a.texParameteri(a.TEXTURE_2D, a.TEXTURE_MIN_FILTER, a.LINEAR), a.texParameteri(a.TEXTURE_2D, a.TEXTURE_MAG_FILTER, a.LINEAR), a.texParameteri(a.TEXTURE_2D, a.TEXTURE_WRAP_S, a.CLAMP_TO_EDGE), a.texParameteri(a.TEXTURE_2D, a.TEXTURE_WRAP_T, a.CLAMP_TO_EDGE), a.pixelStorei(a.UNPACK_FLIP_Y_WEBGL, !1), "r8" === e.format ? (a.pixelStorei(a.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !1), a.pixelStorei(a.UNPACK_ALIGNMENT, 1), a.texImage2D(a.TEXTURE_2D, 0, a.R8, e.pixelWidth, e.pixelHeight, 0, a.RED, a.UNSIGNED_BYTE, e.data)) : "rg8" === e.format ? (a.pixelStorei(a.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !1), a.pixelStorei(a.UNPACK_ALIGNMENT, 1), a.texImage2D(a.TEXTURE_2D, 0, a.RG8, e.pixelWidth, e.pixelHeight, 0, a.RG, a.UNSIGNED_BYTE, e.data)) : (a.pixelStorei(a.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !0), a.pixelStorei(a.UNPACK_ALIGNMENT, 4), a.texImage2D(a.TEXTURE_2D, 0, a.RGBA, e.pixelWidth, e.pixelHeight, 0, a.RGBA, a.UNSIGNED_BYTE, e.data));
 			} catch (n) {
 				throw a.deleteTexture(s), n;
 			}
@@ -19522,8 +19601,8 @@
 					const l = t[c], d = this.spriteCache.get(l.entry.spriteKey);
 					if (!d) continue;
 					d.offsetX === e && d.offsetY === i && d.logicalWidth === a && d.logicalHeight === s || (e = d.offsetX, i = d.offsetY, a = d.logicalWidth, s = d.logicalHeight, r.uniform4f(this.uQuadRectLoc, d.offsetX, d.offsetY, d.logicalWidth, d.logicalHeight));
-					const u = "r8" === d.format ? 1 : 0;
-					if (u !== n && (n = u, r.uniform1i(this.uIsMaskLoc, u)), 1 === u) {
+					const u = "r8" === d.format ? 1 : "rg8" === d.format ? 2 : 0;
+					if (u !== n && (n = u, r.uniform1i(this.uIsMaskLoc, u)), 0 !== u) {
 						const [e, t, i] = l.entry.colorRgb;
 						r.uniform3f(this.uColorLoc, e, t, i);
 					}
@@ -19537,7 +19616,7 @@
 			this.spriteCache.clear(), this.spriteCacheBytes = 0, this.scratchCanvas && (this.scratchCanvas.width = 0, this.scratchCanvas.height = 0, this.scratchCanvas = null, this.scratchCtx = null), e.deleteTexture(this.videoTex), e.deleteBuffer(this.videoVbo), e.deleteVertexArray(this.videoVao), e.deleteProgram(this.videoProgram), e.deleteBuffer(this.danmakuVbo), e.deleteVertexArray(this.danmakuVao), e.deleteProgram(this.danmakuProgram);
 		}
 	};
-	function fu(e, t, r) {
+	function pu(e, t, r) {
 		for (let i = 0; i < t.length; i += 1) {
 			const a = t[i];
 			e.uploadSprite({
@@ -19553,65 +19632,65 @@
 			}, r);
 		}
 	}
-	const mu = /* @__PURE__ */ new Set([
+	const gu = /* @__PURE__ */ new Set([
 		"low",
 		"high",
 		"very-high",
 		"near-lossless"
 	]);
-	function pu(e) {
-		return "string" == typeof e && mu.has(e);
+	function wu(e) {
+		return "string" == typeof e && gu.has(e);
 	}
-	function gu(e, t, r) {
+	function ku(e, t, r) {
 		const i = Number.isFinite(e) && e > 0 ? e : 1920, a = Number.isFinite(t) && t > 0 ? t : 1080, s = Number.isFinite(r) && r > 0 ? r : 30, n = Math.pow(i * a / 2073600, .95), o = Math.ceil(3e7 * n * s / 30);
 		return Number.isFinite(o) ? Math.min(5e8, Math.max(3e7, o)) : 5e8;
 	}
-	function wu(e, t, r, i) {
-		const a = pu(e) ? e : "very-high";
+	function yu(e, t, r, i) {
+		const a = wu(e) ? e : "very-high";
 		if ("near-lossless" === a) return new Gn({
-			bitrate: gu(t, r, i),
+			bitrate: ku(t, r, i),
 			bitrateMode: "variable"
 		});
 		return new Gn(a);
 	}
-	const ku = self;
-	let yu = null, bu = null, Tu = null, vu = null, Su = Promise.resolve(), Pu = null, xu = 30, Cu = null, Eu = null, _u = null, Iu = null, Bu = null, Au = Promise.resolve(), Fu = !1, Mu = !1, Ru = null, Du = !1, zu = 0, Ou = 0, Nu = 1;
-	const Lu = /* @__PURE__ */ new Map();
-	function Uu() {
-		yu = null, bu = null, Tu = null, vu = null, Su = Promise.resolve(), Pu = null, _u = null, Iu = null, Bu = null, Cu && (Cu.width = 0, Cu.height = 0), Cu = null, Eu = null;
+	const bu = self;
+	let Tu = null, vu = null, Su = null, xu = null, Pu = Promise.resolve(), Cu = null, Eu = 30, _u = null, Iu = null, Bu = null, Au = null, Mu = null, Fu = Promise.resolve(), Ru = !1, Du = !1, zu = null, Ou = !1, Nu = 0, Lu = 0, Uu = 1;
+	const Wu = /* @__PURE__ */ new Map();
+	function qu() {
+		Tu = null, vu = null, Su = null, xu = null, Pu = Promise.resolve(), Cu = null, Bu = null, Au = null, Mu = null, _u && (_u.width = 0, _u.height = 0), _u = null, Iu = null;
 	}
-	async function Wu() {
-		if (await Iu?.cancel().catch(() => {}), vu && "closed" !== vu.state) try {
-			vu.close();
+	async function Vu() {
+		if (await Au?.cancel().catch(() => {}), xu && "closed" !== xu.state) try {
+			xu.close();
 		} catch {}
-		await yu?.cancel().catch(() => {});
+		await Tu?.cancel().catch(() => {});
 		try {
-			_u?.dispose();
+			Bu?.dispose();
 		} catch {}
-		Uu();
+		qu();
 	}
-	function qu(e) {
-		ku.postMessage({
+	function Hu(e) {
+		bu.postMessage({
 			type: "finalizing-stage",
 			stage: e
 		});
 	}
-	function Vu(e, t) {
-		ku.postMessage({
+	function ju(e, t) {
+		bu.postMessage({
 			type: "chunk",
 			position: e,
 			data: t.buffer
 		}, [t.buffer]);
 	}
-	function Hu() {
+	function $u() {
 		if ("undefined" == typeof navigator) return !1;
 		const e = navigator.userAgent;
 		return /AppleWebKit/i.test(e) && !/(Chrome|Chromium|CriOS|Edg|OPR)/i.test(e);
 	}
-	async function ju(e) {
+	async function Ku(e) {
 		if ("undefined" == typeof VideoEncoder) throw new Error("macOS WebView 不支持 WebCodecs 视频编码");
 		const t = function(e, t, r, i) {
-			if ("near-lossless" === e) return gu(t, r, i);
+			if ("near-lossless" === e) return ku(t, r, i);
 			const a = Number.isFinite(t) && t > 0 ? t : 1920, s = Number.isFinite(r) && r > 0 ? r : 1080, n = {
 				low: .25,
 				high: .75,
@@ -19657,20 +19736,20 @@
 		if (!a) throw new Error("macOS WebView 无法配置 H.264 编码器");
 		const s = new VideoEncoder({
 			output: (e, t) => {
-				if (!Tu || Fu) return;
+				if (!Su || Ru) return;
 				const r = Zr.fromEncodedChunk(e);
-				Su = Su.then(async () => {
-					if (Pu) throw Pu;
-					await Tu.add(r, t);
+				Pu = Pu.then(async () => {
+					if (Cu) throw Cu;
+					await Su.add(r, t);
 				}).catch((e) => {
-					Pu ??= e, Fu || Mu || ku.postMessage({
+					Cu ??= e, Ru || Du || bu.postMessage({
 						type: "error",
 						message: e instanceof Error ? e.message : String(e)
 					});
 				});
 			},
 			error: (e) => {
-				Pu ??= e, Fu || Mu || ku.postMessage({
+				Cu ??= e, Ru || Du || bu.postMessage({
 					type: "error",
 					message: e.message
 				});
@@ -19678,9 +19757,9 @@
 		});
 		return s.configure(a), s;
 	}
-	async function $u(e) {
-		if (!Number.isInteger(e.width) || !Number.isInteger(e.height) || e.width < 16 || e.width > 7680 || e.height < 16 || e.height > 4320 || e.width % 2 != 0 || e.height % 2 != 0 || !Number.isFinite(e.fps) || e.fps <= 0 || e.fps > 120 || !Number.isFinite(e.startMs) || !Number.isFinite(e.endMs) || e.startMs < 0 || e.endMs <= e.startMs || !pu(e.quality)) throw new Error("视频编码会话参数无效");
-		Fu = !1, Mu = !1, Ru = null, Du = Hu(), Su = Promise.resolve(), Pu = null, xu = e.fps, zu = e.width, Ou = e.height;
+	async function Xu(e) {
+		if (!Number.isInteger(e.width) || !Number.isInteger(e.height) || e.width < 16 || e.width > 7680 || e.height < 16 || e.height > 4320 || e.width % 2 != 0 || e.height % 2 != 0 || !Number.isFinite(e.fps) || e.fps <= 0 || e.fps > 120 || !Number.isFinite(e.startMs) || !Number.isFinite(e.endMs) || e.startMs < 0 || e.endMs <= e.startMs || !wu(e.quality)) throw new Error("视频编码会话参数无效");
+		Ru = !1, Du = !1, zu = null, Ou = $u(), Pu = Promise.resolve(), Cu = null, Eu = e.fps, Nu = e.width, Lu = e.height;
 		try {
 			const r = new cd(function(e, t = 1048576) {
 				const r = Number.isFinite(t) && t >= 1024 ? Math.floor(t) : 1048576, i = new Uint8Array(r);
@@ -19710,18 +19789,18 @@
 						a = 0, s = 0;
 					}
 				});
-			}(Vu), Du ? { chunked: !1 } : {
+			}(ju), Ou ? { chunked: !1 } : {
 				chunked: !0,
 				chunkSize: 4194304
 			});
-			if (yu = new $d({
+			if (Tu = new $d({
 				format: new zd({ fastStart: !1 }),
 				target: r
-			}), Du) Tu = new Sd("avc"), yu.addVideoTrack(Tu, { frameRate: e.fps }), vu = await ju(e);
+			}), Ou) Su = new Sd("avc"), Tu.addVideoTrack(Su, { frameRate: e.fps }), xu = await Ku(e);
 			else {
 				const t = await async function(e, t, r, i) {
-					if (!Number.isInteger(e) || !Number.isInteger(t) || !Number.isFinite(r) || e < 16 || e > 7680 || t < 16 || t > 4320 || e % 2 != 0 || t % 2 != 0 || r <= 0 || r > 120 || !pu(i)) return null;
-					const a = wu(i, e, t, r), s = e > 4096 || t > 4096, n = ("near-lossless" === i ? gu(e, t, r) : 0) > 24e7 ? new Gn({
+					if (!Number.isInteger(e) || !Number.isInteger(t) || !Number.isFinite(r) || e < 16 || e > 7680 || t < 16 || t > 4320 || e % 2 != 0 || t % 2 != 0 || r <= 0 || r > 120 || !wu(i)) return null;
+					const a = yu(i, e, t, r), s = e > 4096 || t > 4096, n = ("near-lossless" === i ? ku(e, t, r) : 0) > 24e7 ? new Gn({
 						bitrate: 24e7,
 						bitrateMode: "variable"
 					}) : null, o = [
@@ -19765,23 +19844,23 @@
 					}).catch(() => !1)) return c;
 					return null;
 				}(e.width, e.height, e.fps, e.quality);
-				bu = new _d({
+				vu = new _d({
 					codec: t?.codec ?? "avc",
-					quality: t?.quality ?? wu(e.quality, e.width, e.height, e.fps),
+					quality: t?.quality ?? yu(e.quality, e.width, e.height, e.fps),
 					hardwareAcceleration: t?.hardwareAcceleration ?? "prefer-hardware",
 					keyFrameInterval: 2
-				}), yu.addVideoTrack(bu, { frameRate: e.fps });
+				}), Tu.addVideoTrack(vu, { frameRate: e.fps });
 			}
 			let i = !1;
 			if (e.mediaUrl) {
-				_u = new No({
+				Bu = new No({
 					source: new Ts(e.mediaUrl),
 					formats: dn
 				});
-				const t = await _u.getPrimaryAudioTrack();
-				if (i = Boolean(t), t && (Iu = await Zd.init({
-					input: _u,
-					output: yu,
+				const t = await Bu.getPrimaryAudioTrack();
+				if (i = Boolean(t), t && (Au = await Zd.init({
+					input: Bu,
+					output: Tu,
 					tracks: "primary",
 					video: { discard: !0 },
 					audio: {},
@@ -19791,44 +19870,44 @@
 					},
 					composable: !0,
 					showWarnings: !1
-				}), Iu.discardedTracks.some((e) => e.track === t))) throw new Error("源视频音轨无法加入 MP4");
+				}), Au.discardedTracks.some((e) => e.track === t))) throw new Error("源视频音轨无法加入 MP4");
 			}
-			if (Fu) return void await Wu();
-			ku.postMessage({
+			if (Ru) return void await Vu();
+			bu.postMessage({
 				type: e.readyMessageType,
 				hasAudio: i
-			}), await yu.start(), Iu && (Bu = Iu.execute(), Bu.catch((e) => {
-				Fu || ku.postMessage({
+			}), await Tu.start(), Au && (Mu = Au.execute(), Mu.catch((e) => {
+				Ru || bu.postMessage({
 					type: "error",
 					message: e instanceof Error ? e.message : String(e)
 				});
 			}));
 		} catch (t) {
-			throw await Wu(), t;
+			throw await Vu(), t;
 		}
 	}
-	async function Ku(e, t) {
+	async function Qu(e, t) {
 		try {
-			if (Fu) return;
-			if (Pu) throw Pu;
-			if (!vu || "configured" !== vu.state) throw new Error("视频编码器未就绪或已关闭");
-			const r = Math.max(1, Math.round(2 * xu));
-			vu.encode(e, { keyFrame: 0 === t || t % r === 0 });
+			if (Ru) return;
+			if (Cu) throw Cu;
+			if (!xu || "configured" !== xu.state) throw new Error("视频编码器未就绪或已关闭");
+			const r = Math.max(1, Math.round(2 * Eu));
+			xu.encode(e, { keyFrame: 0 === t || t % r === 0 });
 		} finally {
 			e.close();
 		}
-		if (((t + 1) % Math.max(8, Math.min(20, Math.round(xu / 2))) === 0 || vu.encodeQueueSize >= 6) && (await vu.flush(), await Su, Pu)) throw Pu;
+		if (((t + 1) % Math.max(8, Math.min(20, Math.round(Eu / 2))) === 0 || xu.encodeQueueSize >= 6) && (await xu.flush(), await Pu, Cu)) throw Cu;
 	}
-	async function Xu(e, t) {
+	async function Gu(e, t) {
 		try {
-			if (!bu || Fu) return;
-			await bu.add(e);
+			if (!vu || Ru) return;
+			await vu.add(e);
 		} finally {
 			e.close();
 		}
 	}
-	async function Qu(e) {
-		if ((Du ? !vu : !bu) || Fu) return e.bitmap?.close(), void e.frame?.close();
+	async function Yu(e) {
+		if ((Ou ? !xu : !vu) || Ru) return e.bitmap?.close(), void e.frame?.close();
 		let t, r = null;
 		try {
 			if (e.frame) r = e.frame;
@@ -19836,14 +19915,14 @@
 				if (!e.bitmap) return;
 				r = function(e, t, r) {
 					const i = Math.round(1e3 * t), a = Math.max(1, Math.round(1e3 * r));
-					if (e.width === zu && e.height === Ou) try {
+					if (e.width === Nu && e.height === Lu) try {
 						return new VideoFrame(e, {
 							timestamp: i,
 							duration: a
 						});
 					} catch {}
-					if (!Cu || !Eu) throw new Error("视频帧画布未就绪");
-					return Eu.drawImage(e, 0, 0, Cu.width, Cu.height), new VideoFrame(Cu, {
+					if (!_u || !Iu) throw new Error("视频帧画布未就绪");
+					return Iu.drawImage(e, 0, 0, _u.width, _u.height), new VideoFrame(_u, {
 						timestamp: i,
 						duration: a
 					});
@@ -19854,7 +19933,7 @@
 		} finally {
 			e.bitmap?.close();
 		}
-		if (Du) return await Ku(r, e.index), void ku.postMessage({
+		if (Ou) return await Qu(r, e.index), void bu.postMessage({
 			type: "frame-added",
 			index: e.index
 		});
@@ -19866,39 +19945,39 @@
 		} catch (i) {
 			throw r.close(), i;
 		}
-		await Xu(t, e.index), ku.postMessage({
+		await Gu(t, e.index), bu.postMessage({
 			type: "frame-added",
 			index: e.index
 		});
 	}
-	async function Gu(e) {
-		if (!yu || Fu) return;
-		Mu = !0;
+	async function Zu(e) {
+		if (!Tu || Ru) return;
+		Du = !0;
 		let t = !1;
 		try {
-			if (Du) {
-				if (qu("正在确认最后一个视频包"), vu && "configured" === vu.state && await vu.flush(), await Su, Pu) throw Pu;
-				Tu?.close();
-			} else qu("正在关闭视频编码器"), bu?.close();
-			qu("正在等待音频转换"), await Bu, qu("正在完成 MP4 封装"), await yu.finalize(), t = !0, qu("MP4 封装完成"), e && !Fu && ku.postMessage({ type: "complete" });
+			if (Ou) {
+				if (Hu("正在确认最后一个视频包"), xu && "configured" === xu.state && await xu.flush(), await Pu, Cu) throw Cu;
+				Su?.close();
+			} else Hu("正在关闭视频编码器"), vu?.close();
+			Hu("正在等待音频转换"), await Mu, Hu("正在完成 MP4 封装"), await Tu.finalize(), t = !0, Hu("MP4 封装完成"), e && !Ru && bu.postMessage({ type: "complete" });
 		} finally {
-			if (t || (await Iu?.cancel().catch(() => {}), await yu?.cancel().catch(() => {})), vu && "closed" !== vu.state) try {
-				vu.close();
+			if (t || (await Au?.cancel().catch(() => {}), await Tu?.cancel().catch(() => {})), xu && "closed" !== xu.state) try {
+				xu.close();
 			} catch {}
 			try {
-				_u?.dispose();
+				Bu?.dispose();
 			} catch {}
-			Uu();
+			qu();
 		}
 	}
-	async function Yu(e) {
-		Fu = !1, Mu = !1, Ru = null, Du = Hu(), "aborted" === await async function(e, t) {
+	async function Ju(e) {
+		Ru = !1, Du = !1, zu = null, Ou = $u(), "aborted" === await async function(e, t) {
 			if ("undefined" == typeof OffscreenCanvas || "undefined" == typeof VideoFrame) return t.onFallback("offscreen-canvas-or-videoframe-unavailable"), "fallback";
 			if (!Number.isInteger(e.width) || !Number.isInteger(e.height) || e.width < 16 || e.width > 7680 || e.height < 16 || e.height > 4320 || e.width % 2 != 0 || e.height % 2 != 0 || !Number.isFinite(e.screenWidth) || !Number.isFinite(e.screenHeight) || e.screenWidth <= 0 || e.screenHeight <= 0 || !Number.isFinite(e.fps) || e.fps <= 0 || e.fps > 120 || !Number.isFinite(e.startMs) || !Number.isFinite(e.endMs) || e.startMs < 0 || e.endMs <= e.startMs) return t.onFallback("invalid-export-parameters"), "fallback";
 			const r = new OffscreenCanvas(e.width, e.height);
 			let i;
 			try {
-				i = new hu(r, e.width, e.height, e.screenWidth, e.screenHeight);
+				i = new mu(r, e.width, e.height, e.screenWidth, e.screenHeight);
 			} catch (d) {
 				return r.width = 0, r.height = 0, t.onFallback(d instanceof Error ? d.message : "worker-webgl2-unavailable"), "fallback";
 			}
@@ -19932,7 +20011,7 @@
 				}
 				if (t.isAborted()) return "aborted";
 				await t.encoderSink.startMuxer(r);
-				const u = new cu(e.danmakus), h = Math.max(1, e.endMs - e.startMs), f = 1e3 / e.fps, m = Math.max(1, Math.ceil(h * e.fps / 1e3)), p = Math.max(24, Math.min(90, Math.round(1.5 * e.fps))), g = Math.max(1, Math.round(e.fps / 20)), w = /* @__PURE__ */ new Set(), k = /* @__PURE__ */ new Set(), y = [], b = /* @__PURE__ */ new Set();
+				const u = new du(e.danmakus), h = Math.max(1, e.endMs - e.startMs), f = 1e3 / e.fps, m = Math.max(1, Math.ceil(h * e.fps / 1e3)), p = Math.max(24, Math.min(90, Math.round(1.5 * e.fps))), g = Math.max(1, Math.round(e.fps / 20)), w = /* @__PURE__ */ new Set(), k = /* @__PURE__ */ new Set(), y = [], b = /* @__PURE__ */ new Set();
 				let T = 0;
 				const v = (e, t) => {
 					if (t.length === e.length) return;
@@ -19945,7 +20024,7 @@
 				}, S = (e) => {
 					u.evaluateAt(e, y), b.clear();
 					for (let t = 0; t < y.length; t += 1) b.add(y[t].entry.spriteKey);
-				}, P = (r, a) => {
+				}, x = (r, a) => {
 					if (r >= m) return null;
 					const s = Math.min(m, a), n = e.startMs + r * f, o = Math.min(e.endMs, e.startMs + Math.max(r, s - 1) * f), c = u.collectUniqueSpritesInRange(n, o, w).filter((e) => !i.hasSprite(e.key) && !k.has(e.key));
 					if (0 === c.length) return {
@@ -19957,13 +20036,13 @@
 						endFrame: s,
 						promise: l
 					};
-				}, x = P(0, p);
-				if (x) {
-					const r = await x.promise;
+				}, P = x(0, p);
+				if (P) {
+					const r = await P.promise;
 					if (t.isAborted()) return "aborted";
-					S(Math.max(e.startMs, Math.min(e.endMs - .001, e.startMs))), fu(i, r, b), T = x.endFrame;
+					S(Math.max(e.startMs, Math.min(e.endMs - .001, e.startMs))), pu(i, r, b), T = P.endFrame;
 				}
-				T < m && (l = P(T, T + p));
+				T < m && (l = x(T, T + p));
 				for (let a = 0; a < m; a += 1) {
 					if (t.isAborted()) return "aborted";
 					const d = a * f, u = Math.max(.001, Math.min(f, Math.max(0, e.endMs - e.startMs - d))), h = Math.max(e.startMs, Math.min(e.endMs - .001, e.startMs + d));
@@ -19971,9 +20050,9 @@
 						if (l) {
 							const e = await l.promise, r = l.endFrame;
 							if (l = null, t.isAborted()) return "aborted";
-							fu(i, e, b), T = r;
+							pu(i, e, b), T = r;
 						}
-						T < m && (l = P(T, T + p));
+						T < m && (l = x(T, T + p));
 					}
 					if (s) {
 						const e = c > 0 ? Math.max(0, Math.min(h / 1e3, c)) : Math.max(0, h / 1e3);
@@ -19996,12 +20075,12 @@
 							if (l) {
 								const r = await l.promise, a = l.endFrame;
 								if (l = null, t.isAborted()) return "aborted";
-								fu(i, r, b), T = a, e = e.filter((e) => !i.hasSprite(e.key) && !k.has(e.key));
+								pu(i, r, b), T = a, e = e.filter((e) => !i.hasSprite(e.key) && !k.has(e.key));
 							}
 							if (e.length > 0) {
 								const r = await t.requestSprites(i.maxTextureSize, e);
 								if (v(e, r), t.isAborted()) return "aborted";
-								fu(i, r, b);
+								pu(i, r, b);
 							}
 						}
 					}
@@ -20034,38 +20113,38 @@
 					} finally {
 						r?.close();
 					}
-					if (Du) {
-						const t = await ju(e);
+					if (Ou) {
+						const t = await Ku(e);
 						"closed" !== t.state && t.close();
 					}
 				},
 				startMuxer: async () => {
-					await $u({
+					await Xu({
 						...e,
 						readyMessageType: "direct-ready"
 					});
 				},
 				encodeCanvasFrame: async (e, t, r, i) => {
-					Fu || (Du ? await Ku(new VideoFrame(e, {
+					Ru || (Ou ? await Qu(new VideoFrame(e, {
 						timestamp: Math.round(1e3 * r),
 						duration: Math.max(1, Math.round(1e3 * i))
-					}), t) : await Xu(new yn(e, {
+					}), t) : await Gu(new yn(e, {
 						timestamp: r / 1e3,
 						duration: Math.max(1e-6, i / 1e3)
 					})));
 				},
 				finish: async () => {
-					await Gu(!0);
+					await Zu(!0);
 				}
 			},
 			requestSprites: (e, t) => {
-				if (Fu) return Promise.reject(/* @__PURE__ */ new Error("视频导出已取消"));
-				const r = Nu++;
+				if (Ru) return Promise.reject(/* @__PURE__ */ new Error("视频导出已取消"));
+				const r = Uu++;
 				return new Promise((i, a) => {
-					Lu.set(r, {
+					Wu.set(r, {
 						resolve: i,
 						reject: a
-					}), ku.postMessage({
+					}), bu.postMessage({
 						type: "request-sprites",
 						requestId: r,
 						maxTextureSize: e,
@@ -20074,67 +20153,67 @@
 				});
 			},
 			onFallback: (e) => {
-				ku.postMessage({
+				bu.postMessage({
 					type: "direct-fallback",
 					reason: e
 				});
 			},
 			onProgress: (e, t, r) => {
-				ku.postMessage({
+				bu.postMessage({
 					type: "direct-progress",
 					phase: e,
 					completedFrames: t,
 					totalFrames: r
 				});
 			},
-			isAborted: () => Fu
-		}) && await Zu();
+			isAborted: () => Ru
+		}) && await eh();
 	}
-	async function Zu() {
-		return Ru || (Fu = !0, function(e) {
-			for (const [, t] of Lu) t.reject(new Error(e));
-			Lu.clear();
-		}("视频导出已取消"), Ru = (async () => {
-			await Au.catch(() => {}), await Wu(), ku.postMessage({ type: "canceled" });
-		})(), Ru);
+	async function eh() {
+		return zu || (Ru = !0, function(e) {
+			for (const [, t] of Wu) t.reject(new Error(e));
+			Wu.clear();
+		}("视频导出已取消"), zu = (async () => {
+			await Fu.catch(() => {}), await Vu(), bu.postMessage({ type: "canceled" });
+		})(), zu);
 	}
-	ku.onmessage = (e) => {
+	bu.onmessage = (e) => {
 		const t = e.data;
 		if ("start" === t.type) (async function(e) {
 			if (!Number.isInteger(e.width) || !Number.isInteger(e.height) || e.width < 16 || e.height < 16) throw new Error("视频导出分辨率无效");
-			if (Cu = new OffscreenCanvas(e.width, e.height), Eu = Cu.getContext("2d", { alpha: !1 }), !Eu) throw new Error("无法创建视频帧画布");
-			await $u({
+			if (_u = new OffscreenCanvas(e.width, e.height), Iu = _u.getContext("2d", { alpha: !1 }), !Iu) throw new Error("无法创建视频帧画布");
+			await Xu({
 				...e,
 				readyMessageType: "ready"
 			});
 		})(t).catch((e) => {
-			Fu || ku.postMessage({
+			Ru || bu.postMessage({
 				type: "error",
 				message: e instanceof Error ? e.message : String(e)
 			});
 		});
-		else if ("start-direct" === t.type) Yu(t).catch((e) => {
-			Fu || ku.postMessage({
+		else if ("start-direct" === t.type) Ju(t).catch((e) => {
+			Ru || bu.postMessage({
 				type: "error",
 				message: e instanceof Error ? e.message : String(e)
 			});
 		});
 		else if ("sprites" === t.type) {
-			const e = Lu.get(t.requestId);
-			e && (Lu.delete(t.requestId), e.resolve(t.sprites));
-		} else "frame" === t.type ? Au = Au.then(() => Qu(t)).catch((e) => {
-			const t = Fu;
-			Fu = !0, t || ku.postMessage({
+			const e = Wu.get(t.requestId);
+			e && (Wu.delete(t.requestId), e.resolve(t.sprites));
+		} else "frame" === t.type ? Fu = Fu.then(() => Yu(t)).catch((e) => {
+			const t = Ru;
+			Ru = !0, t || bu.postMessage({
 				type: "error",
 				message: e instanceof Error ? e.message : String(e)
 			});
 		}) : "finish" === t.type ? async function() {
-			await Au, Fu || await Gu(!0);
+			await Fu, Ru || await Zu(!0);
 		}().catch((e) => {
-			Fu || ku.postMessage({
+			Ru || bu.postMessage({
 				type: "error",
 				message: e instanceof Error ? e.message : String(e)
 			});
-		}) : "cancel" === t.type && Zu();
+		}) : "cancel" === t.type && eh();
 	};
 })();
