@@ -881,6 +881,7 @@ export const useEditorStore = defineStore('editor', {
       showCreationTools: false,
       showCharArtGenerator: false,
       showTemplateManager: false,
+      showSpecialCharPicker: false,
       danmakuTemplates: [] as DanmakuTemplateRecord[],
       selectedDanmakuTemplateName: savedGlobalSettings?.selectedDanmakuTemplateName || '',
       replaceDefaultDanmakuWithTemplate: savedGlobalSettings?.replaceDefaultDanmakuWithTemplate || false,

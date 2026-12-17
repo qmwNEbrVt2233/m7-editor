@@ -27,13 +27,13 @@
       </span>
       <div class="media-speed-controls">
         <button
+          v-if="store.playbackRate !== 1"
           type="button"
           class="media-audio-btn"
           :class="{ active: store.playbackRate !== 1 }"
-          :title="store.playbackRate === 1 ? '当前播放倍速 1x' : '点击恢复 1x 倍速'"
           @click="resetPlaybackRate($event)"
         >
-          倍速
+          恢复
         </button>
         <select
           class="media-speed-select"

@@ -33,6 +33,10 @@
       @update:visible="store.showCharArtGenerator = $event"
     />
     <DanmakuTemplateManager v-if="editorReady && store.showTemplateManager && !store.screenRecordingMode" />
+    <SpecialCharPicker
+      :visible="editorReady && store.showSpecialCharPicker && !store.screenRecordingMode"
+      @update:visible="store.showSpecialCharPicker = $event"
+    />
     <ProjectManager
       :visible="store.showProjectManager"
       @close="store.showProjectManager = false"
@@ -56,6 +60,7 @@ import ToolBar from './components/editor/ToolBar.vue'
 import CreationTools from './components/editor/creationTools.vue'
 import CharArtGenerator from './components/editor/CharArtGenerator.vue'
 import DanmakuTemplateManager from './components/editor/TemplateManager.vue'
+import SpecialCharPicker from './components/editor/SpecialCharPicker.vue'
 import About from './components/preference/about.vue'
 import ProjectManager from './components/preference/projectManager.vue'
 import GlobalNotice from './components/notice/GlobalNotice.vue'
@@ -456,6 +461,15 @@ function showContextualHelp() {
     return
   }
 
+  if (store.showSpecialCharPicker) {
+    if (!help.isVisible) {
+      help.show('interface-special-chars')
+    } else {
+      help.hide()
+    }
+    return
+  }
+
   if (store.selectedIds.length !== 0) {
     if (!help.isVisible) {
       help.show('interface-editor')
@@ -537,6 +551,22 @@ async function handleKeyDown(e: KeyboardEvent) {
       }
       void store.downloadProject()
     }
+    return
+  }
+
+  // Ctrl+/ 开关特殊字符输入面板，即使焦点在输入框内也可用
+  if ((e.code === 'Slash' || e.key === '/') && isCtrl && !isAlt && !isShift) {
+    e.preventDefault()
+    if (editorReady.value && !store.screenRecordingMode && !store.showProjectManager && !help.isVisible) {
+      store.showSpecialCharPicker = !store.showSpecialCharPicker
+    }
+    return
+  }
+
+  // Esc 优先关闭特殊字符面板（即使焦点不在面板内）
+  if (e.key === 'Escape' && store.showSpecialCharPicker && !help.isVisible) {
+    e.preventDefault()
+    store.showSpecialCharPicker = false
     return
   }
 
@@ -751,6 +781,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       playbackRateBeforeRecording.value = store.playbackRate
       store.showCreationTools = false
       store.showCharArtGenerator = false
+      store.showSpecialCharPicker = false
       help.hide()
       store.screenRecordingMode = true
       store.setPlaybackRate(1)

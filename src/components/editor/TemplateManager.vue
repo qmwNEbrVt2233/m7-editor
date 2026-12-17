@@ -84,6 +84,7 @@
           <textarea
             id="danmaku-template-json"
             v-model="editedDanmakus"
+            data-special-char-target="模板管理器 · 弹幕 JSON"
             class="template-json-editor have-scrollbar"
             spellcheck="false"
           />
@@ -247,7 +248,12 @@ function close() {
 
 function handleTemplateShortcuts(e: KeyboardEvent) {
   if (!store.showTemplateManager || notice.isVisible || help.isVisible) return
-  if (e.isComposing || e.keyCode === 229 || isTextEditingTarget(e.target)) return
+  if (
+    e.isComposing ||
+    e.keyCode === 229 ||
+    isTextEditingTarget(e.target) ||
+    (e.target instanceof HTMLElement && e.target.closest('[data-special-char-picker="true"]'))
+  ) return
 
   const isCtrl = e.ctrlKey || e.metaKey
   const isAlt = e.altKey

@@ -762,7 +762,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
 
   'interface-char-art': `
     <subtitle>字符字 / 字符画生成器</subtitle>
-    <p>按下 <code>Ctrl + '</code>、点击右侧工具栏图标，或在顶部设置面板「辅助 → 字符字 / 字符画」中打开。支持直接从<strong>文字</strong>、<strong>本地/剪贴板图片</strong>或<strong>当前视频帧</strong>一键生成贴合 M7 弹幕规范的字符字与彩色字符画。</p>
+    <p>按下 <code>Ctrl + '</code> 打开。支持直接从<strong>文字</strong>、<strong>本地/剪贴板图片</strong>或<strong>当前视频帧</strong>一键生成贴合 M7 弹幕规范的字符字与彩色字符画。</p>
 
     <h3>四种转换模式</h3>
     <ul>
@@ -785,6 +785,32 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li><strong>省略行尾空格</strong>：自动裁掉每行末尾全部空白字符，并跳过顶部/底部空行。</li>
       <li><strong>左边界坐标紧缩</strong>：自动将每个实体的 X 坐标右移至其最小公共起点，省去整块左侧公共空格。</li>
       <li><strong>单条字符上限自动分块</strong>：默认按 B 站 M7 规范限制单条 ≤ 255 字符，超长时按最少实体数自动纵向/横向拆分为精确对齐的多条弹幕；若仅用于视频导出也可将上限设为 <code>0</code>（不限）。</li>
+    </ul>
+  `,
+
+  'interface-special-chars': `
+    <subtitle>特殊字符输入面板</subtitle>
+    <p>按下 <kbd>Ctrl + /</kbd> 可随时打开或关闭非阻塞浮动面板（即使焦点正在输入框内也可用）；也可直接点击编辑面板、高级创建工具、字符画生成器文本框旁的 <code>Ω 特殊字符</code> 按钮。</p>
+
+    <h3>快捷输入与目标插入</h3>
+    <ul>
+      <li><strong>编辑面板一键条</strong>：编辑面板文本输入框下方内置 <code>█ ◣ ◥ ◤ ◢ ● ★ ━ 全角空格</code> 常用快捷按钮，无需打开面板即可单次点击插入光标位置。</li>
+      <li><strong>精准光标插入</strong>：面板自动追踪最近聚焦的文本输入框（编辑面板、高级创建工具、字符画生成器、模板管理器、命令输入框等），点击字符直接插入当前光标/选区位置；点击顶栏目标徽章可随时切换「自动插入」与「仅复制模式」。</li>
+      <li><strong>拖动与快捷键</strong>：拖动面板顶栏可自由摆放位置（双击顶栏重置位置），按 <kbd>Escape</kbd> 关闭面板并自动恢复输入框焦点。</li>
+    </ul>
+
+    <h3>M7 专项分类与外部字符库</h3>
+    <ul>
+      <li><strong>精选分类</strong>：内置 M7 常用、方块像素、几何斜角、制表线条、空白对齐（含全角空格 <code>U+3000</code>、盲文空白 <code>U+2800</code>、窄空格与零宽字符可视化标签）、星花装饰、箭头方向、数学科技、序号括号、希腊假名、盲文点阵（256 格）与颜文字。</li>
+      <li><strong>完整中文 Emoji 库</strong>：按需加载 <code>emojibase-data</code> 中文 CLDR 数据集，支持按中文分组浏览、中文关键词检索与肤色变体切换。</li>
+      <li><strong>Unicode 区块与官方名称</strong>：按需加载 <code>unicode-name</code>（Unicode 18.0.0），支持浏览 36 个常用 Unicode 区块，以及在搜索栏直接输入十六进制码点（如 <code>U+2588</code>、<code>2605</code>）或范围（如 <code>2580..259F</code>）直出字符。</li>
+    </ul>
+
+    <h3>字体预览、字宽测量与连发组合</h3>
+    <ul>
+      <li><strong>目标字体实时预览</strong>：默认跟随当前选中弹幕的字体渲染网格和底部放大预览，并在底部检视栏实时显示 Unicode 码点、UTF-16 字符占用数（对应 M7 的 255 字符上限）与当前字体下的实测相对字宽（<code>em</code>）。</li>
+      <li><strong>连发次数与组合栏</strong>：支持设置 <code>×1 ~ ×64</code> 连发一次输入多个相同字符（如连续方块或全角空格），也可开启「组合栏」先拼接完整符号串再一次性插入或复制。</li>
+      <li><strong>最近使用与我的收藏</strong>：自动记录最近使用字符；右键任意字符或点击底部 <code>☆</code> 可加入收藏，在「我的收藏」分类中还可保存自定义多字符片段（持久化在本地浏览器存储）。</li>
     </ul>
   `,
 

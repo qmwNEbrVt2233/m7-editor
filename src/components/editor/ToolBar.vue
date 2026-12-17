@@ -115,6 +115,7 @@
       <textarea
         v-model="commandInput"
         class="advanced-text-input have-scrollbar"
+        data-special-char-target="高级工具 · 命令"
         placeholder="输入命令后按 Enter"
         @keydown.enter="onCommandKeydown"
       />

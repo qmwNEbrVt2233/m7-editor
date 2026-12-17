@@ -29,6 +29,7 @@
             <textarea
               v-model="previewText"
               class="preview-editor have-scrollbar"
+              data-special-char-target="高级创建工具 · 预备 JSON"
               spellcheck="false"
               placeholder="在此编辑待创建的弹幕 JSON"
             />
@@ -303,22 +304,50 @@
                   </div>
 
                   <div v-else-if="field.kind === 'text'" class="field-card-body">
-                    <label v-if="directRules.text.mode === 'assign'" class="stack-field">
-                      <span>文本内容</span>
+                    <div v-if="directRules.text.mode === 'assign'" class="stack-field">
+                      <div class="field-label-row">
+                        <span>文本内容</span>
+                        <button
+                          type="button"
+                          class="special-char-inline-btn"
+                          :class="{ active: store.showSpecialCharPicker }"
+                          title="打开特殊字符面板 (Ctrl + /)"
+                          @mousedown.prevent
+                          @click="openSpecialCharPickerForCreationText('assign')"
+                        >
+                          Ω 特殊字符
+                        </button>
+                      </div>
                       <textarea
+                        :ref="(el) => setCreationTextRef('assign', el)"
                         v-model="directRules.text.value"
+                        data-special-char-target="高级创建工具 · 文本内容"
                         rows="3"
                         placeholder="输入固定文本，或使用 `${}` 格式"
                       />
-                    </label>
-                    <label v-else class="stack-field">
-                      <span>文本循环列表</span>
+                    </div>
+                    <div v-else class="stack-field">
+                      <div class="field-label-row">
+                        <span>文本循环列表</span>
+                        <button
+                          type="button"
+                          class="special-char-inline-btn"
+                          :class="{ active: store.showSpecialCharPicker }"
+                          title="打开特殊字符面板 (Ctrl + /)"
+                          @mousedown.prevent
+                          @click="openSpecialCharPickerForCreationText('cycle')"
+                        >
+                          Ω 特殊字符
+                        </button>
+                      </div>
                       <textarea
+                        :ref="(el) => setCreationTextRef('cycle', el)"
                         v-model="directRules.text.cycleList"
+                        data-special-char-target="高级创建工具 · 文本循环列表"
                         rows="5"
                         placeholder="使用 ; + 换行 分隔，支持 `${}` 格式"
                       />
-                    </label>
+                    </div>
                   </div>
 
                   <div v-else-if="field.kind === 'font'" class="field-card-body">
@@ -499,6 +528,7 @@ import {
   type CreationToolPresetRecord
 } from '@/utils/toolPresets'
 import { useNoticeStore } from '@/store/notice.ts'
+import { registerSpecialCharTarget } from '@/utils/specialCharTarget'
 
 type FieldPath = NumericFieldPath | ColorFieldPath | DirectFieldPath
 type ColorInputTarget = 'start' | 'target'
@@ -912,7 +942,10 @@ async function handleCreationToolsShortcut(event: KeyboardEvent) {
     return
   }
 
-  if (event.target instanceof HTMLElement && event.target.closest('.preset-json-overlay')) {
+  if (
+    event.target instanceof HTMLElement &&
+    (event.target.closest('.preset-json-overlay') || event.target.closest('[data-special-char-picker="true"]'))
+  ) {
     return
   }
 
@@ -1584,6 +1617,27 @@ function cloneValue<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
+let textAssignTextareaEl: HTMLTextAreaElement | null = null
+let textCycleTextareaEl: HTMLTextAreaElement | null = null
+
+function setCreationTextRef(mode: 'assign' | 'cycle', el: unknown) {
+  const textarea = el instanceof HTMLTextAreaElement ? el : null
+  if (mode === 'assign') {
+    textAssignTextareaEl = textarea
+  } else {
+    textCycleTextareaEl = textarea
+  }
+}
+
+function openSpecialCharPickerForCreationText(mode: 'assign' | 'cycle') {
+  const el = mode === 'assign' ? textAssignTextareaEl : textCycleTextareaEl
+  const label = mode === 'assign' ? '高级创建工具 · 文本内容' : '高级创建工具 · 文本循环列表'
+  if (el) {
+    registerSpecialCharTarget(el, label)
+  }
+  store.showSpecialCharPicker = !store.showSpecialCharPicker
+}
+
 defineExpose({
   buildToolWriteRequest,
   resetPreviewToTemplate
@@ -1835,6 +1889,34 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.special-char-inline-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid #3e3e42;
+  border-radius: 3px;
+  background: #2c2c2f;
+  color: #cfcfcf;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.special-char-inline-btn:hover {
+  border-color: #6c6c6c;
+  background-color: rgba(142, 142, 142, 0.16);
+}
+.special-char-inline-btn.active {
+  border-color: #4ec9b0;
+  background-color: rgba(78, 201, 176, 0.16);
 }
 
 .stack-field span,

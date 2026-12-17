@@ -41,6 +41,8 @@ npm install
 - `@vitejs/plugin-vue`
 - `mathjs`
 - `mediabunny`
+- `emojibase-data`
+- `unicode-name`
 - `terser`
 - `tauri`
 - `@tauri-apps/api`
@@ -167,9 +169,11 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 │   │
 │   ├───components
 │   │   ├───editor
+│   │   │       CharArtGenerator.vue          #字符字/画生成器面板
 │   │   │       creationTools.vue             #高级创建工具
 │   │   │       editorPanel.vue               #编辑面板
 │   │   │       PresetManager.vue             #高级创建工具预设管理器
+│   │   │       SpecialCharPicker.vue         #特殊字符输入面板
 │   │   │       TemplateManager.vue           #模板管理器
 │   │   │       ToolBar.vue                   #工具栏
 │   │   │
@@ -229,9 +233,13 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 │   │       notice.ts                         #日志/提醒状态管理
 │   │
 │   └───utils
+│           charArtGenerator.ts               #字符字/画生成算法与渲染引擎
 │           danmakuGenerator.ts               #高级创建工具生成算法
+│           m7PrimitiveFitter.ts              #m7原图还原引擎
 │           idRange.ts                        #id列表压缩与解析
 │           parser.ts                         #解析工具
+│           specialChars.ts                   #特殊字符库、Emoji与Unicode索引
+│           specialCharTarget.ts              #特殊字符目标输入框追踪与光标插入
 │           tauriBackend.ts                   #后端api
 │           time.ts                           #时间格式化工具
 │           toolPresets.ts                    #高级创建工具预设读写

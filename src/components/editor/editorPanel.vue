@@ -46,20 +46,51 @@
           <h3>内容</h3>
 
           <div class="form-group">
-            <label>文本内容 (0-255个字符)</label>
+            <div class="label-action-row">
+              <label>文本内容 (0-255个字符)</label>
+              <button
+                type="button"
+                class="special-char-trigger"
+                :class="{ active: store.showSpecialCharPicker }"
+                title="打开特殊字符面板 (Ctrl + /)"
+                @mousedown.prevent
+                @click="openSpecialCharPickerForText"
+              >
+                <span>Ω 特殊字符</span>
+              </button>
+            </div>
             <textarea
+              ref="textInputRef"
               v-model="text"
+              data-special-char-target="编辑面板 · 文本内容"
+              data-special-char-default="true"
               @focus="onFieldFocus"
               @change="onTextChange"
+              @blur="onTextBlur"
               @keydown="onTextInputKeydown"
               :placeholder="isTextMixed ? '内容不一致' : '输入弹幕文本内容'"
               class="text-input  have-scrollbar"
             ></textarea>
-            <div
-              class="char-counter"
-              :class="{ 'char-counter-exceeded': !isTextMixed && !text.length }"
-            >
-              已占用: {{ isTextMixed ? '--' : text.length }}/255
+            <div class="text-meta-row">
+              <div class="quick-char-bar" aria-label="快捷插入常用特殊字符">
+                <button
+                  v-for="item in EDITOR_QUICK_CHARS"
+                  :key="item.char"
+                  type="button"
+                  class="quick-char-btn"
+                  :title="`插入 ${item.title}`"
+                  @mousedown.prevent
+                  @click="insertQuickSpecialChar(item.char)"
+                >
+                  {{ item.label }}
+                </button>
+              </div>
+              <div
+                class="char-counter"
+                :class="{ 'char-counter-exceeded': !isTextMixed && !text.length || text.length > 255 }"
+              >
+                已占用: {{ isTextMixed ? '--' : text.length }}/255
+              </div>
             </div>
           </div>
 
@@ -394,6 +425,8 @@ import {
   applyOperation
 } from '@/utils/parser'
 import { formatTime } from '@/utils/time'
+import { EDITOR_QUICK_CHARS } from '@/utils/specialChars'
+import { insertTextIntoElement, registerSpecialCharTarget } from '@/utils/specialCharTarget'
 
 type FontOption = {
   value: string
@@ -423,6 +456,7 @@ const builtInFontOptions: FontOption[] = [
 
 // 本地编辑缓存，避免频繁触发响应式更新
 const editCache = ref<Record<string, any>>({})
+const textInputRef = ref<HTMLTextAreaElement | null>(null)
 const fontPickerRef = ref<HTMLElement | null>(null)
 const localFontListRef = ref<HTMLElement | null>(null)
 const localFontOptions = ref<FontOption[]>([])
@@ -1068,6 +1102,27 @@ function onTextChange() {
   void commitField('content.text', text.value)
 }
 
+function onTextBlur() {
+  if (editCache.value['content.text'] !== undefined) {
+    void commitField('content.text', text.value)
+  }
+}
+
+function openSpecialCharPickerForText() {
+  onFieldFocus()
+  if (textInputRef.value) {
+    registerSpecialCharTarget(textInputRef.value, '编辑面板 · 文本内容')
+  }
+  store.showSpecialCharPicker = !store.showSpecialCharPicker
+}
+
+function insertQuickSpecialChar(char: string) {
+  onFieldFocus()
+  const el = textInputRef.value
+  if (!el) return
+  insertTextIntoElement(el, char, { focus: true })
+}
+
 function onTextInputKeydown(e: KeyboardEvent) {
   if (e.isComposing || e.keyCode === 229) {
     return
@@ -1466,10 +1521,87 @@ onBeforeUnmount(() => {
   text-align: right;
 }
 
+.label-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.label-action-row label {
+  margin-bottom: 0;
+}
+
+.special-char-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid #3e3e42;
+  border-radius: 3px;
+  background-color: #2d2d30;
+  color: #cfcfcf;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.special-char-trigger:hover {
+  border-color: #6c6c6c;
+  background-color: rgba(142, 142, 142, 0.16);
+}
+.special-char-trigger.active {
+  border-color: #4ec9b0;
+  background-color: rgba(78, 201, 176, 0.16);
+}
+
+.text-meta-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.quick-char-bar {
+  display: grid;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.quick-char-btn {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid #3a3a3e;
+  border-radius: 3px;
+  background-color: #2c2c2f;
+  color: #e4e4e4;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.12s, background-color 0.12s;
+}
+
+.quick-char-btn:hover {
+  border-color: #4ec9b0;
+  background-color: #344340;
+  color: #fff;
+}
+
+.quick-char-btn:active {
+  background-color: rgba(78, 201, 176, 0.28);
+}
+
 .char-counter {
   font-size: 12px;
   color: #888;
-  margin-top: 4px;
   text-align: right;
 }
 

@@ -397,15 +397,28 @@
             </div>
 
             <div v-if="sourceType === 'text'" class="card-body">
-              <label class="field-stack">
-                <span>输入文字（支持换行）</span>
+              <div class="field-stack">
+                <span class="label-with-btn">
+                  <span>输入文字（支持换行）</span>
+                  <button
+                    type="button"
+                    class="link-btn"
+                    title="打开特殊字符面板 (Ctrl + /)"
+                    @mousedown.prevent
+                    @click="openSpecialCharPickerForCharArt('text')"
+                  >
+                    Ω 特殊字符
+                  </button>
+                </span>
                 <textarea
+                  ref="sourceTextAreaRef"
                   v-model="textSource.text"
+                  data-special-char-target="字符画生成器 · 输入文字"
                   rows="2"
                   class="text-area have-scrollbar"
                   placeholder="输入要生成字符字的文字..."
                 />
-              </label>
+              </div>
 
               <div class="field-row two-col">
                 <label class="field-stack">
@@ -852,10 +865,27 @@
                       </label>
                     </div>
                   </div>
-                  <label class="field-stack">
-                    <span>字符阶梯（从密到疏，末尾可留空格）</span>
-                    <input v-model="options.asciiCharset" type="text" class="text-input mono" />
-                  </label>
+                  <div class="field-stack">
+                    <span class="label-with-btn">
+                      <span>字符阶梯（从密到疏，末尾可留空格）</span>
+                      <button
+                        type="button"
+                        class="link-btn"
+                        title="打开特殊字符面板 (Ctrl + /)"
+                        @mousedown.prevent
+                        @click="openSpecialCharPickerForCharArt('ascii')"
+                      >
+                        Ω 特殊字符
+                      </button>
+                    </span>
+                    <input
+                      ref="asciiCharsetInputRef"
+                      v-model="options.asciiCharset"
+                      data-special-char-target="字符画生成器 · ASCII 字符阶梯"
+                      type="text"
+                      class="text-input mono"
+                    />
+                  </div>
                 </template>
 
                 <!-- 抖动控制 -->
@@ -1119,6 +1149,7 @@ import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import { formatFontFamilyForCanvas } from '@/core/videoExport/danmakuRenderer'
 import { normalizeColor } from '@/utils/validation'
+import { registerSpecialCharTarget } from '@/utils/specialCharTarget'
 import {
   ASCII_CHARSET_PRESETS,
   computeAutoFitFontSize,
@@ -1158,6 +1189,17 @@ const emit = defineEmits<{
 }>()
 
 const store = useEditorStore()
+const sourceTextAreaRef = ref<HTMLTextAreaElement | null>(null)
+const asciiCharsetInputRef = ref<HTMLInputElement | null>(null)
+
+function openSpecialCharPickerForCharArt(kind: 'text' | 'ascii') {
+  if (kind === 'text' && sourceTextAreaRef.value) {
+    registerSpecialCharTarget(sourceTextAreaRef.value, '字符画生成器 · 输入文字')
+  } else if (kind === 'ascii' && asciiCharsetInputRef.value) {
+    registerSpecialCharTarget(asciiCharsetInputRef.value, '字符画生成器 · ASCII 字符阶梯')
+  }
+  store.showSpecialCharPicker = !store.showSpecialCharPicker
+}
 const notice = useNoticeStore()
 
 const builtInFonts: readonly FontOption[] = [
