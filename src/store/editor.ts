@@ -833,7 +833,7 @@ export const useEditorStore = defineStore('editor', {
     const initialTimelineScale = 0.1
 
     return {
-      version: '1.13.0',
+      version: '2.0.0',
       InitializationPhase: true,
       showProjectManager: true,
       projectMode: 'single' as 'single' | 'folder',
