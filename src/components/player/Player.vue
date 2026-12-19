@@ -6,6 +6,7 @@
         ref="mediaRef"
         class="media-element"
         :src="store.mediaUrl"
+        :preload="exportLayout ? 'auto' : undefined"
         @loadedmetadata="onMediaLoaded"
         @error="onMediaError"
         @volumechange="onMediaVolumeChange"
@@ -315,7 +316,7 @@ function syncMediaForTime(currentTime: number, explicitSeekHint = false) {
   }
 
   const video = mediaRef.value
-  if (!video || !store.mediaUrl || exportTimeMs.value !== null) {
+  if (!video || !store.mediaUrl || props.exportLayout || exportTimeMs.value !== null) {
     previousCurrentTime = currentTime
     lastHandledSeekVersion = store.seekVersion
     return
@@ -427,7 +428,7 @@ watch(
       updateCurrentTimeDisplay(store.currentTime)
     }
     const video = mediaRef.value
-    if (!video || !store.mediaUrl || exportTimeMs.value !== null) return
+    if (!video || !store.mediaUrl || props.exportLayout || exportTimeMs.value !== null) return
 
     if (isPlaying) {
       applyPrefsToMediaElement(video)
@@ -463,7 +464,7 @@ function onMediaLoaded() {
   store.setMediaDuration(duration * 1000) // 秒转ms
   applyPrefsToMediaElement(video)
 
-  if (exportTimeMs.value !== null) return
+  if (props.exportLayout || exportTimeMs.value !== null) return
 
   const targetSeconds = getClampedMediaSeconds(video, store.currentTime)
   if (Math.abs(video.currentTime - targetSeconds) > 0.05) {
@@ -481,24 +482,130 @@ function onMediaError() {
   }
 }
 
-function waitForMediaEvent(video: HTMLMediaElement, eventName: 'seeked' | 'loadeddata', timeoutMs = 10000) {
+function getMediaLoadError(video: HTMLMediaElement): Error {
+  const code = video.error?.code
+  return new Error(code ? `媒体加载或解码失败（错误码 ${code}）` : '媒体加载或解码失败')
+}
+
+function waitForMediaReadyState(
+  video: HTMLMediaElement,
+  minReadyState: number,
+  options: { waitForSeekEnd?: boolean; timeoutMs?: number } = {}
+) {
+  const { waitForSeekEnd = false, timeoutMs = 10000 } = options
+  const isSatisfied = () => video.readyState >= minReadyState && (!waitForSeekEnd || !video.seeking)
+
+  if (video.error) {
+    return Promise.reject(getMediaLoadError(video))
+  }
+  if (isSatisfied()) {
+    return Promise.resolve()
+  }
+
+  const eventName = minReadyState <= HTMLMediaElement.HAVE_METADATA ? 'loadedmetadata' : 'loadeddata'
+  const events: ReadonlyArray<keyof HTMLMediaElementEventMap> =
+    minReadyState <= HTMLMediaElement.HAVE_METADATA
+      ? ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'seeked']
+      : ['loadeddata', 'canplay', 'canplaythrough', 'seeked']
+
   return new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      window.clearTimeout(timeout)
+      events.forEach((name) => video.removeEventListener(name, onStateChange))
+      video.removeEventListener('error', onError)
+    }
+
     const timeout = window.setTimeout(() => {
       cleanup()
       reject(new Error(`等待视频${eventName}事件超时`))
     }, timeoutMs)
 
-    const onEvent = () => {
+    const onError = () => {
+      cleanup()
+      reject(getMediaLoadError(video))
+    }
+
+    const onStateChange = () => {
+      if (video.error) {
+        onError()
+        return
+      }
+      if (isSatisfied()) {
+        cleanup()
+        resolve()
+      }
+    }
+
+    events.forEach((name) => video.addEventListener(name, onStateChange))
+    video.addEventListener('error', onError, { once: true })
+
+    if (video.error) {
+      onError()
+    } else if (isSatisfied()) {
+      cleanup()
+      resolve()
+    }
+  })
+}
+
+function waitForMediaSeek(
+  video: HTMLMediaElement,
+  targetSeconds?: number,
+  timeoutMs = 10000
+) {
+  if (video.error) {
+    return Promise.reject(getMediaLoadError(video))
+  }
+  if (targetSeconds === undefined && !video.seeking) {
+    return Promise.resolve()
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      window.clearTimeout(timeout)
+      video.removeEventListener('seeked', onSeeked)
+      video.removeEventListener('error', onError)
+    }
+
+    const timeout = window.setTimeout(() => {
+      cleanup()
+      reject(new Error('等待视频seeked事件超时'))
+    }, timeoutMs)
+
+    const onError = () => {
+      cleanup()
+      reject(getMediaLoadError(video))
+    }
+
+    const onSeeked = () => {
+      if (video.error) {
+        onError()
+        return
+      }
+      if (video.seeking) return
       cleanup()
       resolve()
     }
 
-    const cleanup = () => {
-      window.clearTimeout(timeout)
-      video.removeEventListener(eventName, onEvent)
+    video.addEventListener('seeked', onSeeked)
+    video.addEventListener('error', onError, { once: true })
+
+    if (targetSeconds !== undefined) {
+      try {
+        video.currentTime = targetSeconds
+      } catch (error) {
+        cleanup()
+        reject(error)
+        return
+      }
     }
 
-    video.addEventListener(eventName, onEvent, { once: true })
+    if (video.error) {
+      onError()
+    } else if (!video.seeking) {
+      cleanup()
+      resolve()
+    }
   })
 }
 
@@ -579,8 +686,7 @@ async function renderAt(timeMs: number, snapshotDanmakus: DanmakuItem[]) {
   let seekedVideo = false
   if (video) {
     if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
-      const loaded = waitForMediaEvent(video, 'loadeddata')
-      if (video.readyState < HTMLMediaElement.HAVE_METADATA) await loaded
+      await waitForMediaReadyState(video, HTMLMediaElement.HAVE_METADATA)
     }
 
     const maxSeconds = Number.isFinite(video.duration) && video.duration > 0
@@ -588,13 +694,11 @@ async function renderAt(timeMs: number, snapshotDanmakus: DanmakuItem[]) {
       : 0
     const targetSeconds = Math.max(0, Math.min(timeMs / 1000, maxSeconds))
     const needsSeek = Math.abs(video.currentTime - targetSeconds) > 0.0005
-    if (needsSeek) {
+    if (needsSeek || video.seeking) {
       seekedVideo = true
       const presentedFrame = createPresentedVideoFrameWaiter(video)
       try {
-        const seeked = waitForMediaEvent(video, 'seeked')
-        video.currentTime = targetSeconds
-        await seeked
+        await waitForMediaSeek(video, needsSeek ? targetSeconds : undefined)
         presentedFrame.afterSeek()
         await presentedFrame.promise
       } catch (error) {
@@ -603,8 +707,8 @@ async function renderAt(timeMs: number, snapshotDanmakus: DanmakuItem[]) {
       }
     }
 
-    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-      await waitForMediaEvent(video, 'loadeddata')
+    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || video.seeking) {
+      await waitForMediaReadyState(video, HTMLMediaElement.HAVE_CURRENT_DATA, { waitForSeekEnd: true })
     }
   }
 
@@ -634,18 +738,18 @@ async function endRenderSession() {
   await nextTick()
 
   const video = mediaRef.value as HTMLVideoElement | null
-  if (!video) return
+  if (!video || props.exportLayout) return
 
   applyPrefsToMediaElement(video)
 
-  const maxSeconds = Number.isFinite(video.duration) && video.duration > 0
-    ? Math.max(0, video.duration - 0.001)
-    : 0
-  const editorSeconds = Math.max(0, Math.min(store.currentTime / 1000, maxSeconds))
-  if (Number.isFinite(editorSeconds) && Math.abs(video.currentTime - editorSeconds) > 0.001) {
-    const seeked = waitForMediaEvent(video, 'seeked')
-    video.currentTime = editorSeconds
-    await seeked
+  if (video.readyState >= HTMLMediaElement.HAVE_METADATA) {
+    const maxSeconds = Number.isFinite(video.duration) && video.duration > 0
+      ? Math.max(0, video.duration - 0.001)
+      : 0
+    const editorSeconds = Math.max(0, Math.min(store.currentTime / 1000, maxSeconds))
+    if (Number.isFinite(editorSeconds) && Math.abs(video.currentTime - editorSeconds) > 0.001) {
+      await waitForMediaSeek(video, editorSeconds)
+    }
   }
 
   if (store.playing) {
@@ -659,8 +763,8 @@ async function waitUntilReady() {
   if (!store.mediaUrl) return
   const video = mediaRef.value as HTMLVideoElement | null
   if (!video) throw new Error('渲染窗口中的视频元素尚未创建')
-  if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-    await waitForMediaEvent(video, 'loadeddata')
+  if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || video.seeking) {
+    await waitForMediaReadyState(video, HTMLMediaElement.HAVE_CURRENT_DATA, { waitForSeekEnd: true })
   }
 }
 
