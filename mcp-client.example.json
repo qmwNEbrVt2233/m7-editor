@@ -4,7 +4,7 @@
       "command": "node",
       "args": [
         "--experimental-strip-types",
-        "<m7-editor-repository>/src/mcp/server.ts"
+        "/mcp/server.ts"
       ]
     }
   }
