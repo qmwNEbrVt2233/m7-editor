@@ -1,0 +1,78 @@
+name: Deploy Web App to GitHub Pages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要构建并部署的分支或 tag（留空则部署当前选中的分支）'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-gh-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build & Deploy to gh-pages
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.event.release.tag_name || github.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Prepare dist output and commit message
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          cp LICENSE dist/LICENSE
+          rm -rf dist/old_doc
+
+          if [ "${EVENT_NAME}" = "release" ]; then
+            VERSION="${RELEASE_TAG#v}"
+            COMMIT_MSG="update to v${VERSION}"
+          else
+            SHORT_SHA="$(git rev-parse --short HEAD)"
+            TARGET_REF="${INPUT_REF:-${GITHUB_REF_NAME}}"
+            COMMIT_MSG="deploy ${TARGET_REF} (${SHORT_SHA})"
+          fi
+
+          echo "commit_message=${COMMIT_MSG}" >> "${GITHUB_OUTPUT}"
+          echo "Deploying with commit message: ${COMMIT_MSG}"
+          ls -la dist/
+
+      - name: Deploy to gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: ./dist
+          enable_jekyll: false
+          exclude_assets: '.github,old_doc'
+          full_commit_message: ${{ steps.meta.outputs.commit_message }}
+          user_name: 'github-actions[bot]'
+          user_email: '41898282+github-actions[bot]@users.noreply.github.com'

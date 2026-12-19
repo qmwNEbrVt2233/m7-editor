@@ -431,7 +431,7 @@ export function parsePresetImport(text: string, fallbackName?: string): Creation
 
 export function serializePresetExport(
   presets: CreationToolPresetRecord[],
-  version = '2.0.0'
+  version = '2.0.1'
 ): CreationToolPresetExport {
   return {
     meta: {

@@ -1,0 +1,437 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - '[0-9]*.[0-9]*.[0-9]*'
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: '同步 MCP-server 分支并创建草稿 Release（取消勾选则仅测试构建与检查）'
+        type: boolean
+        default: false
+      tag_name:
+        description: '手动创建草稿 Release 时的 tag 名称（留空则使用 tauri.conf.json 中的 version）'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.meta.outputs.app_version }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      display_version: ${{ steps.meta.outputs.display_version }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Resolve version and validate metadata
+        id: meta
+        env:
+          INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
+          INPUT_TAG_NAME: ${{ inputs.tag_name }}
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const tauriConf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+            const cargoToml = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+            const packageSection = cargoToml.split(/^\[/m).find((s) => s.startsWith("package]")) || "";
+            const cargoMatch = packageSection.match(/^version\s*=\s*"([^"]+)"/m);
+            const cargoVersion = cargoMatch?.[1];
+
+            if (!pkg.version || !tauriConf.version || !cargoVersion) {
+              console.error("::error::无法从 package.json / tauri.conf.json / Cargo.toml 读取完整版本号");
+              process.exit(1);
+            }
+
+            if (pkg.version !== tauriConf.version || cargoVersion !== tauriConf.version) {
+              console.error(
+                `::error::版本号不一致：package.json=${pkg.version}, tauri.conf.json=${tauriConf.version}, Cargo.toml=${cargoVersion}`
+              );
+              process.exit(1);
+            }
+
+            const appVersion = tauriConf.version;
+            const isTagPush = process.env.GITHUB_EVENT_NAME === "push";
+            const tagName = isTagPush
+              ? process.env.GITHUB_REF_NAME
+              : (process.env.INPUT_TAG_NAME?.trim() || appVersion);
+            const displayVersion = tagName.replace(/^v/i, "");
+            const shouldPublish = isTagPush || process.env.INPUT_CREATE_RELEASE === "true";
+
+            if (!displayVersion.startsWith(appVersion)) {
+              console.log(
+                `::warning::Tag 版本 (${tagName}) 与应用版本 (${appVersion}) 前缀不一致，请确认是否已更新配置文件版本号。`
+              );
+            }
+
+            const out = [
+              `app_version=${appVersion}`,
+              `tag_name=${tagName}`,
+              `display_version=${displayVersion}`,
+              `should_publish=${shouldPublish}`,
+            ].join("\n") + "\n";
+
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+            console.log(out.trim());
+          '
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: windows-x64
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Tauri app (Windows x64)
+        env:
+          CI: 'true'
+        run: npm run tauri build
+
+      - name: Collect Windows release artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+
+          $msiFiles = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/msi' -Filter '*.msi' -ErrorAction SilentlyContinue)
+          $exeFiles = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' -ErrorAction SilentlyContinue)
+
+          if ($msiFiles.Count -eq 0) { throw '未找到生成的 .msi 安装包' }
+          if ($exeFiles.Count -eq 0) { throw '未找到生成的 NSIS -setup.exe 安装包' }
+
+          Copy-Item -Path $msiFiles.FullName -Destination release-artifacts/
+          Copy-Item -Path $exeFiles.FullName -Destination release-artifacts/
+
+          Get-ChildItem -Path release-artifacts | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-x64
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    needs: prepare
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: aarch64
+          - target: x86_64-apple-darwin
+            arch: x64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Setup Rust stable (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Tauri app (macOS ${{ matrix.arch }})
+        env:
+          CI: 'true'
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Tauri macOS build attempt ${attempt}/3 (${TARGET})..."
+            if npm run tauri build -- --target "${TARGET}"; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              echo "::warning::macOS build attempt ${attempt} failed (possibly bundle_dmg.sh / Finder timeout), retrying in 15s..."
+              sleep 15
+            fi
+          done
+          exit 1
+
+      - name: Package .app and collect macOS artifacts
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          BUNDLE_DIR="src-tauri/target/${TARGET}/release/bundle"
+
+          shopt -s nullglob
+          DMG_FILES=("${BUNDLE_DIR}"/dmg/*.dmg)
+          if [ "${#DMG_FILES[@]}" -eq 0 ]; then
+            echo "::error::未找到生成的 .dmg 文件 (${BUNDLE_DIR}/dmg)"
+            exit 1
+          fi
+          cp "${DMG_FILES[@]}" release-artifacts/
+
+          APP_PATH="${BUNDLE_DIR}/macos/m7-editor.app"
+          if [ ! -d "${APP_PATH}" ]; then
+            echo "::error::未找到生成的 m7-editor.app (${APP_PATH})"
+            exit 1
+          fi
+
+          APP_ZIP="release-artifacts/m7-editor_${APP_VERSION}_${ARCH}_macOSapp.zip"
+          ditto -c -k --sequesterRsrc --keepParent "${APP_PATH}" "${APP_ZIP}"
+
+          ls -lh release-artifacts/
+
+      - name: Upload macOS (${{ matrix.arch }}) artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  pack-mcp:
+    name: Sync, Verify & Pack MCP Server
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main source
+        uses: actions/checkout@v7
+        with:
+          path: main-repo
+
+      - name: Checkout MCP-server branch
+        uses: actions/checkout@v7
+        with:
+          ref: MCP-server
+          path: mcp-repo
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Sync MCP source files and dependencies
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          rm -rf mcp-repo/mcp
+          mkdir -p mcp-repo/mcp mcp-repo/utils
+
+          cp -R main-repo/src/mcp/. mcp-repo/mcp/
+          cp main-repo/src/utils/idRange.ts mcp-repo/utils/idRange.ts
+          cp main-repo/LICENSE mcp-repo/LICENSE
+
+          node --input-type=module -e '
+            import fs from "node:fs";
+
+            const mainPkg = JSON.parse(fs.readFileSync("main-repo/package.json", "utf8"));
+            const mcpPkg = JSON.parse(fs.readFileSync("mcp-repo/package.json", "utf8"));
+
+            mcpPkg.version = process.env.APP_VERSION;
+            for (const dep of Object.keys(mcpPkg.dependencies || {})) {
+              if (mainPkg.dependencies?.[dep]) {
+                mcpPkg.dependencies[dep] = mainPkg.dependencies[dep];
+              }
+            }
+            for (const dep of Object.keys(mcpPkg.devDependencies || {})) {
+              if (mainPkg.devDependencies?.[dep]) {
+                mcpPkg.devDependencies[dep] = mainPkg.devDependencies[dep];
+              }
+            }
+
+            fs.writeFileSync("mcp-repo/package.json", JSON.stringify(mcpPkg, null, 2) + "\n");
+          '
+
+      - name: Install dependencies and verify MCP protocol
+        working-directory: mcp-repo
+        run: |
+          set -euo pipefail
+          npm install
+          npm run mcp:check
+
+      - name: Create MCP-server zip archive
+        env:
+          DISPLAY_VERSION: ${{ needs.prepare.outputs.display_version }}
+        run: |
+          set -euo pipefail
+          rm -rf mcp-repo/.git mcp-repo/node_modules
+          mkdir -p release-artifacts
+
+          ZIP_NAME="m7-editor_MCP-server_v${DISPLAY_VERSION}.zip"
+          (cd mcp-repo && zip -r "../release-artifacts/${ZIP_NAME}" .)
+
+          echo "=== MCP Zip Contents ==="
+          unzip -l "release-artifacts/${ZIP_NAME}"
+          if unzip -Z1 "release-artifacts/${ZIP_NAME}" | grep -Eq '(^|/)\.git(/|$)'; then
+            echo "::error::MCP zip 中意外包含了 .git 目录"
+            exit 1
+          fi
+
+      - name: Upload MCP artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-mcp
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Push MCP-server Branch & Create Draft Release
+    needs: [prepare, build-windows, build-macos, pack-mcp]
+    if: needs.prepare.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Checkout MCP-server branch
+        uses: actions/checkout@v7
+        with:
+          ref: MCP-server
+          path: mcp-branch
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Commit and push updates to MCP-server branch
+        env:
+          DISPLAY_VERSION: ${{ needs.prepare.outputs.display_version }}
+        run: |
+          set -euo pipefail
+          MCP_ZIP="release-artifacts/m7-editor_MCP-server_v${DISPLAY_VERSION}.zip"
+          if [ ! -f "${MCP_ZIP}" ]; then
+            echo "::error::未找到 ${MCP_ZIP}"
+            exit 1
+          fi
+
+          git -C mcp-branch rm -rf --quiet .
+          unzip -oq "${MCP_ZIP}" -d mcp-branch
+          git -C mcp-branch add -A
+
+          if git -C mcp-branch diff --cached --quiet; then
+            echo "MCP-server 分支无文件变更，跳过提交。"
+          else
+            git -C mcp-branch config user.name "github-actions[bot]"
+            git -C mcp-branch config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git -C mcp-branch commit -m "v${DISPLAY_VERSION}"
+            git -C mcp-branch push origin MCP-server
+          fi
+
+      - name: Generate draft release body
+        env:
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+          DISPLAY_VERSION: ${{ needs.prepare.outputs.display_version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          pick_one() {
+            local pattern="$1"
+            local matches=(release-artifacts/${pattern})
+            if [ "${#matches[@]}" -eq 0 ]; then
+              echo "::error::缺少预期的发布产物：${pattern}" >&2
+              exit 1
+            fi
+            basename "${matches[0]}"
+          }
+
+          WIN_MSI="$(pick_one '*.msi')"
+          WIN_EXE="$(pick_one '*-setup.exe')"
+          MAC_ARM_DMG="$(pick_one '*_aarch64.dmg')"
+          MAC_ARM_ZIP="$(pick_one '*_aarch64_macOSapp.zip')"
+          MAC_X64_DMG="$(pick_one '*_x64.dmg')"
+          MAC_X64_ZIP="$(pick_one '*_x64_macOSapp.zip')"
+          MCP_ZIP="$(pick_one "m7-editor_MCP-server_v${DISPLAY_VERSION}.zip")"
+
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}"
+
+          cat <<EOF > release-body.md
+          # 更新内容：
+          1. （请补充本版本更新内容）
+
+          # 下载/安装
+          windows：
+          - [${WIN_MSI}](${BASE_URL}/${WIN_MSI})
+          - [${WIN_EXE}](${BASE_URL}/${WIN_EXE})
+
+          macOS（Apple Silicon / M 芯片）：
+          - [${MAC_ARM_DMG}](${BASE_URL}/${MAC_ARM_DMG})
+          - [${MAC_ARM_ZIP}](${BASE_URL}/${MAC_ARM_ZIP})
+
+          macOS（Intel 芯片）：
+          - [${MAC_X64_DMG}](${BASE_URL}/${MAC_X64_DMG})
+          - [${MAC_X64_ZIP}](${BASE_URL}/${MAC_X64_ZIP})
+
+          MCP服务：[MCP-server](${BASE_URL}/${MCP_ZIP})
+          EOF
+
+          ls -lh release-artifacts/
+          cat release-body.md
+
+      - name: Create or update Draft GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
+          name: m7-editor_v${{ needs.prepare.outputs.display_version }}
+          body_path: release-body.md
+          draft: true
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            release-artifacts/*
