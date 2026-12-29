@@ -34,7 +34,7 @@ import {
 } from '@/core/videoExport/outputSink'
 import type { ExportQuality } from '@/core/videoExport/quality'
 import { formatDuration } from '@/utils/time'
-import { normalizeColor } from '@/utils/validation'
+import { normalizeAngle, normalizeColor, roundOpacityValue, roundToInteger } from '@/utils/validation'
 import {
   backupFolderProject,
   checkFolderProjectPath,
@@ -880,6 +880,7 @@ export const useEditorStore = defineStore('editor', {
       allowNegativeValues: false,
       showCreationTools: false,
       showCharArtGenerator: false,
+      showAnimationBaker: false,
       showTemplateManager: false,
       showSpecialCharPicker: false,
       danmakuTemplates: [] as DanmakuTemplateRecord[],
@@ -3904,6 +3905,108 @@ export const useEditorStore = defineStore('editor', {
       this.selectedIds = danmakusToAdd.map((danmaku) => danmaku.id)
       historyManager.recordSnapshot(this.danmakus, `${historyLabel}${danmakusToAdd.length}条`, true)
       return danmakusToAdd
+    },
+
+    commitBakedDanmakus(options: {
+      drafts: DanmakuItem[]
+      replaceIds?: string[]
+      updateItems?: Array<{ id: string; layer: number }>
+      historyLabel: string
+      selectCreated?: boolean
+    }): { createdIds: string[]; removedIds: string[]; updatedIds: string[] } {
+      const drafts = Array.isArray(options.drafts) ? options.drafts : []
+      const replaceSet = new Set(Array.isArray(options.replaceIds) ? options.replaceIds : [])
+      const updateMap = new Map<string, number>()
+      if (Array.isArray(options.updateItems)) {
+        for (const item of options.updateItems) {
+          if (item && typeof item.id === 'string' && Number.isFinite(item.layer)) {
+            updateMap.set(item.id, item.layer)
+          }
+        }
+      }
+      if (drafts.length === 0 && replaceSet.size === 0 && updateMap.size === 0) {
+        return { createdIds: [], removedIds: [], updatedIds: [] }
+      }
+
+      this._flushPendingHistoryTimers()
+      historyManager.ensureBaseline(this.danmakus, '动画烘焙前的状态')
+
+      const maxLayerIdx = Math.max(0, Math.round(Number.isFinite(this.maxLayers) ? this.maxLayers : 100) - 1)
+      const allowNeg = Boolean(this.allowNegativeValues)
+      const usedIds = new Set<string>()
+      let currentMaxId = 0
+      for (const danmaku of this.danmakus as DanmakuItem[]) {
+        if (!danmaku?.id) continue
+        usedIds.add(danmaku.id)
+        if (/^\d+$/.test(danmaku.id)) {
+          const parsed = Number.parseInt(danmaku.id, 10)
+          if (Number.isSafeInteger(parsed) && parsed > currentMaxId) {
+            currentMaxId = parsed
+          }
+        }
+      }
+
+      const removedIds: string[] = []
+      const updatedIds: string[] = []
+      const remaining: DanmakuItem[] = []
+      for (const existing of this.danmakus as DanmakuItem[]) {
+        if (replaceSet.has(existing.id)) {
+          removedIds.push(existing.id)
+          continue
+        }
+        const nextLayer = updateMap.get(existing.id)
+        if (nextLayer !== undefined) {
+          const clampedLayer = Math.max(0, Math.min(maxLayerIdx, Math.round(nextLayer)))
+          if (clampedLayer !== existing.layer) {
+            const updated = cloneDanmakuShallowDeep(existing)
+            updated.layer = clampedLayer
+            remaining.push(updated)
+            updatedIds.push(existing.id)
+            continue
+          }
+        }
+        remaining.push(existing)
+      }
+
+      const created: DanmakuItem[] = drafts.map((draft) => {
+        do {
+          ++currentMaxId
+        } while (usedIds.has(String(currentMaxId)))
+        const id = String(currentMaxId)
+        usedIds.add(id)
+
+        const cloned = cloneDanmakuShallowDeep(draft)
+        cloned.id = id
+        cloned.layer = Math.max(0, Math.min(maxLayerIdx, Math.round(cloned.layer)))
+        cloned.startTime = Math.max(0, Math.round(cloned.startTime))
+        cloned.content.size = Math.max(10, Math.min(127, Math.round(cloned.content.size)))
+        cloned.content.color = normalizeColor(cloned.content.color) || '#FFFFFF'
+        cloned.transform.start.x = roundToInteger(cloned.transform.start.x, allowNeg)
+        cloned.transform.start.y = roundToInteger(cloned.transform.start.y, allowNeg)
+        cloned.transform.end.x = roundToInteger(cloned.transform.end.x, allowNeg)
+        cloned.transform.end.y = roundToInteger(cloned.transform.end.y, allowNeg)
+        cloned.transform.zRotate = roundToInteger(normalizeAngle(cloned.transform.zRotate), false)
+        cloned.transform.yRotate = roundToInteger(normalizeAngle(cloned.transform.yRotate), false)
+        cloned.opacity.from = roundOpacityValue(cloned.opacity.from)
+        cloned.opacity.to = roundOpacityValue(cloned.opacity.to)
+        cloned.animation.duration = Math.max(1, Math.round(cloned.animation.duration))
+        cloned.animation.moveDuration = Math.max(0, Math.round(cloned.animation.moveDuration))
+        cloned.animation.delay = Math.max(0, Math.round(cloned.animation.delay))
+        return cloned
+      })
+
+      this.danmakus = [...remaining, ...created]
+      this.markDanmakusDirty()
+
+      const createdIds = created.map((item) => item.id)
+      if (options.selectCreated !== false) {
+        this.selectedIds = createdIds
+      } else if (removedIds.length > 0) {
+        this.selectedIds = this.selectedIds.filter((id: string) => !replaceSet.has(id))
+      }
+
+      historyManager.recordSnapshot(this.danmakus, options.historyLabel, true)
+      return { createdIds, removedIds, updatedIds }
     },
 
     insertSelectedDanmakuTemplate(): boolean {

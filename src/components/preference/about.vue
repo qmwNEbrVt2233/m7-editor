@@ -453,6 +453,8 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <ul><li>勾选后在时间轴中渲染音频频谱图，使用此项需已有导入的媒体文件</li></ul>
     <p>频谱图上色选项</p>
     <ul><li>此处提供两个选项，<code>默认彩色</code>与<code>自定义</code><br/>在选择“自定义”时会额外显示自定义颜色输入框</li></ul>
+    <p>动画烘焙器（<kbd>Ctrl + B</kbd>）</p>
+    <ul><li>一键打开高级动画烘焙器，支持贝塞尔曲线路径、虚拟 2D 镜头与震屏、双层叠色渐变、运动残影拖尾以及音频律动驱动五种烘焙工作流</li></ul>
   `,
 
   'interface-editor': `
@@ -785,6 +787,45 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li><strong>省略行尾空格</strong>：自动裁掉每行末尾全部空白字符，并跳过顶部/底部空行。</li>
       <li><strong>左边界坐标紧缩</strong>：自动将每个实体的 X 坐标右移至其最小公共起点，省去整块左侧公共空格。</li>
       <li><strong>单条字符上限自动分块</strong>：默认按 B 站 M7 规范限制单条 ≤ 255 字符，超长时按最少实体数自动纵向/横向拆分为精确对齐的多条弹幕；若仅用于视频导出也可将上限设为 <code>0</code>（不限）。</li>
+    </ul>
+  `,
+
+  'interface-animation-baker': `
+    <subtitle>动画烘焙器</subtitle>
+    <p>按下 <kbd>Ctrl + B</kbd> 或在顶边栏「辅助」菜单点击 <code>动画烘焙器</code> 打开（按 <kbd>Escape</kbd> 关闭，按 <kbd>H</kbd> 打开本帮助）。将 M7 原生不支持的复杂运动、镜头变换、颜色过渡、拖尾与音频律动自动烘焙为标准 M7 弹幕序列；每次烘焙均以<strong>单条可撤销快照</strong>原子提交（<kbd>Ctrl + Z</kbd> 一键撤回），并自动遵守工程的 <code>允许负值</code> 与 <code>maxLayer</code> 约束。</p>
+
+    <h3>1. 贝塞尔 / 曲线路径烘焙</h3>
+    <ul>
+      <li><strong>交互式 2D 路径画布</strong>：按当前工程画布比例展示，点击空白处追加锚点、拖拽锚点与三次贝塞尔控制柄（按住 <code>Alt</code> 拖柄可打断对称切线）、支持删除节点与切换闭合回路。</li>
+      <li><strong>内置路径预设</strong>：抛物弧线、S 型曲线、圆形轨道、螺旋线、心形轨迹、利萨如曲线；支持「从当前选中弹幕载入样式与起点」。</li>
+      <li><strong>弧长重参数化与无缝衔接</strong>：支持近似匀速、Ease In、Ease Out、Ease In-Out 与自定义 <code>cubic-bezier</code> 速度曲线，自动匹配 M7 的 <code>speedup</code> / <code>speeddown</code> 缓动，相邻片段严格满足 <code>seg[k+1].start = seg[k].end</code> 与 <code>seg[k+1].startTime = seg[k].startTime + seg[k].moveDuration</code>，可选 0~50ms 接缝重叠消除闪烁。</li>
+      <li><strong>切线旋转与色彩渐变</strong>：支持沿切线方向自动计算 <code>zRotate</code>（可叠加角度偏移）、CIE Lab / RGB 平滑色彩插值与起止透明度过渡，画布内置实时播放头拖拽预览。</li>
+    </ul>
+
+    <h3>2. 虚拟 2D 镜头 / 震屏烘焙</h3>
+    <ul>
+      <li>对当前选中的弹幕整体施加虚拟镜头<strong>平移（Pan）</strong>、围绕自定义锚点的<strong>缩放（Zoom，同步缩放字号并钳位至 10~127px）</strong>、<strong>镜头旋转（同步叠加 <code>zRotate</code>）</strong>以及<strong>程序化震屏</strong>（X/Y/旋转振幅、频率 Hz、无衰减 / 指数衰减 / 渐入渐出包络、确定性随机种子）。</li>
+      <li>每一帧切片均先精准求值源弹幕原本的 <code>speedup</code> / <code>speeddown</code>、<code>delay</code>、<code>moveDuration</code> 与透明度动画，再叠加镜头矩阵，完整保留原有运动。</li>
+      <li>支持选择采样帧率（10 / 15 / 20 / 30 / 60 FPS）、作用于选中时间段或自定义 <code>[startMs, endMs]</code>、替换原弹幕或生成新副本，并实时提示预计生成条数与大数量安全预警。</li>
+    </ul>
+
+    <h3>3. 双层叠色渐变</h3>
+    <ul>
+      <li><strong>双色叠层模式</strong>：利用 M7 双层同轨透明叠加原理（底层原色 + 顶层目标色 <code>opacity: 0 → targetOpacity</code> 严格位于底层之上），仅需 2 条弹幕即可实现零帧爆炸的丝滑变色。</li>
+      <li><strong>多色停靠点模式</strong>：将选中弹幕按停靠点切分为多段无缝接力的双层渐变，保留原有移动、旋转与时间配置，并自动分配相邻清晰层级。</li>
+    </ul>
+
+    <h3>4. 运动残影 / 拖尾</h3>
+    <ul>
+      <li>基于选中弹幕自动生成 1~30 层延迟拖尾，支持线性 / 指数 / 缓出透明度衰减曲线、初始透明度倍率、渐进染色（CIE Lab 混合）与逐层字号递增/递减。</li>
+      <li>默认采用<strong>置于主体下方</strong>布局（自动腾出低层级轨道），确保残影位于主体视觉后方。</li>
+    </ul>
+
+    <h3>5. 音频律动驱动</h3>
+    <ul>
+      <li>通过 Web Audio API + 基-2 FFT 解码当前工程已加载的音/视频媒体（未加载媒体时给出明确引导），支持超低音（20–80Hz）、低音（80–250Hz）、中音（250–2000Hz）、高音（2000–8000Hz）与全频段能量提取，以及灵敏度、阈值门限、起音（Attack）/ 释音（Release）平滑与实时包络波形预览。</li>
+      <li><strong>调制选中弹幕</strong>：将音频能量实时映射到选中弹幕的 Y 轴弹跳、X 轴抖动、字号脉冲与透明度闪烁，并完整保留源弹幕运动。</li>
+      <li><strong>生成音频频谱柱状条</strong>：一键生成 4~48 根垂直或水平 M7 <code>█</code> 频谱柱，自动按对数频段跳动并随能量从底色平滑过渡至峰值色，同时自动合并静止重复帧减少弹幕数。</li>
     </ul>
   `,
 

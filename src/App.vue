@@ -32,6 +32,10 @@
       :visible="editorReady && store.showCharArtGenerator && !store.screenRecordingMode"
       @update:visible="store.showCharArtGenerator = $event"
     />
+    <AnimationBaker
+      :visible="editorReady && store.showAnimationBaker && !store.screenRecordingMode"
+      @update:visible="store.showAnimationBaker = $event"
+    />
     <DanmakuTemplateManager v-if="editorReady && store.showTemplateManager && !store.screenRecordingMode" />
     <SpecialCharPicker
       :visible="editorReady && store.showSpecialCharPicker && !store.screenRecordingMode"
@@ -59,6 +63,7 @@ import Timeline from './components/timeline/timeline.vue'
 import ToolBar from './components/editor/ToolBar.vue'
 import CreationTools from './components/editor/creationTools.vue'
 import CharArtGenerator from './components/editor/CharArtGenerator.vue'
+import AnimationBaker from './components/editor/AnimationBaker.vue'
 import DanmakuTemplateManager from './components/editor/TemplateManager.vue'
 import SpecialCharPicker from './components/editor/SpecialCharPicker.vue'
 import About from './components/preference/about.vue'
@@ -395,6 +400,7 @@ function canApplyDanmakuVisibilityShortcut() {
     !store.screenRecordingMode &&
     !store.showCreationTools &&
     !store.showCharArtGenerator &&
+    !store.showAnimationBaker &&
     !store.showProjectManager &&
     !store.showTemplateManager &&
     !help.isVisible &&
@@ -455,6 +461,15 @@ function showContextualHelp() {
   if (store.showCharArtGenerator) {
     if (!help.isVisible) {
       help.show('interface-char-art')
+    } else {
+      help.hide()
+    }
+    return
+  }
+
+  if (store.showAnimationBaker) {
+    if (!help.isVisible) {
+      help.show('interface-animation-baker')
     } else {
       help.hide()
     }
@@ -544,7 +559,8 @@ async function handleKeyDown(e: KeyboardEvent) {
       !store.showTemplateManager &&
       !help.isVisible &&
       !store.showCreationTools &&
-      !store.showCharArtGenerator
+      !store.showCharArtGenerator &&
+      !store.showAnimationBaker
     ) {
       if (isTextEditingTarget(e.target) && e.target instanceof HTMLElement) {
         e.target.blur()
@@ -634,6 +650,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showTemplateManager = !store.showTemplateManager
     store.showCreationTools = false
     store.showCharArtGenerator = false
+    store.showAnimationBaker = false
     help.hide()
     return
   }
@@ -642,6 +659,17 @@ async function handleKeyDown(e: KeyboardEvent) {
     e.preventDefault()
     store.showCharArtGenerator = !store.showCharArtGenerator
     store.showCreationTools = false
+    store.showAnimationBaker = false
+    store.showTemplateManager = false
+    help.hide()
+    return
+  }
+
+  if ((e.code === 'KeyB' || lowerKey === 'b') && isCtrl && !isAlt && !isShift && !store.screenRecordingMode && !store.showProjectManager) {
+    e.preventDefault()
+    store.showAnimationBaker = !store.showAnimationBaker
+    store.showCreationTools = false
+    store.showCharArtGenerator = false
     store.showTemplateManager = false
     help.hide()
     return
@@ -676,6 +704,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     e.preventDefault()
     store.showCreationTools = !store.showCreationTools
     store.showCharArtGenerator = false
+    store.showAnimationBaker = false
     store.showTemplateManager = false
     help.hide()
     return
@@ -688,6 +717,16 @@ async function handleKeyDown(e: KeyboardEvent) {
       return
     }
     store.showCharArtGenerator = false
+    return
+  }
+
+  if (e.code === 'Escape' && store.showAnimationBaker) {
+    e.preventDefault()
+    if (help.isVisible) {
+      help.hide()
+      return
+    }
+    store.showAnimationBaker = false
     return
   }
 
@@ -716,7 +755,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     return
   }
 
-  if (store.showProjectManager || store.showTemplateManager || store.showCharArtGenerator || help.isVisible) {
+  if (store.showProjectManager || store.showTemplateManager || store.showCharArtGenerator || store.showAnimationBaker || help.isVisible) {
     return
   }
 
@@ -781,6 +820,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       playbackRateBeforeRecording.value = store.playbackRate
       store.showCreationTools = false
       store.showCharArtGenerator = false
+      store.showAnimationBaker = false
       store.showSpecialCharPicker = false
       help.hide()
       store.screenRecordingMode = true
@@ -855,6 +895,7 @@ watch(
     !store.screenRecordingMode &&
     !store.showCreationTools &&
     !store.showCharArtGenerator &&
+    !store.showAnimationBaker &&
     !store.showProjectManager &&
     !store.showTemplateManager &&
     !help.isVisible &&
