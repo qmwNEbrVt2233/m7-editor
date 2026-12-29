@@ -353,6 +353,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li><strong>导出工程 JSON</strong></li>
       <li><strong>导入工程 JSON</strong></li>
       <li><strong>导出 XML</strong></li>
+      <li><strong>导出 BAS</strong></li>
       <li><strong>导入 XML</strong></li>
       <li><strong>保存缓存</strong></li>
       <li><strong>加载缓存</strong></li>
@@ -364,9 +365,10 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <p>3. 导出工程（Ctrl + S） - 大部分所选设置将保留</p>
     <p>4. 导入工程 - 导入json工程，自动应用工程中的设置，并清空快照历史，向下兼容所有版本</p>
     <p>5. 导出 XML - 根据导出配置导出XML格式弹幕文件</p>
-    <p>6. 保存缓存（Ctrl + D） - 将工程缓存到浏览器 localStorage</p>
-    <p>7. 加载缓存 - 从缓存加载工程，初始化时若有缓存工程则自动加载</p>
-    <p>8. 清空缓存工程（Ctrl + Del）</p>
+    <p>6. 导出 BAS（Ctrl + Shift + B） - 将当前选中或全部 M7 弹幕转换为 B 站 BAS v2 高级弹幕脚本或模式 9 XML</p>
+    <p>7. 保存缓存（Ctrl + D） - 将工程缓存到浏览器 localStorage</p>
+    <p>8. 加载缓存 - 从缓存加载工程，初始化时若有缓存工程则自动加载</p>
+    <p>9. 清空缓存工程（Ctrl + Del）</p>
   `,
 
   'interface-config': `
@@ -902,6 +904,38 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li>单条 XML 弹幕解析失败时会跳过该条并继续导入其他弹幕</li>
       <li>若颜色值为 0 则修正至 1，保证在 B 站不会显示错误</li>
       <li>若选择按比例并检测到有弹幕坐标超出显示范围，则强制修改为 0.999 并弹窗提示</li>
+    </ul>
+  `,
+
+  'import-export-bas': `
+    <subtitle>BAS 高级弹幕导出（M7 → BAS v2）</subtitle>
+    <p>在顶边栏<code>文件 → 导出 BAS</code>，或按下快捷键 <kbd>Ctrl + Shift + B</kbd> 打开转换面板，可将当前选中或全部 M7 弹幕一键桥接为严格遵循 B 站 BAS v2 解析器与渲染器规范的脚本（<code>.bas</code>）或模式 9 XML（<code>.xml</code>）。</p>
+
+    <h3>坐标模式</h3>
+    <ul>
+      <li><strong>百分比自适应 (%)（推荐）</strong>：按当前工程画布宽高将 <code>x</code>、<code>y</code> 换算为百分比，并将 <code>fontSize</code> 按 BAS 规范换算为<strong>画布宽度</strong>百分比（BAS 中 <code>fontSize %</code> 始终以舞台宽度为基准），确保在任意播放器分辨率下保持等比排版。</li>
+      <li><strong>绝对像素 (px)</strong>：直接输出像素坐标与像素字号，适合固定分辨率舞台或手工精调。</li>
+    </ul>
+
+    <h3>智能链路合并</h3>
+    <ul>
+      <li>M7 单条弹幕仅能表达一段线性位移，多段路径往往拆成首尾相接的多条弹幕（常带 +50ms 抗闪烁重叠）。</li>
+      <li>开启<strong>智能链路合并</strong>后，导出器自动识别文本、字体、字号、颜色、描边一致且在<code>衔接容差 (ms)</code>与<code>位置容差 (px)</code>内连续的分段，合并为<strong>单个 <code>def text</code> 对象 + 单条 <code>then</code> 链</strong>，显著减少 DOM 节点与脚本体积。</li>
+      <li>同一对象自动采用正交通道拆分：<code>transform</code>（位置与旋转）与 <code>alpha</code>（透明度）分属不同顶层 <code>then</code> 链，彻底避免 BAS 冲突消解导致的动画丢失。</li>
+    </ul>
+
+    <h3>输出格式与场景拆分</h3>
+    <ul>
+      <li><strong>纯 BAS 脚本 (.bas)</strong>：支持「相对首条归零（0s 起，面板同步给出建议触发 <code>stime</code>）」或「保留工程绝对时间轴偏移」，可直接复制粘贴到 B 站 BAS 编辑器或保存为文件。</li>
+      <li><strong>B 站模式 9 XML (.xml)</strong>：以 <code>&lt;d p="stime,9,25,16777215,sendTime,0,0,0,10"&gt;</code> 封装并自动完成 XML 实体转义；可选开启<strong>按场景空隙 / 体积自动拆分</strong>，在长间隔空白处或超出单条体积上限时自动切分为多条独立触发的 BAS 弹幕。</li>
+    </ul>
+
+    <h3>M7 ↔ BAS 映射细节与注意事项</h3>
+    <ul>
+      <li><strong>二次缓动精确等价</strong>：M7 的 <code>speedup</code>（<code>t²</code>）与 <code>speeddown</code>（<code>1-(1-t)²</code>）均映射为无空格的精确三阶贝塞尔曲线（<code>cubic-bezier(0.333333,0,0.666667,0.333333)</code> 与 <code>cubic-bezier(0.333333,0.666667,0.666667,1)</code>），运动超时截断段亦精确重参数化。</li>
+      <li><strong>黑色描边自动规避</strong>：由于 BAS 将 <code>strokeColor = 0x000000</code> 判为假值并跳过描边，启用描边时自动输出 <code>strokeWidth = 1</code> 与 <code>strokeColor = 0x000001</code>，关闭描边时显式输出 <code>textShadow = 0</code>。</li>
+      <li><strong>3D 旋转与透视</strong>：<code>yRotate</code> 按 <code>-yRotate</code> 映射以匹配 M7 的 <code>rotateY(360 - yRotate)</code>；同时包含 <code>zRotate</code> 与 <code>yRotate</code> 时自动通过矩阵分解转为 BAS 的 <code>rotateX/rotateY/rotateZ</code> 顺序。注意 BAS 舞台采用 55° 水平视场角透视，画布边缘 3D 效果可能与 M7 存在轻微差异。</li>
+      <li><strong>严格语法合规</strong>：所有 <code>def</code> 严格位于 <code>set</code> 之前，仅使用 ASCII 标识符与单行 <code>//</code> 注释，每条 <code>set</code> 显式附带时长，禁止嵌套并联与串联块。</li>
     </ul>
   `,
 

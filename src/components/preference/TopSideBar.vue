@@ -26,6 +26,7 @@
                 <tr><td>'</td><td>打开 / 关闭 弹幕模板</td></tr>
                 <tr><td>Ctrl + '</td><td>打开 / 关闭 字符字 / 字符画生成器</td></tr>
                 <tr><td>Ctrl + /</td><td>打开 / 关闭 特殊字符输入面板（输入框内可用）</td></tr>
+                <tr><td>Ctrl + Shift + B</td><td>打开 / 关闭 M7 → BAS 高级弹幕导出面板</td></tr>
                 <tr><td>Ctrl + S</td><td>{{ store.projectMode === 'folder' ? (nativeRuntime ? '保存文件夹工程' : '保存本地工程') : '导出工程 JSON' }}</td></tr>
                 <tr v-if="nativeRuntime && store.projectMode === 'folder'"><td>Ctrl + Alt + S</td><td>保存并备份文件夹工程</td></tr>
                 <tr v-if="store.projectMode === 'single'"><td>Ctrl + D</td><td>保存工程到本地缓存</td></tr>
@@ -168,6 +169,7 @@
       <button v-if="!nativeRuntime && store.projectMode === 'folder'" @click="exportManagedProject" class="btn">导出工程</button>
       <button v-if="store.projectMode === 'single'" @click="importProject" class="btn">导入工程</button>
       <button @click="exportXml" class="btn">导出XML</button>
+      <button @click="emit('exportBas')" class="btn">导出 BAS</button>
       <button v-if="store.projectMode === 'single'" @click="importXml" class="btn">导入XML</button>
       <button v-if="store.projectMode === 'single'" @click="saveCache" class="btn">保存缓存</button>
       <button v-if="store.projectMode === 'single'" @click="loadCache" class="btn">加载缓存</button>
@@ -401,6 +403,7 @@ import {
 const store = useEditorStore()
 const emit = defineEmits<{
   exportVideo: []
+  exportBas: []
 }>()
 const notice = useNoticeStore()
 const help = useHelpStore()

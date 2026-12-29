@@ -21,8 +21,13 @@
       <div class="timeline-resize-handle" @mousedown.stop="onResizeStart" />
     </div>
 
-    <TopSidebar v-if="editorReady" @export-video="showVideoExport = true" />
+    <TopSidebar
+      v-if="editorReady"
+      @export-video="showVideoExport = true"
+      @export-bas="showBasExport = true"
+    />
     <VideoExportDialog v-model:visible="showVideoExport" />
+    <BasExportDialog v-model:visible="showBasExport" />
 
     <CreationTools
       :visible="editorReady && store.showCreationTools && !store.screenRecordingMode"
@@ -53,6 +58,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import Player from './components/player/Player.vue'
 import VideoExportDialog from './components/preference/VideoExportDialog.vue'
+import BasExportDialog from './components/preference/BasExportDialog.vue'
 import TopSidebar from './components/preference/TopSideBar.vue'
 import EditorPanel from './components/editor/editorPanel.vue'
 import Timeline from './components/timeline/timeline.vue'
@@ -89,6 +95,7 @@ let isUnmounted = false
 let stopTimelineResize: (() => void) | null = null
 let skippingProjectManager = false
 const showVideoExport = ref(false)
+const showBasExport = ref(false)
 const editorReady = ref(!store.InitializationPhase)
 
 function getMaxTimelineHeight() {
@@ -397,6 +404,7 @@ function canApplyDanmakuVisibilityShortcut() {
     !store.showCharArtGenerator &&
     !store.showProjectManager &&
     !store.showTemplateManager &&
+    !showBasExport.value &&
     !help.isVisible &&
     !notice.isVisible &&
     !isTextEditingTarget(document.activeElement)
@@ -425,6 +433,15 @@ function beginHPress(event: KeyboardEvent) {
 }
 
 function showContextualHelp() {
+  if (showBasExport.value) {
+    if (!help.isVisible) {
+      help.show('import-export-bas')
+    } else {
+      help.hide()
+    }
+    return
+  }
+
   if (store.showProjectManager) {
     if (!help.isVisible) {
       help.show('interface-project-manager')
@@ -544,7 +561,8 @@ async function handleKeyDown(e: KeyboardEvent) {
       !store.showTemplateManager &&
       !help.isVisible &&
       !store.showCreationTools &&
-      !store.showCharArtGenerator
+      !store.showCharArtGenerator &&
+      !showBasExport.value
     ) {
       if (isTextEditingTarget(e.target) && e.target instanceof HTMLElement) {
         e.target.blur()
@@ -626,6 +644,21 @@ async function handleKeyDown(e: KeyboardEvent) {
         skippingProjectManager = false
       }
     }
+    return
+  }
+
+  if ((e.code === 'KeyB' || lowerKey === 'b') && isCtrl && !isAlt && isShift && !store.screenRecordingMode && !store.showProjectManager) {
+    e.preventDefault()
+    showBasExport.value = !showBasExport.value
+    if (showBasExport.value) {
+      help.hide()
+    }
+    return
+  }
+
+  if (e.key === 'Escape' && showBasExport.value) {
+    e.preventDefault()
+    showBasExport.value = false
     return
   }
 
@@ -716,7 +749,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     return
   }
 
-  if (store.showProjectManager || store.showTemplateManager || store.showCharArtGenerator || help.isVisible) {
+  if (store.showProjectManager || store.showTemplateManager || store.showCharArtGenerator || showBasExport.value || help.isVisible) {
     return
   }
 
@@ -782,6 +815,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       store.showCreationTools = false
       store.showCharArtGenerator = false
       store.showSpecialCharPicker = false
+      showBasExport.value = false
       help.hide()
       store.screenRecordingMode = true
       store.setPlaybackRate(1)
@@ -857,6 +891,7 @@ watch(
     !store.showCharArtGenerator &&
     !store.showProjectManager &&
     !store.showTemplateManager &&
+    !showBasExport.value &&
     !help.isVisible &&
     !notice.isVisible,
   (available) => {
