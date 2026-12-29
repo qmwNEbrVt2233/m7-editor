@@ -35,9 +35,9 @@
       :visible="editorReady && store.showSubtitleImporter && !store.screenRecordingMode"
       @update:visible="store.showSubtitleImporter = $event"
     />
-    <PreflightDialog
-      :visible="editorReady && store.showPreflightDialog && !store.screenRecordingMode"
-      @update:visible="store.showPreflightDialog = $event"
+    <SettingsPanel
+      :visible="editorReady && store.showSettingsPanel && !store.screenRecordingMode"
+      @update:visible="store.showSettingsPanel = $event"
     />
 
     <CreationTools
@@ -121,7 +121,7 @@ import Player from './components/player/Player.vue'
 import VideoExportDialog from './components/preference/VideoExportDialog.vue'
 import BasExportDialog from './components/preference/BasExportDialog.vue'
 import SubtitleImportDialog from './components/preference/SubtitleImportDialog.vue'
-import PreflightDialog from './components/preference/PreflightDialog.vue'
+import SettingsPanel from './components/preference/SettingsPanel.vue'
 import TopSidebar from './components/preference/TopSideBar.vue'
 import EditorPanel from './components/editor/editorPanel.vue'
 import Timeline from './components/timeline/timeline.vue'
@@ -166,7 +166,7 @@ const editorReady = ref(!store.InitializationPhase)
 
 function openBasExportDialog() {
   store.showSubtitleImporter = false
-  store.showPreflightDialog = false
+  store.showSettingsPanel = false
   store.showCreationTools = false
   store.showCharArtGenerator = false
   store.showAnimationBaker = false
@@ -527,7 +527,7 @@ function canApplyDanmakuVisibilityShortcut() {
     !store.showTemplateManager &&
     !store.showBasExport &&
     !store.showSubtitleImporter &&
-    !store.showPreflightDialog &&
+    !store.showSettingsPanel &&
     !help.isVisible &&
     !notice.isVisible &&
     !isTextEditingTarget(document.activeElement)
@@ -610,9 +610,15 @@ function showContextualHelp() {
     return
   }
 
-  if (store.showPreflightDialog) {
+  if (store.showSettingsPanel) {
     if (!help.isVisible) {
-      help.show('interface-preflight')
+      const sectionByTab = {
+        general: 'interface-config',
+        player: 'interface-player',
+        timeline: 'interface-timeline-rhythm',
+        'xml-export': 'interface-preflight'
+      } as const
+      help.show(sectionByTab[store.activeSettingsTab] || 'interface-config')
     } else {
       help.hide()
     }
@@ -723,7 +729,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       !store.showCharArtGenerator &&
       !store.showBasExport &&
       !store.showSubtitleImporter &&
-      !store.showPreflightDialog &&
+      !store.showSettingsPanel &&
       !store.showAnimationBaker
     ) {
       if (isTextEditingTarget(e.target) && e.target instanceof HTMLElement) {
@@ -750,16 +756,30 @@ async function handleKeyDown(e: KeyboardEvent) {
     return
   }
 
-  // Esc 关闭字幕导入 / 发送前体检弹窗（输入框聚焦时也可直接关闭，避免 select 下拉被误拦截）
+  // Ctrl+, 打开 / 关闭 设置面板（输入框聚焦时同样支持快速开关）
+  if ((e.code === 'Comma' || e.key === ',') && isCtrl && !isAlt && !isShift) {
+    e.preventDefault()
+    if (editorReady.value && !store.screenRecordingMode && !store.showProjectManager) {
+      if (store.showSettingsPanel) {
+        store.closeSettingsPanel()
+      } else {
+        store.openSettingsPanel()
+        help.hide()
+      }
+    }
+    return
+  }
+
+  // Esc 关闭字幕导入 / 设置面板（含 XML 导出与体检，输入框聚焦时也可直接关闭，避免 select 下拉被误拦截）
   if (e.key === 'Escape' && !help.isVisible && !(e.target instanceof HTMLSelectElement)) {
     if (store.showSubtitleImporter) {
       e.preventDefault()
       store.showSubtitleImporter = false
       return
     }
-    if (store.showPreflightDialog) {
+    if (store.showSettingsPanel) {
       e.preventDefault()
-      store.showPreflightDialog = false
+      store.closeSettingsPanel()
       return
     }
   }
@@ -784,7 +804,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       !store.showAnimationBaker &&
       !store.showBasExport &&
       !store.showSubtitleImporter &&
-      !store.showPreflightDialog &&
+      !store.showSettingsPanel &&
       !help.isVisible
     ) {
       if (store.showOutlineDrawer) {
@@ -817,7 +837,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       !store.showAnimationBaker &&
       !store.showBasExport &&
       !store.showSubtitleImporter &&
-      !store.showPreflightDialog &&
+      !store.showSettingsPanel &&
       !help.isVisible
     ) {
       e.preventDefault()
@@ -888,7 +908,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showBasExport = nextVisible
     if (nextVisible) {
       store.showSubtitleImporter = false
-      store.showPreflightDialog = false
+      store.showSettingsPanel = false
       store.showCreationTools = false
       store.showCharArtGenerator = false
       store.showAnimationBaker = false
@@ -910,7 +930,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showCreationTools = false
     store.showCharArtGenerator = false
     store.showSubtitleImporter = false
-    store.showPreflightDialog = false
+    store.showSettingsPanel = false
     store.showAnimationBaker = false
     store.showBasExport = false
     help.hide()
@@ -924,7 +944,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showAnimationBaker = false
     store.showTemplateManager = false
     store.showSubtitleImporter = false
-    store.showPreflightDialog = false
+    store.showSettingsPanel = false
     store.showBasExport = false
     help.hide()
     return
@@ -937,7 +957,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showCharArtGenerator = false
     store.showTemplateManager = false
     store.showSubtitleImporter = false
-    store.showPreflightDialog = false
+    store.showSettingsPanel = false
     store.showBasExport = false
     help.hide()
     return
@@ -948,7 +968,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     const nextVisible = !store.showSubtitleImporter
     store.showSubtitleImporter = nextVisible
     if (nextVisible) {
-      store.showPreflightDialog = false
+      store.showSettingsPanel = false
       store.showCreationTools = false
       store.showCharArtGenerator = false
       store.showAnimationBaker = false
@@ -960,15 +980,10 @@ async function handleKeyDown(e: KeyboardEvent) {
 
   if ((e.code === 'KeyK' || lowerKey === 'k') && isCtrl && !isAlt && isShift && !store.screenRecordingMode && !store.showProjectManager && !help.isVisible) {
     e.preventDefault()
-    const nextVisible = !store.showPreflightDialog
-    store.showPreflightDialog = nextVisible
-    if (nextVisible) {
-      store.showSubtitleImporter = false
-      store.showCreationTools = false
-      store.showCharArtGenerator = false
-      store.showAnimationBaker = false
-      store.showTemplateManager = false
-      store.showBasExport = false
+    if (store.showSettingsPanel && store.activeSettingsTab === 'xml-export') {
+      store.closeSettingsPanel()
+    } else {
+      store.openSettingsPanel('xml-export')
     }
     return
   }
@@ -1005,7 +1020,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showAnimationBaker = false
     store.showTemplateManager = false
     store.showSubtitleImporter = false
-    store.showPreflightDialog = false
+    store.showSettingsPanel = false
     store.showBasExport = false
     help.hide()
     return
@@ -1063,7 +1078,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showAnimationBaker ||
     store.showBasExport ||
     store.showSubtitleImporter ||
-    store.showPreflightDialog ||
+    store.showSettingsPanel ||
     help.isVisible
   ) {
     return
@@ -1134,7 +1149,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       store.showSpecialCharPicker = false
       store.showBasExport = false
       store.showSubtitleImporter = false
-      store.showPreflightDialog = false
+      store.showSettingsPanel = false
       store.showHistoryPanel = false
       store.showOutlineDrawer = false
       help.hide()
@@ -1229,7 +1244,7 @@ watch(
     !store.showTemplateManager &&
     !store.showBasExport &&
     !store.showSubtitleImporter &&
-    !store.showPreflightDialog &&
+    !store.showSettingsPanel &&
     !help.isVisible &&
     !notice.isVisible,
   (available) => {

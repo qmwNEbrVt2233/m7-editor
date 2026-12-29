@@ -142,6 +142,7 @@ import {
 } from '@/utils/toolPresets'
 
 export type VideoExportStatus = 'running' | 'completed' | 'failed' | 'canceled'
+export type SettingsPanelTab = 'general' | 'player' | 'timeline' | 'xml-export'
 
 export type VideoExportOptions = {
   outputPath?: string
@@ -939,7 +940,8 @@ export const useEditorStore = defineStore('editor', {
       showTemplateManager: false,
       showSpecialCharPicker: false,
       showSubtitleImporter: false,
-      showPreflightDialog: false,
+      showSettingsPanel: false,
+      activeSettingsTab: 'general' as SettingsPanelTab,
       showBasExport: false,
       showHistoryPanel: false,
       showOutlineDrawer: false,
@@ -3470,6 +3472,23 @@ export const useEditorStore = defineStore('editor', {
 
     setExportXmlDurationOffsetEnabled(enabled: boolean) {
       this.exportXmlDurationOffsetEnabled = enabled
+    },
+
+    openSettingsPanel(tab?: SettingsPanelTab) {
+      if (tab) {
+        this.activeSettingsTab = tab
+      }
+      this.showCreationTools = false
+      this.showCharArtGenerator = false
+      this.showAnimationBaker = false
+      this.showTemplateManager = false
+      this.showSubtitleImporter = false
+      this.showBasExport = false
+      this.showSettingsPanel = true
+    },
+
+    closeSettingsPanel() {
+      this.showSettingsPanel = false
     },
 
     setAllowNegativeValues(enabled: boolean) {

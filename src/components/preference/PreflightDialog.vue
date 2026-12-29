@@ -1,14 +1,19 @@
 <template>
-  <div v-if="visible" class="preflight-overlay" @mousedown.self="close">
+  <component
+    :is="embedded ? 'div' : 'div'"
+    v-if="visible"
+    :class="embedded ? 'preflight-embedded' : 'preflight-overlay'"
+    @mousedown.self="!embedded && close()"
+  >
     <section
-      class="preflight-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label="发送前体检与同屏密度热力图"
+      :class="embedded ? 'preflight-embedded-shell' : 'preflight-modal'"
+      :role="embedded ? undefined : 'dialog'"
+      :aria-modal="embedded ? undefined : 'true'"
+      aria-label="发送前体检与 XML 导出"
     >
-      <header class="modal-header no-select">
+      <header v-if="!embedded" class="modal-header no-select">
         <div class="header-title-wrap">
-          <h2>发送前体检 · Bilibili M7 Preflight</h2>
+          <h2>XML 导出与发送前体检 · Bilibili M7 Preflight</h2>
           <p>Ctrl+Shift+K 开关 · 实时检测 M7 规范、导出风险、字体兼容性与同屏密度峰值 · 按 H 查看帮助</p>
         </div>
         <div class="header-actions">
@@ -18,6 +23,49 @@
       </header>
 
       <div class="modal-body have-scrollbar">
+        <!-- XML 导出参数配置（直接联动下方体检结果） -->
+        <section class="xml-export-options-card no-select">
+          <div class="xml-options-header">
+            <h3>XML 导出选项</h3>
+            <div class="xml-options-meta">
+              <span class="ctx-pill">当前画布 {{ store.screenWidth }}×{{ store.screenHeight }}</span>
+              <button
+                v-if="embedded"
+                type="button"
+                class="link-action-btn"
+                title="跳转到播放器与渲染设置修改画布尺寸"
+                @click="emit('open-tab', 'player')"
+              >
+                修改画布尺寸
+              </button>
+            </div>
+          </div>
+          <div class="xml-options-grid">
+            <label class="xml-option-item">
+              <input
+                type="checkbox"
+                :checked="store.exportXmlAsRatio"
+                @change="onExportXmlAsRatioChange"
+              />
+              <div class="xml-option-text">
+                <strong>XML 按百分比导出</strong>
+                <span>按当前画布宽高换算为 0~1 比例坐标；超出画布范围的坐标会被强制截断为 0.999，并在下方体检中标为错误</span>
+              </div>
+            </label>
+            <label class="xml-option-item">
+              <input
+                type="checkbox"
+                :checked="store.exportXmlDurationOffsetEnabled"
+                @change="onExportXmlDurationOffsetChange"
+              />
+              <div class="xml-option-text">
+                <strong>对导出 XML 进行 +50ms 处理</strong>
+                <span>导出时将每条弹幕的生存时间自动增加 50ms，减少多段衔接运动时的帧间隙闪烁</span>
+              </div>
+            </label>
+          </div>
+        </section>
+
         <!-- 概览 KPI 条 -->
         <section class="kpi-strip no-select">
           <div class="kpi-card">
@@ -39,15 +87,6 @@
           <div class="kpi-card" :class="densityKpiClass">
             <span class="kpi-label">峰值同屏密度</span>
             <strong class="kpi-value">{{ report.density.peakCount }} 条</strong>
-          </div>
-          <div class="kpi-context">
-            <span class="ctx-pill">画布 {{ store.screenWidth }}×{{ store.screenHeight }}</span>
-            <span class="ctx-pill" :class="{ active: store.exportXmlAsRatio }">
-              XML 比例导出：{{ store.exportXmlAsRatio ? '开启' : '关闭' }}
-            </span>
-            <span class="ctx-pill" :class="{ active: store.exportXmlDurationOffsetEnabled }">
-              导出 +50ms：{{ store.exportXmlDurationOffsetEnabled ? '开启' : '关闭' }}
-            </span>
           </div>
         </section>
 
@@ -346,10 +385,22 @@
             发现 {{ report.summary.errorCount }} 项错误、{{ report.summary.warningCount }} 项警告、{{ report.summary.infoCount }} 项提示
           </template>
         </span>
-        <button type="button" class="btn-secondary" @click="close">关闭</button>
+        <div class="footer-actions">
+          <button type="button" class="btn-secondary" @click="refreshReport">重新体检</button>
+          <button
+            type="button"
+            class="btn-export-xml"
+            :class="{ 'btn-export-warn': !report.summary.passed }"
+            :disabled="exportingXml"
+            @click="handleExportXml"
+          >
+            {{ exportingXml ? '正在导出...' : (report.summary.passed ? '导出 XML' : '仍要导出 XML') }}
+          </button>
+          <button v-if="!embedded" type="button" class="btn-secondary" @click="close">关闭</button>
+        </div>
       </footer>
     </section>
-  </div>
+  </component>
 </template>
 
 <script setup lang="ts">
@@ -373,16 +424,21 @@ import {
   type PreflightSeverity
 } from '@/utils/preflightChecker'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   visible: boolean
-}>()
+  embedded?: boolean
+}>(), {
+  embedded: false
+})
 
 const emit = defineEmits<{
   'update:visible': [visible: boolean]
+  'open-tab': [tab: 'general' | 'player' | 'timeline' | 'xml-export']
 }>()
 
 const store = useEditorStore()
 const notice = useNoticeStore()
+const exportingXml = ref(false)
 
 const activeTab = ref<'issues' | 'fonts'>('issues')
 const severityFilter = ref<'all' | PreflightSeverity>('all')
@@ -454,6 +510,26 @@ const densityKpiClass = computed(() => {
 function onThresholdPresetChange() {
   if (thresholdPreset.value !== 'custom') {
     densityThreshold.value = Number(thresholdPreset.value)
+  }
+}
+
+function onExportXmlAsRatioChange(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  store.setExportXmlAsRatio(checked)
+}
+
+function onExportXmlDurationOffsetChange(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  store.setExportXmlDurationOffsetEnabled(checked)
+}
+
+async function handleExportXml() {
+  if (exportingXml.value) return
+  exportingXml.value = true
+  try {
+    await store.downloadXml()
+  } finally {
+    exportingXml.value = false
   }
 }
 
@@ -840,7 +916,8 @@ watch(
     await nextTick()
     setupResizeObserver()
     drawHeatmap()
-  }
+  },
+  { immediate: true }
 )
 
 watch(
@@ -873,6 +950,158 @@ function close() {
   background: rgba(0, 0, 0, 0.58);
   backdrop-filter: blur(3px);
   color: #e4e4e4;
+}
+
+.preflight-embedded {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  color: #e4e4e4;
+}
+
+.preflight-embedded-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+.xml-export-options-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  background: #252525;
+  border: 1px solid #353535;
+  border-radius: 8px;
+}
+
+.xml-options-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xml-options-header h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f0f0f0;
+}
+
+.xml-options-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.link-action-btn {
+  padding: 2px 6px;
+  border: 1px solid rgba(100, 181, 246, 0.35);
+  border-radius: 4px;
+  background: rgba(100, 181, 246, 0.1);
+  color: #90caf9;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.link-action-btn:hover {
+  background: rgba(100, 181, 246, 0.2);
+  color: #e3f2fd;
+}
+
+.xml-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.xml-option-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 6px;
+  background: #1b1b1b;
+  border: 1px solid #333;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.xml-option-item:hover {
+  border-color: #4a4a4a;
+  background: #202020;
+}
+
+.xml-option-item input[type='checkbox'] {
+  margin-top: 2px;
+  width: 15px;
+  height: 15px;
+  accent-color: #4caf50;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.xml-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.xml-option-text strong {
+  font-size: 12.5px;
+  color: #ececec;
+  font-weight: 600;
+}
+
+.xml-option-text span {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #9a9a9a;
+}
+
+.footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-export-xml {
+  padding: 7px 16px;
+  border: 1px solid #4caf50;
+  border-radius: 5px;
+  background: #2e7d32;
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-export-xml:hover:not(:disabled) {
+  background: #388e3c;
+}
+
+.btn-export-xml.btn-export-warn {
+  background: #8a5600;
+  border-color: #ffb300;
+  color: #fff8e1;
+}
+
+.btn-export-xml.btn-export-warn:hover:not(:disabled) {
+  background: #a56800;
+}
+
+.btn-export-xml:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .preflight-modal {

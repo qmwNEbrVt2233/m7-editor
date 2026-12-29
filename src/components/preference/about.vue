@@ -345,36 +345,23 @@ const sectionContents = computed<Record<string, string>>(() => ({
   `,
 
   'interface-file': `
-    <subtitle>文件</subtitle>
-    <p>顶边栏区域的文件菜单提供以下功能：</p>
+    <subtitle>顶边栏与文件操作</subtitle>
+    <p>顶边栏集中提供高频播放、文件、工具入口与独立设置面板开关（<kbd>Ctrl + ,</kbd>）：</p>
     <ul>
+      <li><strong>播放 / 暂停</strong>（<kbd>Space</kbd>）</li>
       <li><strong>导入媒体</strong></li>
-      <li><strong>播放 / 暂停</strong></li>
-      <li><strong>导出工程 JSON</strong></li>
-      <li><strong>导入工程 JSON</strong></li>
-      <li><strong>导出 XML</strong></li>
-      <li><strong>导出 BAS</strong></li>
-      <li><strong>导入 XML</strong></li>
-      <li><strong>导入字幕/工程</strong>（<kbd>Ctrl + Shift + I</kbd>）</li>
-      <li><strong>发送前体检</strong>（<kbd>Ctrl + Shift + K</kbd>）</li>
-      <li><strong>保存缓存</strong></li>
-      <li><strong>加载缓存</strong></li>
-      <li><strong>清空缓存工程</strong></li>
+      <li><strong>保存工程 / 保存并备份</strong>（<kbd>Ctrl + S</kbd> / <kbd>Ctrl + Alt + S</kbd>）</li>
+      <li><strong>导出 XML</strong>：直接打开设置面板的「XML 导出与体检」页签（<kbd>Ctrl + Shift + K</kbd>），配置比例导出 / +50ms 并完成规范体检后一键导出</li>
+      <li><strong>导出视频</strong></li>
+      <li><strong>更多 ▾</strong>：导入字幕/工程（<kbd>Ctrl + Shift + I</kbd>）、导出 BAS（<kbd>Ctrl + Shift + B</kbd>）、以及单文件模式下的工程/XML 导入与本地缓存操作</li>
+      <li><strong>高频工具</strong>：动画烘焙器（<kbd>Ctrl + B</kbd>）、历史快照（<kbd>Ctrl + Shift + H</kbd>）、弹幕大纲（<kbd>Ctrl + F</kbd>）</li>
+      <li><strong>⚙ 设置</strong>（<kbd>Ctrl + ,</kbd>）：打开独立的分栏设置面板（常规与编辑、播放器与渲染、时间轴与辅助、XML 导出与体检）</li>
     </ul>
-    <h3>功能详解</h3>
-    <p>1. 导入媒体 - 可选择常见的视频&音频格式文件</p>
-    <p>2. 播放 / 暂停 - 空格切换，在录屏模式下不可用</p>
-    <p>3. 导出工程（Ctrl + S） - 大部分所选设置将保留</p>
-    <p>4. 导入工程 - 导入json工程，自动应用工程中的设置，并清空快照历史，向下兼容所有版本</p>
-    <p>5. 导出 XML - 根据导出配置导出XML格式弹幕文件</p>
-    <p>6. 导出 BAS（Ctrl + Shift + B） - 将当前选中或全部 M7 弹幕转换为 B 站 BAS v2 高级弹幕脚本或模式 9 XML</p>
-    <p>7. 保存缓存（Ctrl + D） - 将工程缓存到浏览器 localStorage</p>
-    <p>8. 加载缓存 - 从缓存加载工程，初始化时若有缓存工程则自动加载</p>
-    <p>9. 清空缓存工程（Ctrl + Del）</p>
   `,
 
   'interface-config': `
-    <subtitle>配置</subtitle>
+    <subtitle>常规与编辑（设置面板）</subtitle>
+    <p>点击顶边栏 <code>⚙ 设置</code> 或按 <kbd>Ctrl + ,</kbd> 打开独立设置面板，在「常规与编辑」页签中配置以下参数：</p>
     <table class="help-table">
       <thead><tr><th>功能</th><th>默认值</th></tr></thead>
       <tbody>
@@ -386,7 +373,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
     </table>
     <h3>功能详解</h3>
     <p>配置播放头移动步长</p>
-    <ul><li>此选项用于定义单独按下左右方向键时播放头移动距离（ms），使用<code>/帧数</code>快速以帧数设置</li></ul>
+    <ul><li>此选项用于定义单独按下左右方向键时播放头移动距离（ms），使用<code>/帧数</code>快速以帧数设置（面板内置 24/30/60/120fps 快捷按钮）</li></ul>
     <p>配置新建弹幕的默认生存时间</p>
     <ul><li>设置使用<code>;</code>创建弹幕时的默认生存时间，可使用<code>*倍率</code>设置相对移动步长的倍率</li></ul>
     <p>maxLayer 最大层数</p>
@@ -422,20 +409,21 @@ const sectionContents = computed<Record<string, string>>(() => ({
 
   'interface-preprocess': `
     <subtitle>预处理</subtitle>
+    <p>预处理项按职责分布在设置面板（<kbd>Ctrl + ,</kbd>）的两个页签中：</p>
     <table class="help-table">
-      <thead><tr><th>功能</th><th>默认值</th></tr></thead>
+      <thead><tr><th>功能</th><th>所在位置</th><th>默认值</th></tr></thead>
       <tbody>
-        <tr><td>允许负值</td><td>不勾选</td></tr>
-        <tr><td>XML 按比例导出</td><td>不勾选</td></tr>
-        <tr><td>对导入 XML 进行 -50ms 处理</td><td>勾选</td></tr>
-        <tr><td>对导出 XML 进行 +50ms 处理</td><td>勾选</td></tr>
+        <tr><td>允许负值</td><td>设置 → 常规与编辑</td><td>不勾选</td></tr>
+        <tr><td>对导入 XML 进行 -50ms 处理</td><td>设置 → 常规与编辑</td><td>勾选</td></tr>
+        <tr><td>XML 按百分比导出</td><td>设置 → XML 导出与体检</td><td>不勾选</td></tr>
+        <tr><td>对导出 XML 进行 +50ms 处理</td><td>设置 → XML 导出与体检</td><td>勾选</td></tr>
       </tbody>
     </table>
     <h3>功能详解</h3>
     <p>允许负值</p>
     <ul><li>勾选后所有因负值导致的钳制都不会发生</li></ul>
-    <p>XML 按比例导出</p>
-    <ul><li>勾选后坐标参数在导出时自动根据设置的播放器宽高计算为百分比定位格式</li></ul>
+    <p>XML 按百分比导出</p>
+    <ul><li>勾选后坐标参数在导出时自动根据设置的播放器宽高计算为百分比定位格式，并实时在「XML 导出与体检」页签中校验坐标是否越界</li></ul>
     <p>对导入 XML 进行 -50ms 处理</p>
     <ul><li>勾选后在导入 XML 弹幕文件时将生存时间 -50ms</li></ul>
     <p>对导出 XML 进行 +50ms 处理</p>
@@ -443,7 +431,8 @@ const sectionContents = computed<Record<string, string>>(() => ({
   `,
 
   'interface-assistant': `
-    <subtitle>辅助</subtitle>
+    <subtitle>时间轴与辅助（设置面板）</subtitle>
+    <p>在设置面板（<kbd>Ctrl + ,</kbd>）的「时间轴与辅助」页签中可统一配置音频可视化、BPM 节拍、A-B 循环与标记管理；动画烘焙器、历史快照与弹幕大纲直接位于顶边栏快捷按钮区：</p>
     <table class="help-table">
       <thead><tr><th>功能</th><th>默认值</th></tr></thead>
       <tbody>
@@ -453,25 +442,19 @@ const sectionContents = computed<Record<string, string>>(() => ({
         <tr><td>自定义颜色（在上色选项为自定义时显示）</td><td>#00bbff</td></tr>
         <tr><td>显示音频波形</td><td>不勾选</td></tr>
         <tr><td>音频波形自定义颜色（开启音频波形时显示）</td><td>#64B5F6</td></tr>
-        <tr><td>BPM 节拍 / 标记 / A-B 循环快捷面板</td><td>默认关闭</td></tr>
+        <tr><td>BPM 节拍 / A-B 循环 / 时间轴标记</td><td>默认关闭</td></tr>
       </tbody>
     </table>
     <h3>功能详解</h3>
     <p>使用弹幕颜色渲染弹幕块</p>
     <ul><li>勾选后时间轴中的弹幕块颜色渲染为弹幕实际颜色</li></ul>
-    <p>显示频谱图</p>
-    <ul><li>勾选后在时间轴中渲染音频频谱图，使用此项需已有导入的媒体文件</li></ul>
-    <p>频谱图上色选项</p>
-    <ul><li>此处提供两个选项，<code>默认彩色</code>与<code>自定义</code><br/>在选择“自定义”时会额外显示自定义颜色输入框</li></ul>
-    <p>动画烘焙器（<kbd>Ctrl + B</kbd>）</p>
-    <ul><li>一键打开高级动画烘焙器，支持贝塞尔曲线路径、虚拟 2D 镜头与震屏、双层叠色渐变、运动残影拖尾以及音频律动驱动五种烘焙工作流</li></ul>
-    <p>显示音频波形与节奏控制</p>
+    <p>显示频谱图与音频波形</p>
     <ul>
-      <li>勾选<strong>显示音频波形</strong>后，在轨道背景中渲染时域音频波形，可与频谱图共存，并支持自定义波形颜色</li>
-      <li>右侧提供 <strong>BPM</strong>、<strong>标记</strong>、<strong>A-B 循环</strong> 三个紧凑浮层入口，详细用法请查看「时间轴 → 标记、BPM 节拍、A-B 循环与波形」章节</li>
+      <li>勾选<strong>显示频谱图</strong>或<strong>显示音频波形</strong>后，在轨道背景中渲染音频频谱/时域波形（二者可共存并分别自定义颜色）</li>
+      <li>同页提供完整的 <strong>BPM 节拍网格（含 Tap 测速）</strong>、<strong>A-B 循环播放</strong> 与 <strong>时间轴标记列表</strong> 管理；BPM 或 A-B 循环开启时，顶边栏设置按钮旁会显示快捷状态胶囊</li>
     </ul>
-    <p>历史快照（<kbd>Ctrl + Shift + H</kbd>）与弹幕大纲（<kbd>Ctrl + F</kbd>）</p>
-    <ul><li>辅助菜单提供快速入口，可随时打开可视化历史快照面板或弹幕大纲/搜索抽屉</li></ul>
+    <p>动画烘焙器（<kbd>Ctrl + B</kbd>）、历史快照（<kbd>Ctrl + Shift + H</kbd>）与弹幕大纲（<kbd>Ctrl + F</kbd>）</p>
+    <ul><li>位于顶边栏工具快捷区，点击即可快速打开</li></ul>
   `,
 
   'interface-editor': `
@@ -1163,8 +1146,8 @@ const sectionContents = computed<Record<string, string>>(() => ({
   `,
 
   'interface-preflight': `
-    <subtitle>发送前体检（Bilibili M7 Preflight）</subtitle>
-    <p>在顶边栏「文件」菜单点击 <code>发送前体检</code> 或按下 <kbd>Ctrl + Shift + K</kbd> 打开体检面板（按 <kbd>Escape</kbd> 关闭），在导出 XML 或发送至 B 站前全面排查弹幕规范与性能风险。</p>
+    <subtitle>XML 导出与发送前体检（Bilibili M7 Preflight）</subtitle>
+    <p>点击顶边栏 <code>导出 XML</code>、按下 <kbd>Ctrl + Shift + K</kbd>，或在设置面板（<kbd>Ctrl + ,</kbd>）切换至「XML 导出与体检」页签即可打开（按 <kbd>Escape</kbd> 关闭）。页面顶部直接提供 <strong>XML 按百分比导出</strong> 与 <strong>对导出 XML 进行 +50ms 处理</strong> 两个导出设置，修改后下方体检结果实时联动刷新，确认后点击底部 <code>导出 XML</code> 即可输出文件。</p>
 
     <h3>检测规则</h3>
     <ul>

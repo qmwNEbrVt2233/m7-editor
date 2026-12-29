@@ -762,7 +762,7 @@ function isTimelineModalOpen(): boolean {
     store.showAnimationBaker ||
     store.showTemplateManager ||
     store.showSubtitleImporter ||
-    store.showPreflightDialog ||
+    store.showSettingsPanel ||
     store.showBasExport ||
     store.screenRecordingMode ||
     notice.isVisible ||
