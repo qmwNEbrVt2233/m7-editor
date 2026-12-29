@@ -25,6 +25,7 @@
                 <tr><td>`</td><td>开启 / 关闭 工程管理</td></tr>
                 <tr><td>'</td><td>打开 / 关闭 弹幕模板</td></tr>
                 <tr><td>Ctrl + '</td><td>打开 / 关闭 字符字 / 字符画生成器</td></tr>
+                <tr><td>Ctrl + B</td><td>打开 / 关闭 动画烘焙器</td></tr>
                 <tr><td>Ctrl + /</td><td>打开 / 关闭 特殊字符输入面板（输入框内可用）</td></tr>
                 <tr><td>Ctrl + Shift + B</td><td>打开 / 关闭 M7 → BAS 高级弹幕导出面板</td></tr>
                 <tr><td>Ctrl + Shift + I</td><td>打开 / 关闭 字幕 / 工程导入（SRT / LRC / ASS / EXO）</td></tr>
@@ -363,6 +364,16 @@
           class="dark-input"
         />
       </div>
+
+      <div class="divider"></div>
+
+      <button
+        @click="openAnimationBaker"
+        class="btn btn-baker"
+        title="打开动画烘焙器 (Ctrl + B)"
+      >
+        动画烘焙器
+      </button>
     </div>
     
     <input
@@ -643,6 +654,16 @@ function onSpectrogramColorChange() {
 
 function onDanmakuColorForBlockChange() {
   store.setdanmakuColorForBlock(danmakuColorForBlock.value)
+}
+
+function openAnimationBaker() {
+  store.showAnimationBaker = !store.showAnimationBaker
+  if (store.showAnimationBaker) {
+    store.showCreationTools = false
+    store.showCharArtGenerator = false
+    store.showTemplateManager = false
+    help.hide()
+  }
 }
 
 function hideShortcutsWithDelay() {
@@ -1082,6 +1103,18 @@ onBeforeUnmount(() => {
 .btn-danger:hover {
   background: #7a2820;
   border-color: #a3382d;
+  color: #fff;
+}
+
+.btn-baker {
+  background: #204933;
+  color: #e6ffef;
+  border-color: #4caf50;
+}
+
+.btn-baker:hover {
+  background: #2b6345;
+  border-color: #66bb6a;
   color: #fff;
 }
 

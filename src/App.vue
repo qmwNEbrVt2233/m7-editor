@@ -45,6 +45,10 @@
       :visible="editorReady && store.showCharArtGenerator && !store.screenRecordingMode"
       @update:visible="store.showCharArtGenerator = $event"
     />
+    <AnimationBaker
+      :visible="editorReady && store.showAnimationBaker && !store.screenRecordingMode"
+      @update:visible="store.showAnimationBaker = $event"
+    />
     <DanmakuTemplateManager v-if="editorReady && store.showTemplateManager && !store.screenRecordingMode" />
     <SpecialCharPicker
       :visible="editorReady && store.showSpecialCharPicker && !store.screenRecordingMode"
@@ -75,6 +79,7 @@ import Timeline from './components/timeline/timeline.vue'
 import ToolBar from './components/editor/ToolBar.vue'
 import CreationTools from './components/editor/creationTools.vue'
 import CharArtGenerator from './components/editor/CharArtGenerator.vue'
+import AnimationBaker from './components/editor/AnimationBaker.vue'
 import DanmakuTemplateManager from './components/editor/TemplateManager.vue'
 import SpecialCharPicker from './components/editor/SpecialCharPicker.vue'
 import About from './components/preference/about.vue'
@@ -412,6 +417,7 @@ function canApplyDanmakuVisibilityShortcut() {
     !store.screenRecordingMode &&
     !store.showCreationTools &&
     !store.showCharArtGenerator &&
+    !store.showAnimationBaker &&
     !store.showProjectManager &&
     !store.showTemplateManager &&
     !showBasExport.value &&
@@ -508,6 +514,15 @@ function showContextualHelp() {
     return
   }
 
+  if (store.showAnimationBaker) {
+    if (!help.isVisible) {
+      help.show('interface-animation-baker')
+    } else {
+      help.hide()
+    }
+    return
+  }
+
   if (store.showSpecialCharPicker) {
     if (!help.isVisible) {
       help.show('interface-special-chars')
@@ -594,7 +609,8 @@ async function handleKeyDown(e: KeyboardEvent) {
       !store.showCharArtGenerator &&
       !showBasExport.value &&
       !store.showSubtitleImporter &&
-      !store.showPreflightDialog
+      !store.showPreflightDialog &&
+      !store.showAnimationBaker
     ) {
       if (isTextEditingTarget(e.target) && e.target instanceof HTMLElement) {
         e.target.blur()
@@ -715,6 +731,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showCharArtGenerator = false
     store.showSubtitleImporter = false
     store.showPreflightDialog = false
+    store.showAnimationBaker = false
     help.hide()
     return
   }
@@ -723,6 +740,17 @@ async function handleKeyDown(e: KeyboardEvent) {
     e.preventDefault()
     store.showCharArtGenerator = !store.showCharArtGenerator
     store.showCreationTools = false
+    store.showAnimationBaker = false
+    store.showTemplateManager = false
+    help.hide()
+    return
+  }
+
+  if ((e.code === 'KeyB' || lowerKey === 'b') && isCtrl && !isAlt && !isShift && !store.screenRecordingMode && !store.showProjectManager) {
+    e.preventDefault()
+    store.showAnimationBaker = !store.showAnimationBaker
+    store.showCreationTools = false
+    store.showCharArtGenerator = false
     store.showTemplateManager = false
     store.showSubtitleImporter = false
     store.showPreflightDialog = false
@@ -785,6 +813,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     e.preventDefault()
     store.showCreationTools = !store.showCreationTools
     store.showCharArtGenerator = false
+    store.showAnimationBaker = false
     store.showTemplateManager = false
     store.showSubtitleImporter = false
     store.showPreflightDialog = false
@@ -799,6 +828,16 @@ async function handleKeyDown(e: KeyboardEvent) {
       return
     }
     store.showCharArtGenerator = false
+    return
+  }
+
+  if (e.code === 'Escape' && store.showAnimationBaker) {
+    e.preventDefault()
+    if (help.isVisible) {
+      help.hide()
+      return
+    }
+    store.showAnimationBaker = false
     return
   }
 
@@ -831,6 +870,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showProjectManager ||
     store.showTemplateManager ||
     store.showCharArtGenerator ||
+    store.showAnimationBaker ||
     showBasExport.value ||
     store.showSubtitleImporter ||
     store.showPreflightDialog ||
@@ -900,6 +940,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       playbackRateBeforeRecording.value = store.playbackRate
       store.showCreationTools = false
       store.showCharArtGenerator = false
+      store.showAnimationBaker = false
       store.showSpecialCharPicker = false
       showBasExport.value = false
       store.showSubtitleImporter = false
@@ -977,6 +1018,7 @@ watch(
     !store.screenRecordingMode &&
     !store.showCreationTools &&
     !store.showCharArtGenerator &&
+    !store.showAnimationBaker &&
     !store.showProjectManager &&
     !store.showTemplateManager &&
     !showBasExport.value &&

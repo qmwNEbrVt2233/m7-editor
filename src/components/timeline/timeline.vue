@@ -285,6 +285,7 @@ function isTimelineModalOpen(): boolean {
   return (
     store.showCreationTools ||
     store.showCharArtGenerator ||
+    store.showAnimationBaker ||
     store.showTemplateManager ||
     store.showSubtitleImporter ||
     store.showPreflightDialog ||
