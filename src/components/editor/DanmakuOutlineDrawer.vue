@@ -4,11 +4,11 @@
       v-if="visible"
       class="outline-drawer no-select"
       role="dialog"
-      aria-label="弹幕大纲与搜索抽屉"
+      aria-label="工程大纲与搜索抽屉"
     >
       <header class="drawer-header">
         <div class="header-left">
-          <span class="header-title">弹幕大纲</span>
+          <span class="header-title">工程大纲</span>
           <kbd class="shortcut-badge">Ctrl+F</kbd>
           <span class="count-summary">
             显示 {{ filteredRows.length }} / {{ store.danmakus.length }} 条 · 已选 {{ store.selectedCount }} 条
@@ -46,7 +46,7 @@
             type="button"
             class="close-btn"
             title="关闭 (Esc)"
-            aria-label="关闭弹幕大纲"
+            aria-label="关闭工程大纲"
             @click="emit('update:visible', false)"
           >
             ✕

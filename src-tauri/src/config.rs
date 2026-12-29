@@ -47,6 +47,44 @@ fn normalize_preview_renderer(value: &str) -> String {
     }
 }
 
+fn default_auto_save_interval() -> serde_json::Value {
+    serde_json::Value::from(60_u64)
+}
+
+fn normalize_auto_save_interval(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(s) => match s.trim() {
+            "off" | "0" => serde_json::Value::String("off".to_string()),
+            "30" => serde_json::Value::from(30_u64),
+            "60" => serde_json::Value::from(60_u64),
+            "180" => serde_json::Value::from(180_u64),
+            _ => default_auto_save_interval(),
+        },
+        serde_json::Value::Number(n) => {
+            if let Some(v) = n.as_u64() {
+                match v {
+                    0 => serde_json::Value::String("off".to_string()),
+                    30 | 60 | 180 => serde_json::Value::from(v),
+                    _ => default_auto_save_interval(),
+                }
+            } else if let Some(v) = n.as_f64() {
+                if v == 0.0 {
+                    serde_json::Value::String("off".to_string())
+                } else if v == 30.0 {
+                    serde_json::Value::from(30_u64)
+                } else if v == 180.0 {
+                    serde_json::Value::from(180_u64)
+                } else {
+                    default_auto_save_interval()
+                }
+            } else {
+                default_auto_save_interval()
+            }
+        }
+        _ => default_auto_save_interval(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GlobalSettings {
@@ -60,6 +98,8 @@ pub(crate) struct GlobalSettings {
     pub(crate) use_webgl_video_export: bool,
     #[serde(default = "default_preview_renderer")]
     pub(crate) preview_renderer: String,
+    #[serde(default = "default_auto_save_interval")]
+    pub(crate) auto_save_interval: serde_json::Value,
 }
 
 impl Default for GlobalSettings {
@@ -71,6 +111,7 @@ impl Default for GlobalSettings {
             replace_default_danmaku_with_template: false,
             use_webgl_video_export: true,
             preview_renderer: default_preview_renderer(),
+            auto_save_interval: default_auto_save_interval(),
         }
     }
 }
@@ -165,9 +206,12 @@ fn read_and_clean_app_config(path: &Path) -> Result<(AppConfig, bool), String> {
     let normalized_renderer = normalize_preview_renderer(&config.global_settings.preview_renderer);
     let renderer_changed = config.global_settings.preview_renderer != normalized_renderer;
     config.global_settings.preview_renderer = normalized_renderer;
+    let normalized_autosave = normalize_auto_save_interval(&config.global_settings.auto_save_interval);
+    let autosave_changed = config.global_settings.auto_save_interval != normalized_autosave;
+    config.global_settings.auto_save_interval = normalized_autosave;
     config.projects.sort();
     config.projects.dedup();
-    Ok((config, has_legacy_aggressive || renderer_changed))
+    Ok((config, has_legacy_aggressive || renderer_changed || autosave_changed))
 }
 
 fn load_app_config_unlocked(app: &AppHandle) -> Result<AppConfig, String> {
@@ -344,6 +388,7 @@ pub(crate) async fn update_global_settings(
             let mut config = load_app_config_unlocked(&app)?;
             let mut normalized = settings;
             normalized.preview_renderer = normalize_preview_renderer(&normalized.preview_renderer);
+            normalized.auto_save_interval = normalize_auto_save_interval(&normalized.auto_save_interval);
             config.global_settings = normalized;
             save_app_config_unlocked(&app, &config)
         })
@@ -387,20 +432,28 @@ mod tests {
         let parsed: GlobalSettings = serde_json::from_str(legacy_json).unwrap();
         assert!(parsed.use_webgl_video_export);
         assert_eq!(parsed.preview_renderer, "webgl");
+        assert_eq!(parsed.auto_save_interval, serde_json::json!(60));
         let reserialized = serde_json::to_value(&parsed).unwrap();
         assert!(reserialized.get("aggressiveOptimization").is_none());
         assert_eq!(reserialized.get("previewRenderer").and_then(|v| v.as_str()), Some("webgl"));
+        assert_eq!(reserialized.get("autoSaveInterval").and_then(|v| v.as_u64()), Some(60));
 
         let disabled_json = r#"{
             "playheadStepMs": 16.666667,
             "danmakuDuration": { "mode": "ms", "value": 5000 },
             "aggressiveOptimization": false,
             "useWebglVideoExport": false,
-            "previewRenderer": "dom"
+            "previewRenderer": "dom",
+            "autoSaveInterval": "off"
         }"#;
         let disabled: GlobalSettings = serde_json::from_str(disabled_json).unwrap();
         assert!(!disabled.use_webgl_video_export);
         assert_eq!(disabled.preview_renderer, "dom");
+        assert_eq!(disabled.auto_save_interval, serde_json::json!("off"));
+        assert_eq!(normalize_auto_save_interval(&serde_json::json!(0)), serde_json::json!("off"));
+        assert_eq!(normalize_auto_save_interval(&serde_json::json!("30")), serde_json::json!(30));
+        assert_eq!(normalize_auto_save_interval(&serde_json::json!(180)), serde_json::json!(180));
+        assert_eq!(normalize_auto_save_interval(&serde_json::json!("invalid")), serde_json::json!(60));
     }
 
     #[test]

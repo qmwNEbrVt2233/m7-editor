@@ -8,13 +8,25 @@
       <div class="help-sidebar no-select">
         <div class="help-sidebar-title">使用文档</div>
         <div class="help-sidebar-search">
-          <input
-            v-model="sectionSearch"
-            type="text"
-            class="help-search-input"
-            placeholder="搜索文档..."
-            aria-label="搜索文档章节"
-          />
+          <div class="help-search-wrap">
+            <input
+              v-model="sectionSearch"
+              type="text"
+              class="help-search-input"
+              placeholder="搜索标题或文章内容..."
+              aria-label="搜索文档标题或文章内容"
+            />
+            <button
+              v-if="sectionSearch"
+              type="button"
+              class="help-search-clear"
+              title="清除搜索"
+              aria-label="清除搜索"
+              @click="sectionSearch = ''"
+            >
+              ×
+            </button>
+          </div>
         </div>
         <div class="help-sidebar-option help-scrollbar">
           <div v-if="filteredDocSections.length === 0" class="help-nav-empty">
@@ -94,29 +106,107 @@ const sectionSearch = ref('')
 const helpContentRef = ref<HTMLElement | null>(null)
 const visibleDocSections = computed(() => filterVisibleDocSections(docSections))
 
-function filterDocSectionsByQuery(sections: DocSection[], query: string): DocSection[] {
-  if (!query) return sections
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&amp;/gi, '&')
+}
+
+function stripHtmlToPlainText(html: string): string {
+  if (!html) return ''
+  const withBreaks = html.replace(/<(?:br\s*\/?|\/(?:p|li|tr|td|th|h[1-6]|div|subtitle))>/gi, ' ')
+  const noTags = withBreaks.replace(/<[^>]+>/g, '')
+  return decodeHtmlEntities(noTags).replace(/\s+/g, ' ').trim().toLocaleLowerCase()
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function highlightHtmlText(html: string, tokens: string[]): string {
+  if (!html || tokens.length === 0) return html
+  const uniqueTokens = Array.from(new Set(tokens.filter(Boolean))).sort((a, b) => b.length - a.length)
+  if (uniqueTokens.length === 0) return html
+  const pattern = new RegExp(`(${uniqueTokens.map(escapeRegExp).join('|')})`, 'gi')
+  return html
+    .split(/(<[^>]+>|&[a-zA-Z0-9#]+;)/g)
+    .map((part) => {
+      if (!part || part.startsWith('<') || (part.startsWith('&') && part.endsWith(';'))) {
+        return part
+      }
+      return part.replace(pattern, '<mark class="help-search-mark">$1</mark>')
+    })
+    .join('')
+}
+
+const searchTokens = computed(() =>
+  sectionSearch.value
+    .trim()
+    .toLocaleLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+)
+
+const sectionPlainTextIndex = computed<Record<string, string>>(() => {
+  const contents = sectionContents.value
+  const index: Record<string, string> = {}
+  for (const [id, html] of Object.entries(contents)) {
+    index[id] = stripHtmlToPlainText(html)
+  }
+  return index
+})
+
+function sectionMatchesTokens(section: DocSection, tokens: string[]): boolean {
+  const titleText = section.title.toLocaleLowerCase()
+  const bodyText = sectionPlainTextIndex.value[section.id] || ''
+  const combined = `${titleText} ${bodyText}`
+  return tokens.every((tok) => combined.includes(tok))
+}
+
+function filterDocSectionsByQuery(sections: DocSection[], tokens: string[]): DocSection[] {
+  if (tokens.length === 0) return sections
   const matched: DocSection[] = []
   for (const section of sections) {
-    const titleMatches = section.title.toLocaleLowerCase().includes(query)
-    if (titleMatches) {
-      matched.push(section)
-      continue
-    }
+    const selfMatches = sectionMatchesTokens(section, tokens)
     if (section.children) {
-      const children = filterDocSectionsByQuery(section.children, query)
-      if (children.length > 0) {
-        matched.push({ ...section, children })
+      const matchedChildren = filterDocSectionsByQuery(section.children, tokens)
+      if (matchedChildren.length > 0) {
+        matched.push({ ...section, children: matchedChildren })
+      } else if (selfMatches) {
+        matched.push(section)
       }
+    } else if (selfMatches) {
+      matched.push(section)
     }
   }
   return matched
 }
 
 const filteredDocSections = computed(() => {
-  const query = sectionSearch.value.trim().toLocaleLowerCase()
-  return filterDocSectionsByQuery(visibleDocSections.value, query)
+  return filterDocSectionsByQuery(visibleDocSections.value, searchTokens.value)
 })
+
+function collectSectionIds(sections: DocSection[], out: Set<string>) {
+  for (const section of sections) {
+    out.add(section.id)
+    if (section.children) collectSectionIds(section.children, out)
+  }
+}
+
+function findFirstMatchableId(sections: DocSection[]): string | null {
+  for (const section of sections) {
+    if (sectionContents.value[section.id]) return section.id
+    if (section.children) {
+      const nested = findFirstMatchableId(section.children)
+      if (nested) return nested
+    }
+  }
+  return null
+}
 
 const sectionContents = computed<Record<string, string>>(() => ({
   'about': `
@@ -354,8 +444,9 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li><strong>导出 XML</strong>：直接打开设置面板的「XML 导出与体检」页签（<kbd>Ctrl + Shift + K</kbd>），配置比例导出 / +50ms 并完成规范体检后一键导出</li>
       <li><strong>导出视频</strong></li>
       <li><strong>更多 ▾</strong>：导入字幕/工程（<kbd>Ctrl + Shift + I</kbd>）、导出 BAS（<kbd>Ctrl + Shift + B</kbd>）、以及单文件模式下的工程/XML 导入与本地缓存操作</li>
-      <li><strong>高频工具</strong>：动画烘焙器（<kbd>Ctrl + B</kbd>）、历史快照（<kbd>Ctrl + Shift + H</kbd>）、弹幕大纲（<kbd>Ctrl + F</kbd>）</li>
+      <li><strong>工具 ▾</strong>：汇总全部独立窗口工具——高级创建工具（<kbd>Ctrl + ;</kbd>）、字符字/字符画生成器（<kbd>Ctrl + '</kbd>）、动画烘焙器（<kbd>Ctrl + B</kbd>）、弹幕模板管理器（<kbd>'</kbd>）、特殊字符输入面板（<kbd>Ctrl + /</kbd>）、历史快照面板（<kbd>Ctrl + Shift + H</kbd>）、工程大纲（<kbd>Ctrl + F</kbd>）与工程管理（<kbd>\`</kbd>）</li>
       <li><strong>⚙ 设置</strong>（<kbd>Ctrl + ,</kbd>）：打开独立的分栏设置面板（常规与编辑、播放器与渲染、时间轴与辅助、XML 导出与体检）</li>
+      <li><strong>快捷键搜索</strong>：悬停左上角 Logo 呼出快捷键浮层，支持实时关键词搜索与过滤</li>
     </ul>
   `,
 
@@ -380,7 +471,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <ul><li>设置轨道数量，此选项影响自动分配层级的上限</li></ul>
     <p>自动保存间隔</p>
     <ul><li>仅当工作区存在未保存更改时按设定间隔将恢复快照写入浏览器 IndexedDB（不可用时自动回退至 localStorage）；显式保存或导出工程后自动清除，并在异常退出后重新进入编辑器时弹出非阻塞恢复横幅</li></ul>
-    <p>播放头移动步长、新建弹幕生存时间和预览渲染模式等会自动保存为全局设置；应用中保存在文档目录的应用配置，网页版保存在浏览器本地存储。</p>
+    <p>播放头移动步长、新建弹幕生存时间、预览渲染模式和自动保存间隔等会自动保存为全局设置；应用中保存在应用配置目录的 <code>config.json</code>，网页版保存在浏览器本地存储。</p>
   `,
 
   'interface-player': `
@@ -432,7 +523,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
 
   'interface-assistant': `
     <subtitle>时间轴与辅助（设置面板）</subtitle>
-    <p>在设置面板（<kbd>Ctrl + ,</kbd>）的「时间轴与辅助」页签中可统一配置音频可视化、BPM 节拍、A-B 循环与标记管理；动画烘焙器、历史快照与弹幕大纲直接位于顶边栏快捷按钮区：</p>
+    <p>在设置面板（<kbd>Ctrl + ,</kbd>）的「时间轴与辅助」页签中可统一配置音频可视化、BPM 节拍、A-B 循环与标记管理；动画烘焙器、历史快照与工程大纲直接位于顶边栏快捷按钮区：</p>
     <table class="help-table">
       <thead><tr><th>功能</th><th>默认值</th></tr></thead>
       <tbody>
@@ -453,8 +544,8 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li>勾选<strong>显示频谱图</strong>或<strong>显示音频波形</strong>后，在轨道背景中渲染音频频谱/时域波形（二者可共存并分别自定义颜色）</li>
       <li>同页提供完整的 <strong>BPM 节拍网格（含 Tap 测速）</strong>、<strong>A-B 循环播放</strong> 与 <strong>时间轴标记列表</strong> 管理；BPM 或 A-B 循环开启时，顶边栏设置按钮旁会显示快捷状态胶囊</li>
     </ul>
-    <p>动画烘焙器（<kbd>Ctrl + B</kbd>）、历史快照（<kbd>Ctrl + Shift + H</kbd>）与弹幕大纲（<kbd>Ctrl + F</kbd>）</p>
-    <ul><li>位于顶边栏工具快捷区，点击即可快速打开</li></ul>
+    <p>独立窗口工具统一入口</p>
+    <ul><li>顶边栏「工具 ▾」下拉菜单集中收纳高级创建工具、字符字/字符画生成器、动画烘焙器、弹幕模板管理器、特殊字符输入面板、历史快照面板、工程大纲与工程管理</li></ul>
   `,
 
   'interface-editor': `
@@ -721,8 +812,8 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <p>时间轴左侧提供可折叠的轨道管理栏，与虚拟滚动轨道严格行对齐：</p>
     <ul>
       <li><strong>轨道命名与标记色</strong>：默认显示 <code>L1</code>、<code>L2</code>…，<strong>双击轨道名</strong>可内联重命名；点击左侧小圆点可为轨道分配颜色标记。</li>
-      <li><strong>隐藏（隐）与独奏（独）</strong>：实时作用于 <strong>WebGL2 与 DOM 预览渲染</strong>。若任意轨道开启「独奏」，则仅渲染开启独奏且未隐藏的轨道；否则渲染全部未隐藏轨道。<em>注意：隐藏/独奏仅影响实时预览，不会过滤 XML 导出。</em></li>
-      <li><strong>锁定（锁）</strong>：已锁定轨道在时间轴上以斜纹与虚线边框标识；拖动、缩放、层移、编辑或删除锁定轨道上的弹幕会被拦截并给出清晰提示，单击锁定弹幕仅选中而不会误拖动。</li>
+      <li><strong>隐藏与独奏</strong>：通过轨道栏的眼睛/耳机图标切换，实时作用于 <strong>WebGL2 与 DOM 预览渲染</strong>。若任意轨道开启「独奏」，则仅渲染开启独奏且未隐藏的轨道；否则渲染全部未隐藏轨道。<em>注意：隐藏/独奏仅影响实时预览，不会过滤 XML 导出。</em></li>
+      <li><strong>锁定</strong>：通过轨道栏的锁形图标切换，已锁定轨道在时间轴上以斜纹与虚线边框标识；拖动、缩放、层移、编辑或删除锁定轨道上的弹幕会被拦截并给出清晰提示，单击锁定弹幕仅选中而不会误拖动。</li>
       <li><strong>顶栏一键复位</strong>：轨道栏顶部提供折叠按钮以及「取消全部隐藏」「取消全部独奏」「取消全部锁定」快捷开关。</li>
     </ul>
 
@@ -731,31 +822,32 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li><strong>创建编组</strong>：选中至少 2 条弹幕后按 <kbd>Ctrl + G</kbd> 创建逻辑编组并自动分配区分色；若弹幕原属其他编组会自动迁出并保持结构整洁。</li>
       <li><strong>取消编组</strong>：选中已编组弹幕按 <kbd>Ctrl + Shift + G</kbd> 移出或解散编组。</li>
       <li><strong>时间轴联动选择</strong>：已编组弹幕顶部带有组色标识条；单击任意成员自动选中整组，按住 <kbd>Alt</kbd> 单击可单独选中该条成员。</li>
+      <li><strong>派生操作继承</strong>：对已编组弹幕执行<strong>行分隔 / 字分隔 / 时间分割</strong>或<strong>描边工具</strong>时，新生成的派生弹幕会自动加入源弹幕所在的编组。</li>
       <li><strong>自动清理</strong>：删除弹幕时自动从编组中清理已失效 ID，成员不足 2 条的空/单条编组自动解散。</li>
-      <li><strong>快捷管理</strong>：可在编辑面板顶部或弹幕大纲抽屉中直接重命名编组、切换组色、全选整组或解散编组。</li>
+      <li><strong>快捷管理</strong>：可在编辑面板顶部或工程大纲抽屉中直接重命名编组、切换组色、全选整组或解散编组。</li>
     </ul>
 
     <h3>自动保存与崩溃恢复</h3>
     <ul>
-      <li>在顶边栏「配置」菜单中可设定自动保存间隔（默认 <code>60 秒</code>，支持 <code>关闭 / 30s / 60s / 180s</code>），并实时显示上次自动保存时间。</li>
+      <li>在设置面板（<kbd>Ctrl + ,</kbd>）的「常规与编辑」中可设定自动保存间隔（默认 <code>60 秒</code>，支持 <code>关闭 / 30s / 60s / 180s</code>），该选项自动持久化到全局设置，并实时显示上次自动保存时间。</li>
       <li>仅当工作区存在未保存更改时，才会将轻量恢复快照写入浏览器 <code>IndexedDB</code>（不可用时自动回退到 <code>localStorage</code>）。</li>
       <li>用户显式保存工程或导出工程 JSON 后，恢复快照会自动清除；若发生意外关闭，下次进入应用时顶部会弹出非阻塞恢复横幅，可选择<strong>恢复上次未保存进度</strong>或<strong>忽略并清除</strong>。</li>
     </ul>
   `,
 
   'interface-history-outline': `
-    <subtitle>历史快照与弹幕大纲</subtitle>
+    <subtitle>历史快照与工程大纲</subtitle>
 
     <h3 style="margin-top: 0;">可视化历史快照面板（Ctrl + Shift + H）</h3>
     <ul>
-      <li>通过顶边栏「辅助 → 历史快照」或快捷键 <kbd>Ctrl + Shift + H</kbd> 打开，<kbd>Escape</kbd> 关闭。</li>
+      <li>通过顶边栏「工具 → 历史快照面板」或快捷键 <kbd>Ctrl + Shift + H</kbd> 打开，<kbd>Escape</kbd> 关闭。</li>
       <li>按时间顺序列出完整增量快照栈，展示序号、操作描述、相对时间与时钟时间，以及变更摘要徽章（<code>+N 新增</code> / <code>~M 修改</code> / <code>-K 删除</code>）。</li>
       <li>面板内提供<strong>撤销</strong>、<strong>重做</strong>与排序方向切换按钮；<strong>点击任意历史快照即可直接跳转到该状态</strong>，同时保持增量 diff 基准完整，后续继续编辑会自动创建新分支。</li>
     </ul>
 
-    <h3>弹幕大纲与搜索抽屉（Ctrl + F）</h3>
+    <h3>工程大纲与搜索抽屉（Ctrl + F）</h3>
     <ul>
-      <li>通过顶边栏「辅助 → 弹幕大纲」或快捷键 <kbd>Ctrl + F</kbd> 打开，<kbd>Escape</kbd> 关闭。</li>
+      <li>通过顶边栏「工具 → 工程大纲」或快捷键 <kbd>Ctrl + F</kbd> 打开，<kbd>Escape</kbd> 关闭。</li>
       <li>采用虚拟滚动表格高速展示全部弹幕的 ID、轨道（含自定义名与锁/隐标记）、编组色点、开始时间、时长、文本、字号、颜色与起止坐标（<code>S → E</code>）。</li>
       <li><strong>即时搜索与筛选</strong>：支持普通文本与正则表达式（<code>.*</code>）检索，支持按轨道、按编组（或未编组）以及「仅可见轨道」组合筛选。</li>
       <li><strong>多列排序与联动定位</strong>：点击表头可按 ID、开始时间、轨道、时长、字号、文本升/降序排列；点击行自动选中弹幕并将播放头跳转至其开始时间（<kbd>Ctrl + 点击</kbd> 切换多选）。</li>
@@ -967,7 +1059,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <subtitle>工程 JSON</subtitle>
 
     <p>工程文件内部结构：</p>
-    <kbd style="display: block; max-width: 270px">{
+    <kbd style="display: block; max-width: 500px">{
   meta: {
     version: string,
     createdAt: number
@@ -1151,9 +1243,9 @@ const sectionContents = computed<Record<string, string>>(() => ({
 
     <h3>检测规则</h3>
     <ul>
-      <li><strong>错误级</strong>：文本超出 B 站 M7 <code>255</code> 个 UTF-16 字符硬上限、生存时间 ≤ 0ms、字号超出 <code>10~127</code> 规范区间、开启「XML 按百分比导出」时坐标超出当前画布（导出将被强制截断为 <code>0.999</code>）</li>
-      <li><strong>警告级</strong>：不可见废弹幕（起止透明度均为 0）、空文本/纯空白弹幕、纯黑 <code>#000000</code>（十进制为 0，B 站存在特殊处理，建议改为 <code>#000001</code>）、运动时间 + 延迟超过生存时间（位移被截断）、坐标越界、完全重复弹幕、同屏弹幕峰值超过告警阈值</li>
-      <li><strong>提示级</strong>：行尾冗余空格/制表符（浪费 255 字符上限）、静止弹幕运动时长溢出、以及非跨平台本地冷门字体</li>
+      <li><strong>错误级</strong>：文本超出 B 站 M7 <code>255</code> 个 UTF-16 字符硬上限、生存时间 ≤ 0ms、字号超出 <code>10~127</code> 规范区间、<strong>坐标包含负值且未开启「允许负值」</strong>、以及<strong>开启「XML 按百分比导出」时坐标超出当前画布</strong>（导出将被强制截断为 <code>0.999</code>；未勾选百分比导出时不报错）</li>
+      <li><strong>警告级</strong>：不可见废弹幕（起止透明度均为 0）、空文本/纯空白弹幕、运动时间 + 延迟超过生存时间（位移被截断）、完全重复弹幕、同屏弹幕峰值超过告警阈值</li>
+      <li><strong>提示级</strong>：<strong>已开启「允许负值」时的负值坐标</strong>、行尾冗余空格/制表符（浪费 255 字符上限）、静止弹幕运动时长溢出、以及非跨平台本地冷门字体</li>
     </ul>
 
     <h3>同屏密度热力图与时间轴联动</h3>
@@ -1166,7 +1258,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <h3>字体兼容性清单与一键安全修复</h3>
     <ul>
       <li><strong>字体盘点</strong>：统计工程中所有字体的使用数量与占比，自动区分「跨平台常见」「单平台常见」「本地冷门」三级，点击即可全选对应字体的弹幕以便批量替换</li>
-      <li><strong>一键安全自动修复</strong>：提供 5 项安全批量修复（纯黑 <code>#000000 → #000001</code>、清理不可见/空文本废弹幕、裁剪行尾空格、去重完全重复弹幕、修正越界字号至 <code>10~127</code>），每项修复均生成单条可撤销历史快照，可随时 <kbd>Ctrl + Z</kbd> 还原</li>
+      <li><strong>一键安全自动修复</strong>：提供 4 项安全批量修复（清理不可见/空文本废弹幕、裁剪行尾空格、去重完全重复弹幕、修正越界字号至 <code>10~127</code>），每项修复均生成单条可撤销历史快照，可随时 <kbd>Ctrl + Z</kbd> 还原</li>
     </ul>
   `,
 
@@ -1282,7 +1374,20 @@ const currentTitle = computed(() => {
 })
 
 const currentBody = computed(() => {
-  return currentContent.value.replace(/<subtitle>.*?<\/subtitle>/, '')
+  const rawBody = currentContent.value.replace(/<subtitle>.*?<\/subtitle>/, '')
+  return searchTokens.value.length > 0 ? highlightHtmlText(rawBody, searchTokens.value) : rawBody
+})
+
+watch(filteredDocSections, (sections) => {
+  if (searchTokens.value.length === 0 || sections.length === 0) return
+  const matchedIds = new Set<string>()
+  collectSectionIds(sections, matchedIds)
+  if (!matchedIds.has(help.activeSection)) {
+    const firstId = findFirstMatchableId(sections)
+    if (firstId) {
+      help.handleSectionClick(firstId)
+    }
+  }
 })
 
 watch(
@@ -1313,7 +1418,7 @@ watch(
 }
 
 .help-modal-container {
-  background: rgb(69, 69, 69);
+  background: rgb(60, 60, 60);
   border-radius: 10px;
   border: 1px solid #333;
   width: 75%;
@@ -1329,7 +1434,7 @@ watch(
   position: absolute;
   top: 10px;
   right: 14px;
-  background: #454545;
+  background: transparent;
   border: none;
   color: #aaa;
   font-size: 20px;
@@ -1374,10 +1479,16 @@ watch(
   border-bottom: 1px solid #444;
 }
 
+.help-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
 .help-search-input {
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 8px;
+  padding: 6px 24px 6px 8px;
   border: 1px solid #525252;
   border-radius: 4px;
   background: #2f2f32;
@@ -1388,6 +1499,33 @@ watch(
 
 .help-search-input:focus {
   border-color: #64b5f6;
+}
+
+.help-search-clear {
+  position: absolute;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: #a0a0a0;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.help-search-clear:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.help-content :deep(.help-search-mark) {
+  background: rgba(255, 193, 7, 0.34);
+  color: #fff8e1;
+  padding: 0 2px;
+  border-radius: 2px;
 }
 
 .help-sidebar-option {
@@ -1483,7 +1621,7 @@ watch(
   font-weight: 600;
   color: #e8e8e8;
   border-bottom: 1px solid #555;
-  background: rgb(69, 69, 69);
+  background: rgb(60, 60, 60);
 }
 
 .help-content {

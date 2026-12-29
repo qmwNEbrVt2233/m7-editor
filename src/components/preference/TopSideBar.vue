@@ -11,139 +11,61 @@
       ><img src="/favicon.svg" width="32" height="32" alt="logo"></a>
     </div>
 
-    <div v-show="showShortcuts" class="shortcuts-tooltip have-scrollbar" @mouseenter="showShortcutsNow" @mouseleave="hideShortcutsWithDelay">
+    <div
+      v-show="showShortcuts"
+      class="shortcuts-tooltip have-scrollbar"
+      @mouseenter="onShortcutsMouseEnter"
+      @mouseleave="onShortcutsMouseLeave"
+      @mousedown.stop
+    >
       <div class="shortcuts-content">
-        <h3>快捷键</h3>
-
-        <div class="shortcuts-section">
-          <h4>工程与页面</h4>
-          <table class="shortcuts-table">
-            <tbody>
-              <tr><td>H（短按）</td><td>打开 / 关闭当前上下文帮助</td></tr>
-              <tr><td>H（按住）</td><td>临时隐藏选中弹幕；松开恢复</td></tr>
-              <tr><td>Shift + H（按住）</td><td>仅显示选中弹幕；松开恢复</td></tr>
-              <tr><td>Space</td><td>播放 / 暂停</td></tr>
-              <tr><td>`</td><td>开启 / 关闭 工程管理</td></tr>
-              <tr><td>'</td><td>打开 / 关闭 弹幕模板</td></tr>
-              <tr><td>Ctrl + '</td><td>打开 / 关闭 字符字 / 字符画生成器</td></tr>
-              <tr><td>Ctrl + B</td><td>打开 / 关闭 动画烘焙器</td></tr>
-              <tr><td>Ctrl + /</td><td>打开 / 关闭 特殊字符输入面板（输入框内可用）</td></tr>
-              <tr><td>Ctrl + ,</td><td>打开 / 关闭 设置面板</td></tr>
-              <tr><td>Ctrl + Shift + K</td><td>打开 / 关闭 XML 导出与发送前体检（设置面板）</td></tr>
-              <tr><td>Ctrl + Shift + B</td><td>打开 / 关闭 M7 → BAS 高级弹幕导出面板</td></tr>
-              <tr><td>Ctrl + Shift + I</td><td>打开 / 关闭 字幕 / 工程导入（SRT / LRC / ASS / EXO）</td></tr>
-              <tr><td>Ctrl + Shift + H</td><td>打开 / 关闭 历史快照面板</td></tr>
-              <tr><td>Ctrl + F</td><td>打开 / 聚焦 弹幕大纲与搜索抽屉</td></tr>
-              <tr><td>Ctrl + S</td><td>{{ store.projectMode === 'folder' ? (nativeRuntime ? '保存文件夹工程' : '保存本地工程') : '导出工程 JSON' }}</td></tr>
-              <tr v-if="nativeRuntime && store.projectMode === 'folder'"><td>Ctrl + Alt + S</td><td>保存并备份文件夹工程</td></tr>
-              <tr v-if="store.projectMode === 'single'"><td>Ctrl + D</td><td>保存工程到本地缓存</td></tr>
-              <tr v-if="store.projectMode === 'single'"><td>Ctrl + Delete</td><td>清空本地缓存工程</td></tr>
-              <tr><td>Ctrl + Shift + Delete</td><td>清空所有缓存</td></tr>
-              <tr><td>Shift + Tab</td><td>手动刷新渲染缓存</td></tr>
-              <tr><td>Ctrl + Alt + Space</td><td>开启录屏模式</td></tr>
-              <tr><td>Escape</td><td>关闭录屏模式 / 弹窗</td></tr>
-              <tr><td>Ctrl + Shift + R</td><td>刷新界面</td></tr>
-            </tbody>
-          </table>
+        <div class="shortcuts-header">
+          <h3>快捷键</h3>
+          <div class="shortcuts-search-wrap">
+            <input
+              ref="shortcutSearchInputRef"
+              v-model="shortcutSearchQuery"
+              type="text"
+              class="shortcuts-search-input"
+              placeholder="搜索快捷键或功能..."
+              aria-label="搜索快捷键"
+              @focus="onShortcutSearchFocus"
+              @blur="onShortcutSearchBlur"
+              @keydown.esc.stop.prevent="onShortcutSearchEsc"
+            />
+            <button
+              v-if="shortcutSearchQuery"
+              type="button"
+              class="shortcuts-search-clear"
+              title="清除搜索"
+              aria-label="清除搜索"
+              @mousedown.prevent
+              @click="shortcutSearchQuery = ''"
+            >
+              ×
+            </button>
+          </div>
+          <span v-if="shortcutSearchQuery.trim()" class="shortcuts-match-count">
+            {{ totalFilteredShortcuts }} 项
+          </span>
         </div>
 
-        <div class="shortcuts-section">
-          <h4>弹幕编辑</h4>
-          <table class="shortcuts-table">
-            <tbody>
-              <tr><td>;</td><td>在当前播放头创建一条新弹幕</td></tr>
-              <tr><td>Delete</td><td>删除当前选中的弹幕</td></tr>
-              <tr><td>Ctrl + C</td><td>复制选中的弹幕</td></tr>
-              <tr><td>Ctrl + Alt + C</td><td>复制当前帧的弹幕，保留当前状态</td></tr>
-              <tr><td>Ctrl + V</td><td>粘贴弹幕</td></tr>
-              <tr><td>Ctrl + A</td><td>全选弹幕</td></tr>
-              <tr><td>Ctrl + R</td><td>反选弹幕</td></tr>
-              <tr><td>Ctrl + Backspace</td><td>清空选择状态</td></tr>
-              <tr><td>Ctrl + G</td><td>将选中弹幕编组（≥ 2 条）</td></tr>
-              <tr><td>Ctrl + Shift + G</td><td>取消选中弹幕编组</td></tr>
-              <tr><td>Alt + Click</td><td>在时间轴中单独选中编组内的单条弹幕</td></tr>
-              <tr><td>Ctrl + Z</td><td>撤销</td></tr>
-              <tr><td>Ctrl + Y</td><td>重做</td></tr>
-              <tr><td>[</td><td>将播放头移动到弹幕的开始位置</td></tr>
-              <tr><td>]</td><td>将播放头移动到弹幕的结束位置</td></tr>
-              <tr><td>Shift + Enter</td><td>编辑文本字段时换行</td></tr>
-              <tr><td>Enter</td><td>将弹幕数据写入</td></tr>
-              <tr><td>0</td><td>切换SEB应用范围</td></tr>
-              <tr><td>1</td><td>拾取定位工具</td></tr>
-              <tr><td>2</td><td>垂直居中工具</td></tr>
-              <tr><td>3</td><td>水平居中工具</td></tr>
-              <tr><td>4</td><td>水平镜像工具</td></tr>
-              <tr><td>5</td><td>垂直镜像工具</td></tr>
-              <tr><td>6</td><td>互换结束与起始坐标工具</td></tr>
-              <tr><td>7</td><td>z轴旋转计算工具</td></tr>
-              <tr><td>8</td><td>行分隔工具</td></tr>
-              <tr><td>9</td><td>字分隔工具</td></tr>
-              <tr><td>\</td><td>时间分割工具</td></tr>
-              <tr><td>/</td><td>展开高级工具面板</td></tr>
-              <tr><td>Ctrl + ArrowDown</td><td>将起始坐标应用至结束坐标</td></tr>
-              <tr><td>Ctrl + ArrowUp</td><td>将结束坐标应用至起始坐标</td></tr>
-            </tbody>
-          </table>
+        <div v-if="filteredShortcutSections.length === 0" class="shortcuts-empty">
+          未找到匹配「{{ shortcutSearchQuery.trim() }}」的快捷键
         </div>
 
-        <div class="shortcuts-section">
-          <h4>时间轴与播放头</h4>
+        <div
+          v-for="section in filteredShortcutSections"
+          :key="section.title"
+          class="shortcuts-section"
+        >
+          <h4>{{ section.title }}</h4>
           <table class="shortcuts-table">
             <tbody>
-              <tr><td>Ctrl + Drag / Click</td><td>多选弹幕</td></tr>
-              <tr><td>ArrowLeft</td><td>按步长向左移动播放头</td></tr>
-              <tr><td>ArrowRight</td><td>按步长向右移动播放头</td></tr>
-              <tr><td>ArrowUp</td><td>向上移动视图，若有选中的弹幕则将其layer-1</td></tr>
-              <tr><td>ArrowDown</td><td>向下移动视图，若有选中的弹幕则将其layer+1</td></tr>
-              <tr><td>Ctrl + ArrowLeft</td><td>向左平移时间轴一半视图</td></tr>
-              <tr><td>Ctrl + ArrowRight</td><td>向右平移时间轴一半视图</td></tr>
-              <tr><td>Ctrl + Alt + ArrowLeft</td><td>向左平移时间轴 30 秒</td></tr>
-              <tr><td>Ctrl + Alt + ArrowRight</td><td>向右平移时间轴 30 秒</td></tr>
-              <tr><td>Ctrl + - / Alt + 滚轮</td><td>缩小时间轴视图</td></tr>
-              <tr><td>Ctrl + = / Alt + 滚轮</td><td>放大时间轴视图</td></tr>
-              <tr><td>M</td><td>在播放头添加标记（50ms 内已有标记则打开编辑）</td></tr>
-              <tr><td>, / .</td><td>跳转到上一个 / 下一个时间轴标记</td></tr>
-              <tr><td>G</td><td>开启 / 关闭 BPM 节拍网格</td></tr>
-              <tr><td>Shift + I / Shift + O</td><td>将当前播放头设为 A-B 循环起点 A / 终点 B</td></tr>
-              <tr><td>L</td><td>开启 / 关闭 A-B 循环播放</td></tr>
-              <tr><td>I</td><td>切换选中弹幕时是否高亮弹幕块背景</td></tr>
-              <tr><td>O</td><td>切换时间轴轨道透明度</td></tr>
-              <tr><td>P</td><td>按下时隐藏轨道</td></tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div class="shortcuts-section">
-          <h4>高级创建工具</h4>
-          <table class="shortcuts-table">
-            <tbody>
-              <tr><td>Ctrl + ;</td><td>唤出高级创建工具</td></tr>
-              <tr><td>Delete</td><td>删除当前选中的预设</td></tr>
-              <tr><td>0</td><td>高级创建工具创建</td></tr>
-              <tr><td>1</td><td>高级创建工具面板写入</td></tr>
-              <tr><td>2</td><td>解析剪贴板中的弹幕并对应到高级创建工具面板起始参数</td></tr>
-              <tr><td>3</td><td>解析剪贴板中的弹幕并对应到高级创建工具面板结束参数</td></tr>
-              <tr><td>4</td><td>交换高级创建工具面板起始&结束参数</td></tr>
-              <tr><td>5</td><td>切换是否在创建后自动关闭面板</td></tr>
-              <tr><td>6</td><td>清空预设列表</td></tr>
-              <tr><td>7</td><td>切换高级创建工具面板写入模式</td></tr>
-              <tr><td>8</td><td>切换是否使用表达式</td></tr>
-              <tr><td>9</td><td>重置高级创建工具面板</td></tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div class="shortcuts-section">
-          <h4>弹幕模板管理器</h4>
-          <table class="shortcuts-table">
-            <tbody>
-              <tr><td>'</td><td>打开 / 关闭弹幕模板管理器</td></tr>
-              <tr><td>C</td><td>从选中弹幕创建模板</td></tr>
-              <tr><td>R</td><td>刷新模板列表</td></tr>
-              <tr><td>Delete</td><td>删除选中的模板</td></tr>
-              <tr><td>Enter</td><td>插入选中的模板</td></tr>
-              <tr><td>S</td><td>保存当前模板</td></tr>
-              <tr><td>Escape</td><td>关闭模板管理器</td></tr>
+              <tr v-for="(item, idx) in section.items" :key="`${section.title}-${idx}`">
+                <td>{{ item.keys }}</td>
+                <td>{{ item.desc }}</td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -182,19 +104,31 @@
         <button
           type="button"
           class="btn"
-          :class="{ 'btn-open': showMoreFileMenu }"
+          :class="{ 'btn-open': activeDropdown === 'more' }"
           title="更多导入、导出与缓存操作"
-          @click="toggleMoreFileMenu($event)"
+          @click="toggleDropdown('more', $event)"
         >
-          更多 ▾
+          <span style="margin-right: 10px;">更多</span>
+          <span>
+            <svg v-if="activeDropdown !== 'more'" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272.59 177.2" style="width: 10px; height: 10px;">
+              <path
+              style="fill: #fff; stroke: #D4D4D4; stroke-miterlimit: 10; stroke-width: 31px;"
+              d="M134.46,133.04L31.8,17.79s-9.12-2.85-13.67,1.44c-4.55,4.29-1.81,14.49-1.81,14.49l104.44,119.59s8.6,8.39,13.13,8.39c4.53,0,12.14-9.14,12.14-9.14l110.56-122.42s2.31-9.77-3.09-13.5c-4.85-3.34-13.88,1.7-13.88,1.7l-105.17,114.7Z"/>
+            </svg>
+            <svg v-if="activeDropdown === 'more'" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272.59 177.2" style="width: 10px; height: 10px;">
+              <path
+              style="fill: #fff; stroke: #D4D4D4; stroke-miterlimit: 10; stroke-width: 31px;"
+              d="M134.46,44.15L31.8,159.41s-9.12,2.85-13.67-1.44c-4.55-4.29-1.81-14.49-1.81-14.49L120.76,23.89s8.6-8.39,13.13-8.39c4.53,0,12.14,9.14,12.14,9.14l110.56,122.42s2.31,9.77-3.09,13.5c-4.85,3.34-13.88-1.7-13.88-1.7l-105.17-114.7Z"/>
+            </svg>
+          </span>
         </button>
 
-        <div v-if="showMoreFileMenu" class="dropdown-menu" @mousedown.stop @click.stop>
-          <button type="button" class="dropdown-item" @click="runMoreAction(openSubtitleImporter)">
+        <div v-if="activeDropdown === 'more'" class="dropdown-menu" @mousedown.stop @click.stop>
+          <button type="button" class="dropdown-item" @click="runDropdownAction(openSubtitleImporter)">
             <span>导入字幕 / 工程（SRT/LRC/ASS/EXO）</span>
             <kbd>Ctrl+Shift+I</kbd>
           </button>
-          <button type="button" class="dropdown-item" @click="runMoreAction(() => emit('exportBas'))">
+          <button type="button" class="dropdown-item" @click="runDropdownAction(() => emit('exportBas'))">
             <span>导出 BAS 高级弹幕</span>
             <kbd>Ctrl+Shift+B</kbd>
           </button>
@@ -202,28 +136,28 @@
             v-if="!nativeRuntime && store.projectMode === 'folder'"
             type="button"
             class="dropdown-item"
-            @click="runMoreAction(exportManagedProject)"
+            @click="runDropdownAction(exportManagedProject)"
           >
             <span>导出工程 JSON</span>
           </button>
 
           <template v-if="store.projectMode === 'single'">
             <div class="dropdown-divider" />
-            <button type="button" class="dropdown-item" @click="runMoreAction(importProject)">
+            <button type="button" class="dropdown-item" @click="runDropdownAction(importProject)">
               <span>导入工程 JSON</span>
             </button>
-            <button type="button" class="dropdown-item" @click="runMoreAction(importXml)">
+            <button type="button" class="dropdown-item" @click="runDropdownAction(importXml)">
               <span>导入 XML 弹幕</span>
             </button>
             <div class="dropdown-divider" />
-            <button type="button" class="dropdown-item" @click="runMoreAction(saveCache)">
+            <button type="button" class="dropdown-item" @click="runDropdownAction(saveCache)">
               <span>保存到本地缓存</span>
               <kbd>Ctrl+D</kbd>
             </button>
-            <button type="button" class="dropdown-item" @click="runMoreAction(loadCache)">
+            <button type="button" class="dropdown-item" @click="runDropdownAction(loadCache)">
               <span>加载本地缓存</span>
             </button>
-            <button type="button" class="dropdown-item dropdown-item-danger" @click="runMoreAction(clearCache)">
+            <button type="button" class="dropdown-item dropdown-item-danger" @click="runDropdownAction(clearCache)">
               <span>清空缓存工程</span>
               <kbd>Ctrl+Del</kbd>
             </button>
@@ -234,71 +168,148 @@
 
     <div class="divider" />
 
-    <!-- 高频工具入口 -->
+    <!-- 所有独立窗口工具下拉菜单 -->
     <div class="bar-group">
-      <button
-        type="button"
-        class="btn btn-baker"
-        :class="{ 'btn-active': store.showAnimationBaker }"
-        title="打开动画烘焙器 (Ctrl + B)"
-        @click="openAnimationBaker"
-      >
-        动画烘焙器
-      </button>
-      <button
-        type="button"
-        class="btn"
-        :class="{ 'btn-active': store.showHistoryPanel }"
-        title="查看并跳转历史快照 (Ctrl + Shift + H)"
-        @click="toggleHistoryPanel"
-      >
-        历史快照
-      </button>
-      <button
-        type="button"
-        class="btn"
-        :class="{ 'btn-active': store.showOutlineDrawer }"
-        title="搜索、筛选与管理全部弹幕和编组 (Ctrl + F)"
-        @click="toggleOutlineDrawer"
-      >
-        弹幕大纲
-      </button>
+      <div class="dropdown-anchor">
+        <button
+          type="button"
+          class="btn"
+          :class="{ 'btn-open': activeDropdown === 'tools', 'btn-active': hasActiveToolWindow }"
+          title="打开各项独立窗口工具"
+          @click="toggleDropdown('tools', $event)"
+        >
+          <span style="margin-right: 10px;">工具</span>
+          <span>
+            <svg v-if="activeDropdown !== 'tools'" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272.59 177.2" style="width: 10px; height: 10px;">
+              <path
+              style="fill: #fff; stroke: #D4D4D4; stroke-miterlimit: 10; stroke-width: 31px;"
+              d="M134.46,133.04L31.8,17.79s-9.12-2.85-13.67,1.44c-4.55,4.29-1.81,14.49-1.81,14.49l104.44,119.59s8.6,8.39,13.13,8.39c4.53,0,12.14-9.14,12.14-9.14l110.56-122.42s2.31-9.77-3.09-13.5c-4.85-3.34-13.88,1.7-13.88,1.7l-105.17,114.7Z"/>
+            </svg>
+            <svg v-if="activeDropdown === 'tools'" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272.59 177.2" style="width: 10px; height: 10px;">
+              <path
+              style="fill: #fff; stroke: #D4D4D4; stroke-miterlimit: 10; stroke-width: 31px;"
+              d="M134.46,44.15L31.8,159.41s-9.12,2.85-13.67-1.44c-4.55-4.29-1.81-14.49-1.81-14.49L120.76,23.89s8.6-8.39,13.13-8.39c4.53,0,12.14,9.14,12.14,9.14l110.56,122.42s2.31,9.77-3.09,13.5c-4.85,3.34-13.88-1.7-13.88-1.7l-105.17-114.7Z"/>
+            </svg>
+          </span>
+        </button>
+
+        <div v-if="activeDropdown === 'tools'" class="dropdown-menu dropdown-menu-tools" @mousedown.stop @click.stop>
+          <button
+            type="button"
+            class="dropdown-item"
+            :class="{ active: store.showCreationTools }"
+            @click="runDropdownAction(toggleCreationTools)"
+          >
+            <span class="dropdown-item-label">
+              <span class="item-dot" :class="{ on: store.showCreationTools }" />
+              高级创建工具
+            </span>
+            <kbd>Ctrl+;</kbd>
+          </button>
+          <button
+            type="button"
+            class="dropdown-item"
+            :class="{ active: store.showCharArtGenerator }"
+            @click="runDropdownAction(toggleCharArtGenerator)"
+          >
+            <span class="dropdown-item-label">
+              <span class="item-dot" :class="{ on: store.showCharArtGenerator }" />
+              字符字 / 字符画生成器
+            </span>
+            <kbd>Ctrl+'</kbd>
+          </button>
+          <button
+            type="button"
+            class="dropdown-item"
+            :class="{ active: store.showAnimationBaker }"
+            @click="runDropdownAction(toggleAnimationBaker)"
+          >
+            <span class="dropdown-item-label">
+              <span class="item-dot" :class="{ on: store.showAnimationBaker }" />
+              动画烘焙器
+            </span>
+            <kbd>Ctrl+B</kbd>
+          </button>
+          <button
+            type="button"
+            class="dropdown-item"
+            :class="{ active: store.showTemplateManager }"
+            @click="runDropdownAction(toggleTemplateManager)"
+          >
+            <span class="dropdown-item-label">
+              <span class="item-dot" :class="{ on: store.showTemplateManager }" />
+              弹幕模板管理器
+            </span>
+            <kbd>'</kbd>
+          </button>
+          <button
+            type="button"
+            class="dropdown-item"
+            :class="{ active: store.showSpecialCharPicker }"
+            @click="runDropdownAction(toggleSpecialCharPicker)"
+          >
+            <span class="dropdown-item-label">
+              <span class="item-dot" :class="{ on: store.showSpecialCharPicker }" />
+              特殊字符输入面板
+            </span>
+            <kbd>Ctrl+/</kbd>
+          </button>
+
+          <div class="dropdown-divider" />
+
+          <button
+            type="button"
+            class="dropdown-item"
+            :class="{ active: store.showHistoryPanel }"
+            @click="runDropdownAction(toggleHistoryPanel)"
+          >
+            <span class="dropdown-item-label">
+              <span class="item-dot" :class="{ on: store.showHistoryPanel }" />
+              历史快照面板
+            </span>
+            <kbd>Ctrl+Shift+H</kbd>
+          </button>
+          <button
+            type="button"
+            class="dropdown-item"
+            :class="{ active: store.showOutlineDrawer }"
+            @click="runDropdownAction(toggleOutlineDrawer)"
+          >
+            <span class="dropdown-item-label">
+              <span class="item-dot" :class="{ on: store.showOutlineDrawer }" />
+              工程大纲
+            </span>
+            <kbd>Ctrl+F</kbd>
+          </button>
+          <button
+            v-if="!store.InitializationPhase"
+            type="button"
+            class="dropdown-item"
+            :class="{ active: store.showProjectManager }"
+            @click="runDropdownAction(toggleProjectManager)"
+          >
+            <span class="dropdown-item-label">
+              <span class="item-dot" :class="{ on: store.showProjectManager }" />
+              工程管理
+            </span>
+            <kbd>`</kbd>
+          </button>
+        </div>
+      </div>
     </div>
 
     <div class="divider" />
 
-    <!-- 状态指示与统一设置入口 -->
-    <div class="bar-group">
-      <button
-        v-if="store.timelineBpm.enabled"
-        type="button"
-        class="status-pill"
-        title="BPM 节拍网格已开启 — 点击前往设置调整 (G)"
-        @click="openSettingsTab('timeline')"
-      >
-        <span class="status-dot" />
-        BPM {{ store.timelineBpm.bpm }}
-      </button>
-      <button
-        v-if="store.timelineLoop.enabled"
-        type="button"
-        class="status-pill"
-        title="A-B 循环播放已开启 — 点击前往设置调整 (L)"
-        @click="openSettingsTab('timeline')"
-      >
-        <span class="status-dot" />
-        A-B 循环
-      </button>
-      <button
-        type="button"
-        class="btn btn-settings"
-        :class="{ 'btn-active': store.showSettingsPanel }"
-        title="打开设置面板：编辑、播放器、时间轴辅助与 XML 体检导出 (Ctrl + ,)"
-        @click="openSettingsTab()"
-      >
-        ⚙ 设置
-      </button>
-    </div>
+    <!-- 统一设置入口 -->
+    <button
+      type="button"
+      class="btn"
+      :class="{ 'btn-active': store.showSettingsPanel }"
+      title="打开设置面板：编辑、播放器、时间轴辅助与 XML 体检导出 (Ctrl + ,)"
+      @click="openSettingsTab()"
+    >
+      ⚙ 设置
+    </button>
 
     <span
       v-if="store.projectMode === 'folder' && store.activeFolderProjectConfig?.name"
@@ -333,7 +344,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useEditorStore, type SettingsPanelTab } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import { useHelpStore } from '@/store/help'
@@ -344,6 +355,16 @@ import {
   openMediaFileWithTauri,
   registerMediaPath
 } from '@/utils/tauriBackend'
+
+interface ShortcutEntry {
+  keys: string
+  desc: string
+}
+
+interface ShortcutSection {
+  title: string
+  items: ShortcutEntry[]
+}
 
 const store = useEditorStore()
 const emit = defineEmits<{
@@ -357,10 +378,187 @@ const nativeRuntime = isTauriRuntime()
 const mediaInput = ref<HTMLInputElement | null>(null)
 const projectInput = ref<HTMLInputElement | null>(null)
 const xmlInput = ref<HTMLInputElement | null>(null)
+const shortcutSearchInputRef = ref<HTMLInputElement | null>(null)
 const showShortcuts = ref(false)
-const showMoreFileMenu = ref(false)
+const shortcutSearchQuery = ref('')
+const shortcutSearchFocused = ref(false)
+const pointerInsideShortcuts = ref(false)
+const activeDropdown = ref<'more' | 'tools' | null>(null)
 let shortcutsHideTimer: ReturnType<typeof setTimeout> | null = null
 let lastMediaBlobUrl: string | null = null
+
+const hasActiveToolWindow = computed(() =>
+  store.showCreationTools ||
+  store.showCharArtGenerator ||
+  store.showAnimationBaker ||
+  store.showTemplateManager ||
+  store.showSpecialCharPicker ||
+  store.showHistoryPanel ||
+  store.showOutlineDrawer ||
+  store.showProjectManager
+)
+
+const shortcutSections = computed<ShortcutSection[]>(() => {
+  const projectItems: ShortcutEntry[] = [
+    { keys: 'H（短按）', desc: '打开 / 关闭当前上下文帮助' },
+    { keys: 'H（按住）', desc: '临时隐藏选中弹幕；松开恢复' },
+    { keys: 'Shift + H（按住）', desc: '仅显示选中弹幕；松开恢复' },
+    { keys: 'Space', desc: '播放 / 暂停' },
+    { keys: '`', desc: '开启 / 关闭 工程管理' },
+    { keys: "'", desc: '打开 / 关闭 弹幕模板管理器' },
+    { keys: "Ctrl + '", desc: '打开 / 关闭 字符字 / 字符画生成器' },
+    { keys: 'Ctrl + B', desc: '打开 / 关闭 动画烘焙器' },
+    { keys: 'Ctrl + /', desc: '打开 / 关闭 特殊字符输入面板（输入框内可用）' },
+    { keys: 'Ctrl + ,', desc: '打开 / 关闭 设置面板' },
+    { keys: 'Ctrl + Shift + K', desc: '打开 / 关闭 XML 导出与发送前体检（设置面板）' },
+    { keys: 'Ctrl + Shift + B', desc: '打开 / 关闭 M7 → BAS 高级弹幕导出面板' },
+    { keys: 'Ctrl + Shift + I', desc: '打开 / 关闭 字幕 / 工程导入（SRT / LRC / ASS / EXO）' },
+    { keys: 'Ctrl + Shift + H', desc: '打开 / 关闭 历史快照面板' },
+    { keys: 'Ctrl + F', desc: '打开 / 聚焦 工程大纲与搜索抽屉' },
+    {
+      keys: 'Ctrl + S',
+      desc: store.projectMode === 'folder'
+        ? (nativeRuntime ? '保存文件夹工程' : '保存本地工程')
+        : '导出工程 JSON'
+    }
+  ]
+
+  if (nativeRuntime && store.projectMode === 'folder') {
+    projectItems.push({ keys: 'Ctrl + Alt + S', desc: '保存并备份文件夹工程' })
+  }
+  if (store.projectMode === 'single') {
+    projectItems.push(
+      { keys: 'Ctrl + D', desc: '保存工程到本地缓存' },
+      { keys: 'Ctrl + Delete', desc: '清空本地缓存工程' }
+    )
+  }
+
+  projectItems.push(
+    { keys: 'Ctrl + Shift + Delete', desc: '清空所有缓存' },
+    { keys: 'Shift + Tab', desc: '手动刷新渲染缓存' },
+    { keys: 'Ctrl + Alt + Space', desc: '开启录屏模式' },
+    { keys: 'Escape', desc: '关闭录屏模式 / 弹窗' },
+    { keys: 'Ctrl + Shift + R', desc: '刷新界面' }
+  )
+
+  return [
+    {
+      title: '工程与页面',
+      items: projectItems
+    },
+    {
+      title: '弹幕编辑',
+      items: [
+        { keys: ';', desc: '在当前播放头创建一条新弹幕' },
+        { keys: 'Delete', desc: '删除当前选中的弹幕' },
+        { keys: 'Ctrl + C', desc: '复制选中的弹幕' },
+        { keys: 'Ctrl + Alt + C', desc: '复制当前帧的弹幕，保留当前状态' },
+        { keys: 'Ctrl + V', desc: '粘贴弹幕' },
+        { keys: 'Ctrl + A', desc: '全选弹幕' },
+        { keys: 'Ctrl + R', desc: '反选弹幕' },
+        { keys: 'Ctrl + Backspace', desc: '清空选择状态' },
+        { keys: 'Ctrl + G', desc: '将选中弹幕编组（≥ 2 条）' },
+        { keys: 'Ctrl + Shift + G', desc: '取消选中弹幕编组' },
+        { keys: 'Alt + Click', desc: '在时间轴中单独选中编组内的单条弹幕' },
+        { keys: 'Ctrl + Z', desc: '撤销' },
+        { keys: 'Ctrl + Y', desc: '重做' },
+        { keys: '[', desc: '将播放头移动到弹幕的开始位置' },
+        { keys: ']', desc: '将播放头移动到弹幕的结束位置' },
+        { keys: 'Shift + Enter', desc: '编辑文本字段时换行' },
+        { keys: 'Enter', desc: '将弹幕数据写入' },
+        { keys: '0', desc: '切换SEB应用范围' },
+        { keys: '1', desc: '拾取定位工具' },
+        { keys: '2', desc: '垂直居中工具' },
+        { keys: '3', desc: '水平居中工具' },
+        { keys: '4', desc: '水平镜像工具' },
+        { keys: '5', desc: '垂直镜像工具' },
+        { keys: '6', desc: '互换结束与起始坐标工具' },
+        { keys: '7', desc: 'z轴旋转计算工具' },
+        { keys: '8', desc: '行分隔工具' },
+        { keys: '9', desc: '字分隔工具' },
+        { keys: '\\', desc: '时间分割工具' },
+        { keys: '/', desc: '展开高级工具面板' },
+        { keys: 'Ctrl + ArrowDown', desc: '将起始坐标应用至结束坐标' },
+        { keys: 'Ctrl + ArrowUp', desc: '将结束坐标应用至起始坐标' }
+      ]
+    },
+    {
+      title: '时间轴与播放头',
+      items: [
+        { keys: 'Ctrl + Drag / Click', desc: '多选弹幕' },
+        { keys: 'ArrowLeft', desc: '按步长向左移动播放头' },
+        { keys: 'ArrowRight', desc: '按步长向右移动播放头' },
+        { keys: 'ArrowUp', desc: '向上移动视图，若有选中的弹幕则将其layer-1' },
+        { keys: 'ArrowDown', desc: '向下移动视图，若有选中的弹幕则将其layer+1' },
+        { keys: 'Ctrl + ArrowLeft', desc: '向左平移时间轴一半视图' },
+        { keys: 'Ctrl + ArrowRight', desc: '向右平移时间轴一半视图' },
+        { keys: 'Ctrl + Alt + ArrowLeft', desc: '向左平移时间轴 30 秒' },
+        { keys: 'Ctrl + Alt + ArrowRight', desc: '向右平移时间轴 30 秒' },
+        { keys: 'Ctrl + - / Alt + 滚轮', desc: '缩小时间轴视图' },
+        { keys: 'Ctrl + = / Alt + 滚轮', desc: '放大时间轴视图' },
+        { keys: 'M', desc: '在播放头添加标记（50ms 内已有标记则打开编辑）' },
+        { keys: ', / .', desc: '跳转到上一个 / 下一个时间轴标记' },
+        { keys: 'G', desc: '开启 / 关闭 BPM 节拍网格' },
+        { keys: 'Shift + I / Shift + O', desc: '将当前播放头设为 A-B 循环起点 A / 终点 B' },
+        { keys: 'L', desc: '开启 / 关闭 A-B 循环播放' },
+        { keys: 'I', desc: '切换选中弹幕时是否高亮弹幕块背景' },
+        { keys: 'O', desc: '切换时间轴轨道透明度' },
+        { keys: 'P', desc: '按下时隐藏轨道' }
+      ]
+    },
+    {
+      title: '高级创建工具',
+      items: [
+        { keys: 'Ctrl + ;', desc: '唤出高级创建工具' },
+        { keys: 'Delete', desc: '删除当前选中的预设' },
+        { keys: '0', desc: '高级创建工具创建' },
+        { keys: '1', desc: '高级创建工具面板写入' },
+        { keys: '2', desc: '解析剪贴板中的弹幕并对应到高级创建工具面板起始参数' },
+        { keys: '3', desc: '解析剪贴板中的弹幕并对应到高级创建工具面板结束参数' },
+        { keys: '4', desc: '交换高级创建工具面板起始&结束参数' },
+        { keys: '5', desc: '切换是否在创建后自动关闭面板' },
+        { keys: '6', desc: '清空预设列表' },
+        { keys: '7', desc: '切换高级创建工具面板写入模式' },
+        { keys: '8', desc: '切换是否使用表达式' },
+        { keys: '9', desc: '重置高级创建工具面板' }
+      ]
+    },
+    {
+      title: '弹幕模板管理器',
+      items: [
+        { keys: "'", desc: '打开 / 关闭弹幕模板管理器' },
+        { keys: 'C', desc: '从选中弹幕创建模板' },
+        { keys: 'R', desc: '刷新模板列表' },
+        { keys: 'Delete', desc: '删除选中的模板' },
+        { keys: 'Enter', desc: '插入选中的模板' },
+        { keys: 'S', desc: '保存当前模板' },
+        { keys: 'Escape', desc: '关闭模板管理器' }
+      ]
+    }
+  ]
+})
+
+const filteredShortcutSections = computed<ShortcutSection[]>(() => {
+  const raw = shortcutSearchQuery.value.trim().toLocaleLowerCase()
+  if (!raw) return shortcutSections.value
+  const tokens = raw.split(/\s+/).filter(Boolean)
+  const matched: ShortcutSection[] = []
+  for (const section of shortcutSections.value) {
+    const titleLower = section.title.toLocaleLowerCase()
+    const items = section.items.filter((item) => {
+      const hay = `${titleLower} ${item.keys.toLocaleLowerCase()} ${item.desc.toLocaleLowerCase()}`
+      return tokens.every((tok) => hay.includes(tok))
+    })
+    if (items.length > 0) {
+      matched.push({ title: section.title, items })
+    }
+  }
+  return matched
+})
+
+const totalFilteredShortcuts = computed(() =>
+  filteredShortcutSections.value.reduce((sum, sec) => sum + sec.items.length, 0)
+)
 
 function revokePreviousMediaBlobUrl() {
   if (lastMediaBlobUrl) {
@@ -369,39 +567,47 @@ function revokePreviousMediaBlobUrl() {
   }
 }
 
-function toggleMoreFileMenu(event?: MouseEvent) {
-  showMoreFileMenu.value = !showMoreFileMenu.value
+function toggleDropdown(kind: 'more' | 'tools', event?: MouseEvent) {
+  activeDropdown.value = activeDropdown.value === kind ? null : kind
   ;(event?.currentTarget as HTMLElement | null)?.blur()
 }
 
-function closeMoreFileMenu() {
-  showMoreFileMenu.value = false
+function closeDropdown() {
+  activeDropdown.value = null
 }
 
-function runMoreAction(action: () => void | Promise<void>) {
-  closeMoreFileMenu()
+function runDropdownAction(action: () => void | Promise<void>) {
+  closeDropdown()
   void action()
 }
 
 function onDocumentMouseDown(event: MouseEvent) {
-  if (!showMoreFileMenu.value) return
   const target = event.target instanceof Element ? event.target : null
-  if (target?.closest('.dropdown-anchor')) return
-  closeMoreFileMenu()
+  if (activeDropdown.value && !target?.closest('.dropdown-anchor')) {
+    closeDropdown()
+  }
+  if (showShortcuts.value && !target?.closest('.shortcuts-tooltip') && !target?.closest('.logo-container')) {
+    shortcutSearchFocused.value = false
+    pointerInsideShortcuts.value = false
+    showShortcuts.value = false
+  }
 }
 
 function onDocumentKeyDown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && showMoreFileMenu.value) {
-    closeMoreFileMenu()
+  if (event.key === 'Escape' && activeDropdown.value) {
+    closeDropdown()
   }
 }
 
 function hideShortcutsWithDelay() {
+  if (shortcutSearchFocused.value) return
   if (shortcutsHideTimer) clearTimeout(shortcutsHideTimer)
   shortcutsHideTimer = setTimeout(() => {
-    showShortcuts.value = false
+    if (!shortcutSearchFocused.value && !pointerInsideShortcuts.value) {
+      showShortcuts.value = false
+    }
     shortcutsHideTimer = null
-  }, 100)
+  }, 140)
 }
 
 function showShortcutsNow() {
@@ -410,6 +616,39 @@ function showShortcutsNow() {
     shortcutsHideTimer = null
   }
   showShortcuts.value = true
+}
+
+function onShortcutsMouseEnter() {
+  pointerInsideShortcuts.value = true
+  showShortcutsNow()
+}
+
+function onShortcutsMouseLeave() {
+  pointerInsideShortcuts.value = false
+  hideShortcutsWithDelay()
+}
+
+function onShortcutSearchFocus() {
+  shortcutSearchFocused.value = true
+  showShortcutsNow()
+}
+
+function onShortcutSearchBlur() {
+  shortcutSearchFocused.value = false
+  if (!pointerInsideShortcuts.value) {
+    hideShortcutsWithDelay()
+  }
+}
+
+function onShortcutSearchEsc() {
+  if (shortcutSearchQuery.value) {
+    shortcutSearchQuery.value = ''
+    return
+  }
+  shortcutSearchFocused.value = false
+  pointerInsideShortcuts.value = false
+  shortcutSearchInputRef.value?.blur()
+  showShortcuts.value = false
 }
 
 // ── 播放控制 ──
@@ -510,27 +749,51 @@ function openSettingsTab(tab?: SettingsPanelTab) {
   help.hide()
 }
 
-function openSubtitleImporter() {
+function closeExclusiveModals() {
   store.showSettingsPanel = false
   store.showCreationTools = false
   store.showCharArtGenerator = false
   store.showAnimationBaker = false
   store.showTemplateManager = false
+  store.showSubtitleImporter = false
   store.showBasExport = false
+}
+
+function openSubtitleImporter() {
+  closeExclusiveModals()
   store.showSubtitleImporter = true
 }
 
-function openAnimationBaker() {
-  store.showAnimationBaker = !store.showAnimationBaker
-  if (store.showAnimationBaker) {
-    store.showCreationTools = false
-    store.showCharArtGenerator = false
-    store.showTemplateManager = false
-    store.showSubtitleImporter = false
-    store.showSettingsPanel = false
-    store.showBasExport = false
-    help.hide()
-  }
+function toggleCreationTools() {
+  const next = !store.showCreationTools
+  closeExclusiveModals()
+  store.showCreationTools = next
+  if (next) help.hide()
+}
+
+function toggleCharArtGenerator() {
+  const next = !store.showCharArtGenerator
+  closeExclusiveModals()
+  store.showCharArtGenerator = next
+  if (next) help.hide()
+}
+
+function toggleAnimationBaker() {
+  const next = !store.showAnimationBaker
+  closeExclusiveModals()
+  store.showAnimationBaker = next
+  if (next) help.hide()
+}
+
+function toggleTemplateManager() {
+  const next = !store.showTemplateManager
+  closeExclusiveModals()
+  store.showTemplateManager = next
+  if (next) help.hide()
+}
+
+function toggleSpecialCharPicker() {
+  store.showSpecialCharPicker = !store.showSpecialCharPicker
 }
 
 function toggleHistoryPanel() {
@@ -543,6 +806,10 @@ function toggleOutlineDrawer() {
   const next = !store.showOutlineDrawer
   store.showHistoryPanel = false
   store.showOutlineDrawer = next
+}
+
+function toggleProjectManager() {
+  store.showProjectManager = !store.showProjectManager
 }
 
 function saveCache() {
@@ -640,7 +907,7 @@ onBeforeUnmount(() => {
 }
 
 .btn {
-  padding: 7px 11px;
+  padding: 10px 14px;
   background: #2b2b2b;
   color: #e0e0e0;
   border: 1px solid #404040;
@@ -666,31 +933,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 8px 10px;
-}
-
-.btn-baker {
-  border-color: #3e6b46;
-  background: #233526;
-  color: #d6f5db;
-}
-
-.btn-baker:hover {
-  background: #2b4730;
-  border-color: #4caf50;
-  color: #fff;
-}
-
-.btn-settings {
-  border-color: #3f5870;
-  background: #222f3c;
-  color: #d8ecff;
-}
-
-.btn-settings:hover {
-  background: #2a3e52;
-  border-color: #64b5f6;
-  color: #fff;
+  padding: 10px 12px;
 }
 
 .btn-active {
@@ -705,33 +948,6 @@ onBeforeUnmount(() => {
   color: #fff;
 }
 
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 8px;
-  border-radius: 999px;
-  border: 1px solid rgba(76, 175, 80, 0.55);
-  background: rgba(76, 175, 80, 0.15);
-  color: #c8f2cc;
-  font-size: 11.5px;
-  font-family: 'Consolas', monospace;
-  cursor: pointer;
-}
-
-.status-pill:hover {
-  background: rgba(76, 175, 80, 0.28);
-  color: #fff;
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #4caf50;
-  box-shadow: 0 0 5px rgba(76, 175, 80, 0.8);
-}
-
 .status-text {
   color: #9e9e9e;
   font-size: 12px;
@@ -742,7 +958,7 @@ onBeforeUnmount(() => {
   padding-left: 2px;
 }
 
-/* ── 更多文件下拉菜单 ── */
+/* ── 下拉菜单 ── */
 .dropdown-anchor {
   position: relative;
 }
@@ -761,6 +977,10 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.dropdown-menu-tools {
+  min-width: 255px;
 }
 
 .dropdown-item {
@@ -782,6 +1002,30 @@ onBeforeUnmount(() => {
 .dropdown-item:hover {
   background: #333;
   color: #fff;
+}
+
+.dropdown-item.active {
+  background: rgba(76, 175, 80, 0.16);
+  color: #e8f5e9;
+}
+
+.dropdown-item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.item-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #555;
+  flex-shrink: 0;
+}
+
+.item-dot.on {
+  background: #4caf50;
+  box-shadow: 0 0 6px rgba(76, 175, 80, 0.85);
 }
 
 .dropdown-item kbd {
@@ -817,7 +1061,7 @@ onBeforeUnmount(() => {
   background-color: #252525;
   border: 1px solid #444;
   border-radius: 8px;
-  padding: 16px;
+  padding: 0 16px 16px;
   z-index: 1000;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
   min-width: 500px;
@@ -838,12 +1082,82 @@ onBeforeUnmount(() => {
   }
 }
 
-.shortcuts-content h3 {
-  margin: 0 0 12px 0;
+.shortcuts-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 0 10px;
+  margin-bottom: 10px;
+  background-color: #252525;
+  border-bottom: 1px solid #444;
+}
+
+.shortcuts-header h3 {
+  margin: 0;
   color: #fff;
   font-size: 16px;
-  border-bottom: 1px solid #444;
-  padding-bottom: 8px;
+  flex-shrink: 0;
+}
+
+.shortcuts-search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.shortcuts-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 24px 5px 9px;
+  border: 1px solid #4a4a4a;
+  border-radius: 4px;
+  background: #1a1a1a;
+  color: #ececec;
+  font-size: 12px;
+  outline: none;
+}
+
+.shortcuts-search-input:focus {
+  border-color: #64b5f6;
+}
+
+.shortcuts-search-clear {
+  position: absolute;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: #9a9a9a;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.shortcuts-search-clear:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.shortcuts-match-count {
+  font-size: 11.5px;
+  color: #90caf9;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.shortcuts-empty {
+  padding: 20px 8px;
+  text-align: center;
+  font-size: 12.5px;
+  color: #999;
 }
 
 .shortcuts-section {
@@ -856,7 +1170,7 @@ onBeforeUnmount(() => {
 
 .shortcuts-section h4 {
   margin: 0 0 6px 0;
-  color: #64b5f6;
+  color: #f1f1f1;
   font-size: 13px;
   font-weight: 600;
 }
@@ -886,7 +1200,6 @@ onBeforeUnmount(() => {
   color: #90caf9;
   white-space: nowrap;
   width: 165px;
-  background-color: #1e1e1e;
   border-radius: 3px;
 }
 </style>

@@ -784,7 +784,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     }
   }
 
-  // Esc 关闭历史快照面板或弹幕大纲抽屉（即使焦点在抽屉的搜索输入框内）
+  // Esc 关闭历史快照面板或工程大纲抽屉（即使焦点在抽屉的搜索输入框内）
   if (e.key === 'Escape' && (store.showOutlineDrawer || store.showHistoryPanel) && !help.isVisible) {
     e.preventDefault()
     store.showOutlineDrawer = false
@@ -792,7 +792,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     return
   }
 
-  // Ctrl+F 打开 / 聚焦 弹幕大纲与搜索抽屉（当大纲已打开时即使在搜索框内也可重新聚焦）
+  // Ctrl+F 打开 / 聚焦 工程大纲与搜索抽屉（当大纲已打开时即使在搜索框内也可重新聚焦）
   if ((e.code === 'KeyF' || lowerKey === 'f') && isCtrl && !isAlt && !isShift) {
     if (
       editorReady.value &&
@@ -1374,6 +1374,7 @@ watch(
   background: #444;
   cursor: row-resize;
   transition: background 0.2s;
+  z-index: 11;
 }
 
 .timeline-resize-handle:hover {

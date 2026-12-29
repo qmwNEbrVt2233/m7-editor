@@ -24,6 +24,7 @@ import {
   hasAnyHiddenTrack,
   hasAnyLockedTrack,
   hasAnySoloTrack,
+  inheritGroupsForDerivedDanmakus,
   isLayerLocked,
   isLayerVisible,
   pruneGroupsByExistingIds,
@@ -38,11 +39,10 @@ import {
 } from '@/core/trackWorkflow'
 import {
   clearAutoSaveSnapshot,
+  LEGACY_AUTOSAVE_INTERVAL_KEY,
   loadAutoSaveSnapshot,
   parseAutoSaveInterval,
-  readAutoSaveIntervalPref,
   saveAutoSaveSnapshot,
-  writeAutoSaveIntervalPref,
   type AutoSaveIntervalOption,
   type AutoSaveRecoverySnapshot
 } from '@/localStorage/autoSaveStorage'
@@ -665,6 +665,18 @@ function readLocalGlobalSettings(): Partial<GlobalSettings> {
         needsCleanup = true
       }
     }
+    if (settings.autoSaveInterval === undefined) {
+      const legacyInterval = localStorage.getItem(LEGACY_AUTOSAVE_INTERVAL_KEY)
+      if (legacyInterval !== null) {
+        settings.autoSaveInterval = parseAutoSaveInterval(legacyInterval)
+        try {
+          localStorage.removeItem(LEGACY_AUTOSAVE_INTERVAL_KEY)
+        } catch {
+          // ignore
+        }
+        needsCleanup = true
+      }
+    }
     if (needsCleanup && raw !== null) {
       try {
         localStorage.setItem(GLOBAL_SETTINGS_STORAGE_KEY, JSON.stringify(record))
@@ -675,8 +687,10 @@ function readLocalGlobalSettings(): Partial<GlobalSettings> {
     return settings
   } catch {
     try {
+      const legacyInterval = localStorage.getItem(LEGACY_AUTOSAVE_INTERVAL_KEY)
       return {
-        replaceDefaultDanmakuWithTemplate: localStorage.getItem(LEGACY_TEMPLATE_REPLACEMENT_KEY) === 'true'
+        replaceDefaultDanmakuWithTemplate: localStorage.getItem(LEGACY_TEMPLATE_REPLACEMENT_KEY) === 'true',
+        ...(legacyInterval !== null ? { autoSaveInterval: parseAutoSaveInterval(legacyInterval) } : {})
       }
     } catch {
       return {}
@@ -707,7 +721,8 @@ function buildLocalGlobalSettings(): GlobalSettings {
     useWebglVideoExport: typeof saved.useWebglVideoExport === 'boolean'
       ? saved.useWebglVideoExport
       : true,
-    previewRenderer: saved.previewRenderer === 'dom' ? 'dom' : 'webgl'
+    previewRenderer: saved.previewRenderer === 'dom' ? 'dom' : 'webgl',
+    autoSaveInterval: parseAutoSaveInterval(saved.autoSaveInterval)
   }
 }
 
@@ -951,7 +966,7 @@ export const useEditorStore = defineStore('editor', {
       groupsRevision: 0,
       historySnapshotsMeta: historyManager.listSnapshots() as HistorySnapshotSummary[],
       historyCurrentIndex: historyManager.getState().currentIndex,
-      autoSaveInterval: readAutoSaveIntervalPref() as AutoSaveIntervalOption,
+      autoSaveInterval: parseAutoSaveInterval(savedGlobalSettings?.autoSaveInterval) as AutoSaveIntervalOption,
       lastAutoSavedAt: 0,
       pendingRecoverySnapshot: null as AutoSaveRecoverySnapshot | null,
       danmakuTemplates: [] as DanmakuTemplateRecord[],
@@ -1248,6 +1263,9 @@ export const useEditorStore = defineStore('editor', {
           historyManager.recordSnapshot(this.danmakus, '统一 API 操作前的编辑', true)
           this.danmakus = outcome.danmakus
           this.markDanmakusDirty()
+          if (outcome.createdSourceIds) {
+            this.inheritDanmakuGroups(outcome.createdSourceIds)
+          }
           historyManager.recordSnapshot(this.danmakus, outcome.historyLabel || `字段更新：${field}`, true)
           const fieldsToCheck = outcome.changedFields?.length
             ? outcome.changedFields
@@ -2567,6 +2585,7 @@ export const useEditorStore = defineStore('editor', {
         ? settings.useWebglVideoExport
         : true
       this.previewRenderer = settings.previewRenderer === 'dom' ? 'dom' : 'webgl'
+      this.autoSaveInterval = parseAutoSaveInterval(settings.autoSaveInterval)
       this.globalSettingsLoaded = true
       if (this.danmakuTemplatesLoaded && !this.danmakuTemplates.some(
         (template) => template.name === this.selectedDanmakuTemplateName
@@ -2583,7 +2602,8 @@ export const useEditorStore = defineStore('editor', {
         selectedDanmakuTemplateName: this.selectedDanmakuTemplateName || null,
         replaceDefaultDanmakuWithTemplate: this.replaceDefaultDanmakuWithTemplate,
         useWebglVideoExport: this.useWebglVideoExport,
-        previewRenderer: this.previewRenderer
+        previewRenderer: this.previewRenderer,
+        autoSaveInterval: this.autoSaveInterval
       }
 
       if (isTauriRuntime()) {
@@ -5032,6 +5052,17 @@ export const useEditorStore = defineStore('editor', {
       }
     },
 
+    inheritDanmakuGroups(createdSourceIds?: Record<string, string>): number {
+      if (!createdSourceIds || this.danmakuGroups.length === 0) return 0
+      const validIds = new Set<string>(this.danmakus.map((d: DanmakuItem) => d.id))
+      const result = inheritGroupsForDerivedDanmakus(this.danmakuGroups, createdSourceIds, validIds)
+      if (result.addedCount > 0) {
+        this.danmakuGroups = result.groups
+        this.groupsRevision += 1
+      }
+      return result.addedCount
+    },
+
     getGroupByDanmakuId(danmakuId: string): DanmakuGroup | null {
       return this.danmakuGroupMap.get(danmakuId) ?? null
     },
@@ -5127,7 +5158,7 @@ export const useEditorStore = defineStore('editor', {
     setAutoSaveInterval(interval: AutoSaveIntervalOption): void {
       const parsed = parseAutoSaveInterval(interval)
       this.autoSaveInterval = parsed
-      writeAutoSaveIntervalPref(parsed)
+      this.persistGlobalSettings()
     },
 
     async checkPendingAutoSaveRecovery(): Promise<AutoSaveRecoverySnapshot | null> {

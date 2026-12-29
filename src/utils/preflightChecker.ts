@@ -8,17 +8,16 @@ export type PreflightRuleId =
   | 'text-empty'
   | 'invisible-danmaku'
   | 'invalid-duration'
-  | 'pure-black-color'
   | 'size-out-of-range'
   | 'motion-overflow'
-  | 'coords-out-of-bounds'
+  | 'coords-negative'
+  | 'coords-exceed-canvas'
   | 'trailing-whitespace'
   | 'duplicate-danmaku'
   | 'non-standard-font'
   | 'density-spike'
 
 export type PreflightAutoFixId =
-  | 'fix-pure-black'
   | 'clean-dead-danmakus'
   | 'trim-trailing-spaces'
   | 'deduplicate'
@@ -31,6 +30,7 @@ export interface PreflightOptions {
   screenHeight: number
   exportXmlAsRatio: boolean
   exportXmlDurationOffsetEnabled: boolean
+  allowNegativeValues?: boolean
   densityWarningThreshold?: number
   densityBucketCount?: number
   mediaDurationMs?: number
@@ -83,7 +83,6 @@ export interface DensityAnalysis {
 }
 
 export interface PreflightFixableCounts {
-  pureBlack: number
   deadDanmakus: number
   trailingSpaces: number
   duplicates: number
@@ -208,10 +207,6 @@ function isEmptyTextDanmaku(d: DanmakuItem): boolean {
 
 function isInvalidDurationDanmaku(d: DanmakuItem): boolean {
   return !Number.isFinite(d.animation?.duration) || d.animation.duration <= 0
-}
-
-function isPureBlackDanmaku(d: DanmakuItem): boolean {
-  return normalizeColor(d.content?.color ?? '') === '#000000'
 }
 
 function isSizeOutOfRange(d: DanmakuItem): boolean {
@@ -436,12 +431,11 @@ export function runPreflightCheck(
     'text-empty': [],
     'invisible-danmaku': [],
     'invalid-duration': [],
-    'pure-black-color': [],
     'size-out-of-range': [],
     'motion-overflow-moving': [],
     'motion-overflow-static': [],
-    'coords-ratio-overflow': [],
-    'coords-out-of-bounds': [],
+    'coords-negative': [],
+    'coords-exceed-canvas': [],
     'trailing-whitespace': []
   }
 
@@ -501,18 +495,7 @@ export function runPreflightCheck(
       })
     }
 
-    // 5. 纯黑 #000000
-    if (isPureBlackDanmaku(d)) {
-      hitsByRule['pure-black-color'].push({
-        id: d.id,
-        startTime,
-        text,
-        severity: 'warning',
-        detail: '纯黑 #000000 的十进制值为 0，B 站部分端/工具存在特殊处理，建议修正为 #000001'
-      })
-    }
-
-    // 6. 字号越界 (10~127)
+    // 5. 字号越界 (10~127)
     if (isSizeOutOfRange(d)) {
       hitsByRule['size-out-of-range'].push({
         id: d.id,
@@ -554,24 +537,31 @@ export function runPreflightCheck(
       }
     }
 
-    // 8. 坐标越界检查（开启 XML 按比例导出时 > 画布宽高会截断到 0.999，升级为严重错误）
-    const exceedsMax = sx > screenWidth || ex > screenWidth || sy > screenHeight || ey > screenHeight
+    // 7. 坐标超限检查：区分负值与超出画布两种情况
+    // - 负值：勾选“允许负值”时降为 info（提示），未勾选时为 error（错误）
+    // - 超出画布：仅在勾选“XML 按百分比导出”时为 error（错误），未勾选时不报错
     const hasNegative = sx < 0 || ex < 0 || sy < 0 || ey < 0
-    if (options.exportXmlAsRatio && exceedsMax) {
-      hitsByRule['coords-ratio-overflow'].push({
+    if (hasNegative) {
+      const allowNeg = Boolean(options.allowNegativeValues)
+      hitsByRule['coords-negative'].push({
+        id: d.id,
+        startTime,
+        text,
+        severity: allowNeg ? 'info' : 'error',
+        detail: allowNeg
+          ? `坐标 (${sx},${sy})→(${ex},${ey}) 包含负值；当前已勾选“允许负值”，仅作提示`
+          : `坐标 (${sx},${sy})→(${ex},${ey}) 包含负值，当前未勾选“允许负值”，请修正坐标或在常规设置中开启允许负值`
+      })
+    }
+
+    const exceedsCanvas = sx > screenWidth || ex > screenWidth || sy > screenHeight || ey > screenHeight
+    if (options.exportXmlAsRatio && exceedsCanvas) {
+      hitsByRule['coords-exceed-canvas'].push({
         id: d.id,
         startTime,
         text,
         severity: 'error',
         detail: `坐标 (${sx},${sy})→(${ex},${ey}) 超出画布 ${screenWidth}×${screenHeight}，已开启“XML 按百分比导出”，导出时将被强制截断为 0.999`
-      })
-    } else if (exceedsMax || hasNegative) {
-      hitsByRule['coords-out-of-bounds'].push({
-        id: d.id,
-        startTime,
-        text,
-        severity: 'warning',
-        detail: `坐标 (${sx},${sy})→(${ex},${ey}) 超出画布范围 [0..${screenWidth}, 0..${screenHeight}]`
       })
     }
 
@@ -662,10 +652,18 @@ export function runPreflightCheck(
     'clean-dead-danmakus'
   )
   emitRuleHits(
-    'coords-out-of-bounds',
-    hitsByRule['coords-ratio-overflow'],
-    '比例导出坐标越界 (将截断为 0.999)',
+    'coords-exceed-canvas',
+    hitsByRule['coords-exceed-canvas'],
+    '比例导出坐标超出画布 (将截断为 0.999)',
     `已开启“XML 按百分比导出”，这些弹幕坐标超出画布 ${screenWidth}×${screenHeight}，导出后会被强制修正为 0.999`
+  )
+  emitRuleHits(
+    'coords-negative',
+    hitsByRule['coords-negative'],
+    options.allowNegativeValues ? '坐标包含负值（已允许负值）' : '坐标包含负值',
+    options.allowNegativeValues
+      ? '部分弹幕包含负值坐标；当前已开启“允许负值”，仅作提示'
+      : '部分弹幕包含负值坐标，当前未开启“允许负值”'
   )
   emitRuleHits(
     'size-out-of-range',
@@ -689,23 +687,10 @@ export function runPreflightCheck(
     'clean-dead-danmakus'
   )
   emitRuleHits(
-    'pure-black-color',
-    hitsByRule['pure-black-color'],
-    '纯黑颜色 #000000 警告',
-    '纯黑 #000000 对应十进制 0，建议一键修正为 #000001 以规避 B 站特殊处理',
-    'fix-pure-black'
-  )
-  emitRuleHits(
     'motion-overflow',
     hitsByRule['motion-overflow-moving'],
     '位移动画被生存时间截断',
     '运动时间 + 延迟超过生存时间，弹幕到达终点前即消失'
-  )
-  emitRuleHits(
-    'coords-out-of-bounds',
-    hitsByRule['coords-out-of-bounds'],
-    '坐标超出画布边界',
-    `部分坐标小于 0 或大于画布尺寸 ${screenWidth}×${screenHeight}`
   )
   emitRuleHits(
     'motion-overflow',
@@ -853,7 +838,6 @@ export function runPreflightCheck(
     fontInventory,
     density,
     fixableCounts: {
-      pureBlack: hitsByRule['pure-black-color'].length,
       deadDanmakus: deadIdSet.size,
       trailingSpaces: hitsByRule['trailing-whitespace'].length,
       duplicates: duplicateExtraCount,
@@ -874,26 +858,6 @@ function cloneDanmaku(item: DanmakuItem): DanmakuItem {
     opacity: { ...item.opacity },
     animation: { ...item.animation }
   }
-}
-
-/**
- * 一键修正纯黑 #000000 -> #000001
- */
-export function fixPureBlackDanmakus(danmakus: readonly DanmakuItem[]): {
-  danmakus: DanmakuItem[]
-  fixedIds: string[]
-  count: number
-} {
-  const fixedIds: string[] = []
-  const next = danmakus.map((item) => {
-    const cloned = cloneDanmaku(item)
-    if (isPureBlackDanmaku(cloned)) {
-      cloned.content.color = '#000001'
-      fixedIds.push(cloned.id)
-    }
-    return cloned
-  })
-  return { danmakus: next, fixedIds, count: fixedIds.length }
 }
 
 /**

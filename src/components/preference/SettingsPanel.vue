@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible" class="settings-overlay" @mousedown.self="close">
+  <div v-if="visible" class="settings-overlay no-select" @mousedown.self="close">
     <section
       class="settings-modal"
       role="dialog"
@@ -7,7 +7,7 @@
       aria-label="编辑器设置与 XML 发送前体检"
     >
       <!-- 左侧分类导航 -->
-      <aside class="settings-sidebar no-select">
+      <aside class="settings-sidebar have-scrollbar">
         <div class="sidebar-header">
           <h2>设置</h2>
           <span class="sidebar-shortcut">Ctrl + ,</span>
@@ -88,7 +88,7 @@
 
       <!-- 右侧内容区 -->
       <div class="settings-main">
-        <header class="settings-header no-select">
+        <header class="settings-header">
           <div class="settings-header-text">
             <h3>{{ currentTabMeta.title }}</h3>
             <p>{{ currentTabMeta.desc }}</p>
@@ -173,7 +173,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="settings-autosave">自动保存恢复快照间隔</label>
-                <p class="setting-desc">仅当工作区存在未保存更改时定期写入本地恢复快照；显式保存工程后自动清理。当前状态：<strong>{{ autoSaveStatusLabel }}</strong></p>
+                <p class="setting-desc">仅当工作区存在未保存更改时定期写入本地恢复快照；显式保存工程后自动清理，间隔选项自动保存为全局设置。当前状态：<strong>{{ autoSaveStatusLabel }}</strong></p>
               </div>
               <div class="setting-control">
                 <select
@@ -786,6 +786,7 @@ const preflightBadge = computed<{ level: 'error' | 'warn' | 'ok'; text: string }
     screenHeight: store.screenHeight,
     exportXmlAsRatio: store.exportXmlAsRatio,
     exportXmlDurationOffsetEnabled: store.exportXmlDurationOffsetEnabled,
+    allowNegativeValues: store.allowNegativeValues,
     densityWarningThreshold: 100,
     densityBucketCount: 64,
     mediaDurationMs: store.mediaDuration

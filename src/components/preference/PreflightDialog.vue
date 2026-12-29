@@ -29,6 +29,9 @@
             <h3>XML 导出选项</h3>
             <div class="xml-options-meta">
               <span class="ctx-pill">当前画布 {{ store.screenWidth }}×{{ store.screenHeight }}</span>
+              <span class="ctx-pill" :class="{ active: store.allowNegativeValues }">
+                允许负值：{{ store.allowNegativeValues ? '已开启' : '未开启' }}
+              </span>
               <button
                 v-if="embedded"
                 type="button"
@@ -183,15 +186,6 @@
             <span class="autofix-hint">每项修复均记录单条可撤销快照（Ctrl+Z 一键还原）</span>
           </div>
           <div class="autofix-buttons">
-            <button
-              type="button"
-              class="fix-btn"
-              :disabled="report.fixableCounts.pureBlack === 0 || fixing"
-              @click="runAutoFix('fix-pure-black')"
-            >
-              <span>修正纯黑 #000000 → #000001</span>
-              <span class="fix-count">{{ report.fixableCounts.pureBlack }}</span>
-            </button>
             <button
               type="button"
               class="fix-btn"
@@ -412,7 +406,6 @@ import {
   clampFontSizeDanmakus,
   cleanDeadDanmakus,
   deduplicateDanmakus,
-  fixPureBlackDanmakus,
   getActiveDanmakuIdsAtTime,
   runPreflightCheck,
   trimTrailingSpacesDanmakus,
@@ -478,6 +471,7 @@ const report = computed<PreflightReport>(() => {
       screenHeight: store.screenHeight,
       exportXmlAsRatio: store.exportXmlAsRatio,
       exportXmlDurationOffsetEnabled: store.exportXmlDurationOffsetEnabled,
+      allowNegativeValues: store.allowNegativeValues,
       densityWarningThreshold: safeThreshold.value,
       densityBucketCount: 220,
       mediaDurationMs: store.mediaDuration
@@ -488,6 +482,7 @@ const report = computed<PreflightReport>(() => {
     screenHeight: store.screenHeight,
     exportXmlAsRatio: store.exportXmlAsRatio,
     exportXmlDurationOffsetEnabled: store.exportXmlDurationOffsetEnabled,
+    allowNegativeValues: store.allowNegativeValues,
     densityWarningThreshold: safeThreshold.value,
     densityBucketCount: 220,
     mediaDurationMs: store.mediaDuration
@@ -616,15 +611,7 @@ async function runAutoFix(fixId: PreflightAutoFixId) {
   if (fixing.value) return
   fixing.value = true
   try {
-    if (fixId === 'fix-pure-black') {
-      const res = await store.applyPreflightBatchMutation((list) => {
-        const out = fixPureBlackDanmakus(list)
-        return { danmakus: out.danmakus, affectedIds: out.fixedIds }
-      }, '发送前体检：修正纯黑 #000000 → #000001')
-      if (res.changed) {
-        notice.log(`[发送前体检] 已将 ${res.affectedIds.length} 条纯黑弹幕修正为 #000001`, 'success')
-      }
-    } else if (fixId === 'clean-dead-danmakus') {
+    if (fixId === 'clean-dead-danmakus') {
       const res = await store.applyPreflightBatchMutation((list) => {
         const out = cleanDeadDanmakus(list)
         return { danmakus: out.danmakus, affectedIds: out.removedIds }

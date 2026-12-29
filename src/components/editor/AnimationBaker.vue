@@ -1308,7 +1308,7 @@ const bezierOpts = reactive({
   customY1: 0.1,
   customX2: 0.25,
   customY2: 1.0,
-  seamOverlapMs: 16,
+  seamOverlapMs: 0,
   opacityFrom: 1,
   opacityTo: 1,
   autoRotateTangent: true,

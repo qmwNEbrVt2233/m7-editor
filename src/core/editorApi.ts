@@ -57,6 +57,7 @@ export type EditorApiOutcome = {
   selectedIds: string[]
   changedIds: string[]
   createdIds: string[]
+  createdSourceIds?: Record<string, string>
   warnings: string[]
   historyLabel?: string
   changedField?: string
@@ -708,7 +709,7 @@ async function applyToolbarOperation(
   method: EditorApiMethod,
   selectedIds: string[],
   warnings: string[]
-): Promise<{ selectedIds: string[]; historyLabel: string; changedField?: string }> {
+): Promise<{ selectedIds: string[]; historyLabel: string; changedField?: string; createdSourceIds?: Record<string, string> }> {
   const params = method && typeof method === 'object' && !Array.isArray(method)
     ? method as Record<string, any>
     : { value: method }
@@ -783,6 +784,7 @@ async function applyToolbarOperation(
     const selectedSet = new Set(selectedIds)
     const occupancy = buildLayerOccupancy(danmakus.filter((item) => !selectedSet.has(item.id)))
     const created: DanmakuItem[] = []
+    const createdSourceIds: Record<string, string> = {}
     for (const item of selected) {
       const copies = offsets.map((offset, index) => {
         const copy = cloneDanmaku(item)
@@ -796,11 +798,15 @@ async function applyToolbarOperation(
       const original = cloneDanmaku(item); original.layer = item.layer + offsets.length
       const group = [...copies, original]
       assignLayers(group, occupancy, context.maxLayers)
-      copies.forEach((copy) => { created.push(copy); selectedIds.push(copy.id) })
+      copies.forEach((copy) => {
+        created.push(copy)
+        createdSourceIds[copy.id] = item.id
+        selectedIds.push(copy.id)
+      })
       item.layer = original.layer
     }
     danmakus.push(...created)
-    return { selectedIds: [...new Set(selectedIds)], historyLabel: '工具栏：高级工具描边' }
+    return { selectedIds: [...new Set(selectedIds)], historyLabel: '工具栏：高级工具描边', createdSourceIds }
   }
 
   if (field === '@toolbar.center') {
@@ -998,8 +1004,9 @@ async function applyToolbarOperation(
       throw new Error('只有时间分割模式支持传入 timeMs')
     }
     const created: DanmakuItem[] = []
+    const createdSourceIds: Record<string, string> = {}
     const nextSelected = [...selectedIds]
-    const lineItems: Array<{ item: DanmakuItem; base: DanmakuItem; lineIndex: number }> = []
+    const lineItems: Array<{ item: DanmakuItem; base: DanmakuItem; lineIndex: number; sourceId: string }> = []
     if (mode === 'time') {
       const hasExplicitTime = params.timeMs !== undefined
       if (hasExplicitTime) {
@@ -1014,6 +1021,7 @@ async function applyToolbarOperation(
       for (const item of selected) {
         const original = cloneDanmaku(item)
         const end = original.startTime + original.animation.duration
+        if (splitTime < original.startTime || splitTime > end) continue
         const before = splitTime - original.startTime
         const after = end - splitTime
         if (before <= 10 || after <= 10) {
@@ -1026,6 +1034,7 @@ async function applyToolbarOperation(
         second.startTime = splitTime
         second.animation.duration = Math.round(after)
         created.push(second)
+        createdSourceIds[second.id] = item.id
         nextSelected.push(second.id)
       }
       if (skippedCount > 0) {
@@ -1042,11 +1051,11 @@ async function applyToolbarOperation(
         const lines = base.content.text.split(/\r?\n/)
         if (lines.length <= 1) {
           if (item.content.text !== lines[0]) item.content.text = lines[0]
-          lineItems.push({ item, base, lineIndex: 0 })
+          lineItems.push({ item, base, lineIndex: 0, sourceId: item.id })
           return
         }
         item.content.text = lines[0]
-        lineItems.push({ item, base, lineIndex: 0 })
+        lineItems.push({ item, base, lineIndex: 0, sourceId: item.id })
         lines.slice(1).forEach((line, index) => {
           const copy = cloneDanmaku(base)
           copy.id = makeId()
@@ -1060,8 +1069,9 @@ async function applyToolbarOperation(
           copy.transform.end.x = clamp(base.transform.end.x + offsetX)
           copy.transform.end.y = clamp(base.transform.end.y + offsetY)
           created.push(copy)
+          createdSourceIds[copy.id] = item.id
           nextSelected.push(copy.id)
-          lineItems.push({ item: copy, base, lineIndex })
+          lineItems.push({ item: copy, base, lineIndex, sourceId: item.id })
         })
       })
 
@@ -1084,7 +1094,7 @@ async function applyToolbarOperation(
           throw new Error(`字分隔待测量字符过多（${measureRequests.length} 个，上限 2000 个），请减少单次选中的弹幕数量或文本长度`)
         }
         const measurements = measureRequests.length ? await context.measureDanmakus(measureRequests) : {}
-        lineItems.forEach(({ item }, recordIndex) => {
+        lineItems.forEach(({ item, sourceId }, recordIndex) => {
           const graphemes = lineGraphemes[recordIndex]
           if (graphemes.length <= 1) return
           item.content.text = graphemes[0]
@@ -1104,6 +1114,7 @@ async function applyToolbarOperation(
             copy.transform.end.x = clamp(baseItem.transform.end.x + Math.cos(rad) * width)
             copy.transform.end.y = clamp(baseItem.transform.end.y + Math.sin(rad) * width)
             created.push(copy)
+            createdSourceIds[copy.id] = sourceId
             nextSelected.push(copy.id)
           }
         })
@@ -1114,7 +1125,11 @@ async function applyToolbarOperation(
       assignLayersSequentially(created, occupancy, context.maxLayers)
       danmakus.push(...created)
     }
-    return { selectedIds: [...new Set(nextSelected)], historyLabel: mode === 'line' ? '工具栏：行分隔' : mode === 'letter' ? '工具栏：字分隔' : '工具栏：时间分割' }
+    return {
+      selectedIds: [...new Set(nextSelected)],
+      historyLabel: mode === 'line' ? '工具栏：行分隔' : mode === 'letter' ? '工具栏：字分隔' : '工具栏：时间分割',
+      createdSourceIds
+    }
   }
 
   throw new Error(`不支持的编辑操作：${field}`)
@@ -1153,6 +1168,7 @@ export async function applyEditorApi(context: EditorApiContext, field: string, m
   let historyLabel: string | undefined
   let changedField: string | undefined
   let changedFields: string[] | undefined
+  let createdSourceIds: Record<string, string> | undefined
 
   if (field === '@danmaku.updateFields') {
     const selectedItems = draft.filter((item) => selectedIdSet.has(item.id))
@@ -1237,6 +1253,7 @@ export async function applyEditorApi(context: EditorApiContext, field: string, m
     nextSelection = result.selectedIds
     historyLabel = result.historyLabel
     changedField = result.changedField
+    createdSourceIds = result.createdSourceIds
     if (changedField) changedFields = [changedField]
   } else {
     throw new Error(`不支持的字段或操作：${field}`)
@@ -1251,5 +1268,19 @@ export async function applyEditorApi(context: EditorApiContext, field: string, m
   const createdIds = draft
     .filter((item) => !existingIds.has(item.id))
     .map((item) => item.id)
-  return { danmakus: draft, selectedIds: nextSelection, changedIds, createdIds, warnings: [...new Set(warnings)], historyLabel, changedField, changedFields, selectionChanged: false }
+  const normalizedCreatedSourceIds = createdSourceIds && Object.keys(createdSourceIds).length > 0
+    ? createdSourceIds
+    : undefined
+  return {
+    danmakus: draft,
+    selectedIds: nextSelection,
+    changedIds,
+    createdIds,
+    ...(normalizedCreatedSourceIds ? { createdSourceIds: normalizedCreatedSourceIds } : {}),
+    warnings: [...new Set(warnings)],
+    historyLabel,
+    changedField,
+    changedFields,
+    selectionChanged: false
+  }
 }

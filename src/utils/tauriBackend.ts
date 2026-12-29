@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { ExportQuality } from '@/core/videoExport/quality'
+import type { AutoSaveIntervalOption } from '@/localStorage/autoSaveStorage'
 
 type TauriInternals = {
   invoke?: <T>(command: string, payload?: Record<string, unknown>) => Promise<T>
@@ -62,6 +63,7 @@ export type GlobalSettings = {
   replaceDefaultDanmakuWithTemplate?: boolean
   useWebglVideoExport?: boolean
   previewRenderer?: PreviewRendererMode
+  autoSaveInterval?: AutoSaveIntervalOption
 }
 
 export type FolderProjectPayload = {

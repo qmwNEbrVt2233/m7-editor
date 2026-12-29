@@ -15,7 +15,7 @@ const DB_VERSION = 1
 const STORE_NAME = 'recovery'
 const SNAPSHOT_KEY = 'latest'
 const FALLBACK_STORAGE_KEY = 'm7-editor-autosave-fallback'
-const INTERVAL_PREF_KEY = 'm7-editor-autosave-interval'
+export const LEGACY_AUTOSAVE_INTERVAL_KEY = 'm7-editor-autosave-interval'
 
 let dbPromise: Promise<IDBDatabase> | null = null
 
@@ -28,26 +28,6 @@ export function parseAutoSaveInterval(raw: unknown): AutoSaveIntervalOption {
   const num = typeof raw === 'number' ? raw : Number(raw)
   if (num === 30 || num === 60 || num === 180) return num
   return 60
-}
-
-export function readAutoSaveIntervalPref(): AutoSaveIntervalOption {
-  try {
-    if (typeof localStorage === 'undefined') return 60
-    const raw = localStorage.getItem(INTERVAL_PREF_KEY)
-    if (raw === null) return 60
-    return parseAutoSaveInterval(raw)
-  } catch {
-    return 60
-  }
-}
-
-export function writeAutoSaveIntervalPref(interval: AutoSaveIntervalOption): void {
-  try {
-    if (typeof localStorage === 'undefined') return
-    localStorage.setItem(INTERVAL_PREF_KEY, String(interval))
-  } catch {
-    // ignore storage errors
-  }
 }
 
 function sanitizeRecoverySnapshot(input: Omit<AutoSaveRecoverySnapshot, 'id'>): AutoSaveRecoverySnapshot {

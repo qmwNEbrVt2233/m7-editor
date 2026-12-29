@@ -48,7 +48,7 @@ export const docSections: DocSection[] = [
     ]
   },
   { id: 'interface-track-workflow', title: '轨道管理、编组与工作流' },
-  { id: 'interface-history-outline', title: '历史快照与弹幕大纲' },
+  { id: 'interface-history-outline', title: '历史快照与工程大纲' },
   {
     id: 'interface-creation',
     title: '高级创建工具',

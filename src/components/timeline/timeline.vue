@@ -26,9 +26,15 @@
               :class="{ active: store.hasAnyHiddenTrack }"
               :disabled="!store.hasAnyHiddenTrack"
               title="取消全部隐藏"
+              aria-label="取消全部隐藏"
               @click="store.clearAllTrackHides()"
             >
-              隐
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17.94 17.94A10.94 10.94 0 0 1 12 20C6.5 20 2.73 16.11 1 12c.74-1.75 1.94-3.36 3.5-4.64" />
+                <path d="M9.9 4.24A10.8 10.8 0 0 1 12 4c5.5 0 9.27 3.89 11 8a17.6 17.6 0 0 1-2.16 3.19" />
+                <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+                <line x1="2" y1="2" x2="22" y2="22" />
+              </svg>
             </button>
             <button
               type="button"
@@ -36,9 +42,14 @@
               :class="{ active: store.hasAnySoloTrack }"
               :disabled="!store.hasAnySoloTrack"
               title="取消全部独奏"
+              aria-label="取消全部独奏"
               @click="store.clearAllTrackSolos()"
             >
-              独
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
+                <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z" />
+                <path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+              </svg>
             </button>
             <button
               type="button"
@@ -46,9 +57,13 @@
               :class="{ active: store.hasAnyLockedTrack }"
               :disabled="!store.hasAnyLockedTrack"
               title="取消全部锁定"
+              aria-label="取消全部锁定"
               @click="store.clearAllTrackLocks()"
             >
-              锁
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4" y="11" width="16" height="10" rx="2" />
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              </svg>
             </button>
           </div>
         </template>
@@ -120,28 +135,51 @@
                 type="button"
                 class="track-ctrl-btn hide"
                 :class="{ active: Boolean(store.trackSettings[layer - 1]?.hidden) }"
-                title="隐藏此轨道（仅预览生效，不影响 XML 导出）"
+                :title="store.trackSettings[layer - 1]?.hidden ? '取消隐藏此轨道' : '隐藏此轨道（仅预览生效，不影响 XML 导出）'"
+                :aria-label="store.trackSettings[layer - 1]?.hidden ? '取消隐藏轨道' : '隐藏轨道'"
                 @click.stop="store.toggleTrackHide(layer - 1)"
               >
-                隐
+                <svg v-if="store.trackSettings[layer - 1]?.hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M17.94 17.94A10.94 10.94 0 0 1 12 20C6.5 20 2.73 16.11 1 12c.74-1.75 1.94-3.36 3.5-4.64" />
+                  <path d="M9.9 4.24A10.8 10.8 0 0 1 12 4c5.5 0 9.27 3.89 11 8a17.6 17.6 0 0 1-2.16 3.19" />
+                  <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+                  <line x1="2" y1="2" x2="22" y2="22" />
+                </svg>
+                <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
               </button>
               <button
                 type="button"
                 class="track-ctrl-btn solo"
                 :class="{ active: Boolean(store.trackSettings[layer - 1]?.solo) }"
-                title="独奏此轨道（仅预览生效）"
+                :title="store.trackSettings[layer - 1]?.solo ? '取消独奏此轨道' : '独奏此轨道（仅预览生效）'"
+                :aria-label="store.trackSettings[layer - 1]?.solo ? '取消独奏轨道' : '独奏轨道'"
                 @click.stop="store.toggleTrackSolo(layer - 1)"
               >
-                独
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
+                  <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z" />
+                  <path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+                </svg>
               </button>
               <button
                 type="button"
                 class="track-ctrl-btn lock"
                 :class="{ active: Boolean(store.trackSettings[layer - 1]?.locked) }"
-                title="锁定此轨道（禁止拖动、缩放、编辑或删除）"
+                :title="store.trackSettings[layer - 1]?.locked ? '解锁此轨道' : '锁定此轨道（禁止拖动、缩放、编辑或删除）'"
+                :aria-label="store.trackSettings[layer - 1]?.locked ? '解锁轨道' : '锁定轨道'"
                 @click.stop="store.toggleTrackLock(layer - 1)"
               >
-                锁
+                <svg v-if="store.trackSettings[layer - 1]?.locked" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="4" y="11" width="16" height="10" rx="2" />
+                  <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                </svg>
+                <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="4" y="11" width="16" height="10" rx="2" />
+                  <path d="M8 11V7a4 4 0 0 1 7.6-1.7" />
+                </svg>
               </button>
             </div>
           </template>
@@ -155,17 +193,38 @@
       class="track-color-popover no-select"
       :style="{ top: colorPickerPos.top + 'px', left: colorPickerPos.left + 'px' }"
       @mousedown.stop
+      @click.stop
     >
-      <button
-        v-for="hex in TRACK_COLOR_PALETTE"
-        :key="hex"
-        type="button"
-        class="palette-swatch"
-        :class="{ active: store.trackSettings[colorPickerLayer]?.color?.toUpperCase() === hex.toUpperCase() }"
-        :style="{ backgroundColor: hex }"
-        :title="hex"
-        @click="selectTrackColor(colorPickerLayer, hex)"
-      />
+      <div class="palette-swatches">
+        <button
+          v-for="hex in TRACK_COLOR_PALETTE"
+          :key="hex"
+          type="button"
+          class="palette-swatch"
+          :class="{ active: store.trackSettings[colorPickerLayer]?.color?.toUpperCase() === hex.toUpperCase() }"
+          :style="{ backgroundColor: hex }"
+          :title="hex"
+          @click="selectTrackColor(colorPickerLayer, hex)"
+        />
+      </div>
+      <div class="palette-custom-row">
+        <input
+          type="color"
+          class="palette-custom-picker"
+          :value="getTrackCustomColorValue(colorPickerLayer)"
+          title="自定义轨道颜色"
+          @input="onCustomTrackColorInput(colorPickerLayer, $event)"
+        />
+        <input
+          type="text"
+          class="palette-hex-input"
+          :value="store.trackSettings[colorPickerLayer]?.color || ''"
+          placeholder="#64B5F6"
+          maxlength="9"
+          @change="onCustomTrackColorHexChange(colorPickerLayer, $event)"
+          @keydown.enter.prevent="onCustomTrackColorHexChange(colorPickerLayer, $event)"
+        />
+      </div>
       <button
         type="button"
         class="palette-clear-btn"
@@ -588,12 +647,39 @@ function toggleTrackColorPicker(event: MouseEvent, layer: number) {
   const btn = event.currentTarget as HTMLElement | null
   const rect = btn?.getBoundingClientRect()
   if (rect) {
-    const popoverHeight = 82
+    const popoverHeight = 132
     const top = Math.min(window.innerHeight - popoverHeight - 8, Math.max(8, rect.bottom + 4))
-    const left = Math.min(window.innerWidth - 180, Math.max(8, rect.left))
+    const left = Math.min(window.innerWidth - 190, Math.max(8, rect.left))
     colorPickerPos.value = { top, left }
   }
   colorPickerLayer.value = layer
+}
+
+function getTrackCustomColorValue(layer: number): string {
+  const normalized = normalizeColor(store.trackSettings[layer]?.color || '')
+  return (normalized || '#64B5F6').toLowerCase()
+}
+
+function onCustomTrackColorInput(layer: number, event: Event) {
+  const next = (event.target as HTMLInputElement).value.toUpperCase()
+  store.setTrackColor(layer, next)
+}
+
+function onCustomTrackColorHexChange(layer: number, event: Event) {
+  const input = event.target as HTMLInputElement
+  const raw = input.value.trim()
+  if (!raw) {
+    store.setTrackColor(layer, '')
+    return
+  }
+  const normalized = normalizeColor(raw)
+  if (!normalized) {
+    notice.alert('轨道颜色格式无效，请输入 #RRGGBB', 'warn')
+    input.value = store.trackSettings[layer]?.color || ''
+    return
+  }
+  store.setTrackColor(layer, normalized)
+  input.value = normalized
 }
 
 function selectTrackColor(layer: number, color: string) {
@@ -2882,7 +2968,7 @@ function onMouseUp(e?: MouseEvent) {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 0 4px;
+  padding: 3px 4px 0 4px;
   box-sizing: content-box;
   flex-shrink: 0;
 }
@@ -2924,19 +3010,27 @@ function onMouseUp(e?: MouseEvent) {
 }
 
 .rail-reset-btn {
-  width: 18px;
-  height: 16px;
+  width: 20px;
+  height: 18px;
   padding: 0;
   font-size: 10px;
   line-height: 1;
   border-radius: 3px;
   border: 1px solid #3c3c3c;
   background: #232323;
-  color: #666;
+  color: #777;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.rail-reset-btn svg,
+.track-ctrl-btn svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  pointer-events: none;
 }
 
 .rail-reset-btn:disabled {
@@ -3130,13 +3224,56 @@ function onMouseUp(e?: MouseEvent) {
   background: #252525;
   border: 1px solid #444;
   border-radius: 6px;
-  padding: 6px;
+  padding: 8px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 164px;
+  box-sizing: border-box;
+}
+
+.palette-swatches {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  width: 150px;
   align-items: center;
+}
+
+.palette-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.palette-custom-picker {
+  width: 28px;
+  height: 24px;
+  padding: 1px;
+  border: 1px solid #4a4a4a;
+  border-radius: 4px;
+  background: #181818;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.palette-hex-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid #444;
+  border-radius: 4px;
+  background: #181818;
+  color: #e4e4e4;
+  font-family: 'Consolas', monospace;
+  font-size: 11px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.palette-hex-input:focus {
+  border-color: #64b5f6;
 }
 
 .palette-swatch {
@@ -3522,20 +3659,20 @@ function onMouseUp(e?: MouseEvent) {
   position: absolute;
   bottom: 0;
   width: 1px;
-  height: 6px;
+  height: 10px;
   background: #555;
 }
 
 /* 主刻度线 */
 .tick.major {
-  height: 14px;
+  height: 20px;
   background: #888;
 }
 
 /* 刻度数字 */
 .tick-label {
   position: absolute;
-  top: -10px;
+  top: -2px;
   left: 4px;
   color: #aaa;
   font-size: 10px;

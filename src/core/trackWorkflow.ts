@@ -356,6 +356,76 @@ export function ungroupSelectedIds(
   }
 }
 
+export function inheritGroupsForDerivedDanmakus(
+  existingGroups: readonly DanmakuGroup[],
+  createdSourceIds: Readonly<Record<string, string>>,
+  validDanmakuIds?: ReadonlySet<string>
+): { groups: DanmakuGroup[]; addedCount: number } {
+  const entries = Object.entries(createdSourceIds)
+  if (existingGroups.length === 0 || entries.length === 0) {
+    return { groups: [...existingGroups], addedCount: 0 }
+  }
+
+  const danmakuToGroupId = new Map<string, string>()
+  const claimed = new Set<string>()
+  for (const group of existingGroups) {
+    for (const id of group.danmakuIds) {
+      claimed.add(id)
+      if (!danmakuToGroupId.has(id)) {
+        danmakuToGroupId.set(id, group.id)
+      }
+    }
+  }
+
+  const resolveGroupId = (sourceId: string): string | undefined => {
+    let current: string | undefined = sourceId
+    const visited = new Set<string>()
+    while (current && !visited.has(current)) {
+      const direct = danmakuToGroupId.get(current)
+      if (direct) return direct
+      visited.add(current)
+      current = createdSourceIds[current]
+    }
+    return undefined
+  }
+
+  const additionsByGroupId = new Map<string, string[]>()
+  let addedCount = 0
+
+  for (const [createdId, sourceId] of entries) {
+    if (!createdId || !sourceId) continue
+    if (validDanmakuIds && !validDanmakuIds.has(createdId)) continue
+    if (claimed.has(createdId)) continue
+    const groupId = resolveGroupId(sourceId)
+    if (!groupId) continue
+
+    let list = additionsByGroupId.get(groupId)
+    if (!list) {
+      list = []
+      additionsByGroupId.set(groupId, list)
+    }
+    list.push(createdId)
+    claimed.add(createdId)
+    danmakuToGroupId.set(createdId, groupId)
+    addedCount += 1
+  }
+
+  if (addedCount === 0) {
+    return { groups: [...existingGroups], addedCount: 0 }
+  }
+
+  const nextGroups = existingGroups.map((group) => {
+    const additions = additionsByGroupId.get(group.id)
+    if (!additions || additions.length === 0) return group
+    return {
+      ...group,
+      danmakuIds: [...group.danmakuIds, ...additions]
+    }
+  })
+
+  return { groups: nextGroups, addedCount }
+}
+
 export function sanitizeDanmakuGroups(
   raw: unknown,
   validDanmakuIds?: ReadonlySet<string>

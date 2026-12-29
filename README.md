@@ -169,13 +169,16 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 │   │
 │   ├───components
 │   │   ├───editor
+│   │   │       AnimationBaker.vue            #高级动画烘焙器面板
 │   │   │       CharArtGenerator.vue          #字符字/画生成器面板
 │   │   │       creationTools.vue             #高级创建工具
+│   │   │       DanmakuOutlineDrawer.vue      #工程大纲与搜索抽屉
 │   │   │       editorPanel.vue               #编辑面板
+│   │   │       HistoryPanel.vue              #可视化历史快照面板
 │   │   │       PresetManager.vue             #高级创建工具预设管理器
 │   │   │       SpecialCharPicker.vue         #特殊字符输入面板
 │   │   │       TemplateManager.vue           #模板管理器
-│   │   │       ToolBar.vue                   #工具栏
+│   │   │       ToolBar.vue                   #工具栏与命令助手
 │   │   │
 │   │   ├───notice
 │   │   │       GlobalNotice.vue              #全局提醒弹窗与日志
@@ -186,29 +189,37 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 │   │   │       VideoExportRenderWindow.vue   #视频渲染窗口
 │   │   │
 │   │   ├───preference
-│   │   │       about.vue                     #帮助/关于文档
+│   │   │       about.vue                     #帮助/关于文档（含全文搜索）
+│   │   │       BasExportDialog.vue           #M7 → BAS 高级弹幕导出弹窗
+│   │   │       PreflightDialog.vue           #XML 发送前体检与密度热力图
 │   │   │       projectManager.vue            #工程管理
-│   │   │       TopSideBar.vue                #顶边设置栏
+│   │   │       SettingsPanel.vue             #独立分栏设置面板
+│   │   │       SubtitleImportDialog.vue      #多格式字幕与 EXO 导入弹窗
+│   │   │       TopSideBar.vue                #顶边栏、快捷搜索与工具菜单
 │   │   │       VideoExportDialog.vue         #视频导出设置弹窗
 │   │   │
 │   │   └───timeline
-|   |           SpectrogramLayer.vue          #频谱图渲染层
-│   │           timeline.vue                  #时间轴模块
+│   │           SpectrogramLayer.vue          #频谱图渲染层
+│   │           timeline.vue                  #时间轴、轨道管理与节奏标尺
+│   │           WaveformLayer.vue             #音频波形渲染层
 │   │
 │   ├───mcp
 │   │       check.ts                          #MCP服务检查
 │   │       server.ts                         #stdio MCP服务
 │   │
 │   ├───core
+│   │   │   basExporter.ts                    #M7 → BAS v2 转换与链路合并引擎
+│   │   │   commandAssistant.ts               #命令历史、自动补全与收藏助手
 │   │   │   converter.ts                      #解析XML弹幕
 │   │   │   danmaku.ts                        #弹幕数据结构
 │   │   │   danmakuMeasurement.ts             #界面文字测量适配
 │   │   │   danmakuPreviewRenderer.ts         #实时预览WebGL2渲染器与纹理图集
 │   │   │   editorApi.ts                      #统一编辑事务API
-│   │   │   history.ts                        #快照管理
+│   │   │   history.ts                        #快照管理与历史跳转
 │   │   │   player.ts                         #播放器播放状态
 │   │   │   spectrogram.worker.ts             #频谱图计算worker
 │   │   │   timelineDragPreview.ts            #拖动相关结构和状态
+│   │   │   trackWorkflow.ts                  #轨道元信息、锁/隐/独奏与编组逻辑
 │   │   │   workspaceProgress.ts              #工作区已保存基线比对
 │   │   │
 │   │   └───videoExport
@@ -225,23 +236,33 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 │   │       ...
 │   │
 │   ├───localStorage
-│   │       projectStorage.ts                 #工程文件保存/加载
+│   │       autoSaveStorage.ts                #自动保存与崩溃恢复存储
+│   │       projectStorage.ts                 #单文件工程本地缓存读写
+│   │       webProjectStorage.ts              #网页版多工程 IndexedDB 存储
 │   │
 │   ├───store
 │   │       editor.ts                         #编辑器状态管理
 │   │       help.ts                           #帮助文档导航与状态管理
 │   │       notice.ts                         #日志/提醒状态管理
 │   │
+│   ├───types
+│   │       unicode-name.d.ts                 #unicode-name 类型声明
+│   │
 │   └───utils
+│           animationBaker.ts                 #贝塞尔/镜头震屏/叠色/拖尾烘焙算法
+│           audioReactive.ts                  #FFT 频段能量提取与音频律动烘焙
 │           charArtGenerator.ts               #字符字/画生成算法与渲染引擎
 │           danmakuGenerator.ts               #高级创建工具生成算法
 │           m7PrimitiveFitter.ts              #m7原图还原引擎
 │           idRange.ts                        #id列表压缩与解析
 │           parser.ts                         #解析工具
+│           preflightChecker.ts               #B 站发送前体检、密度分析与自动修复
 │           specialChars.ts                   #特殊字符库、Emoji与Unicode索引
 │           specialCharTarget.ts              #特殊字符目标输入框追踪与光标插入
+│           subtitleImporter.ts               #SRT/LRC/ASS/EXO 多格式字幕导入引擎
 │           tauriBackend.ts                   #后端api
 │           time.ts                           #时间格式化工具
+│           timelineRhythm.ts                 #标记点、BPM 网格、A-B 循环与波形峰值
 │           toolPresets.ts                    #高级创建工具预设读写
 │           validation.ts                     #验证工具
 │
