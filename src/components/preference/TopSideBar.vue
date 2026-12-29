@@ -1123,6 +1123,9 @@ function openAnimationBaker() {
     store.showCreationTools = false
     store.showCharArtGenerator = false
     store.showTemplateManager = false
+    store.showSubtitleImporter = false
+    store.showPreflightDialog = false
+    store.showBasExport = false
     help.hide()
   }
 }
@@ -1454,7 +1457,9 @@ function openSubtitleImporter() {
   store.showPreflightDialog = false
   store.showCreationTools = false
   store.showCharArtGenerator = false
+  store.showAnimationBaker = false
   store.showTemplateManager = false
+  store.showBasExport = false
   store.showSubtitleImporter = true
 }
 
@@ -1462,7 +1467,9 @@ function openPreflightDialog() {
   store.showSubtitleImporter = false
   store.showCreationTools = false
   store.showCharArtGenerator = false
+  store.showAnimationBaker = false
   store.showTemplateManager = false
+  store.showBasExport = false
   store.showPreflightDialog = true
 }
 
@@ -1671,6 +1678,8 @@ onBeforeUnmount(() => {
   gap: 12px;
   margin: 8px 12px;
   flex-wrap: wrap;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
   z-index: 11;
   background-color: #1e1e1e;
   padding: 3px 12px;

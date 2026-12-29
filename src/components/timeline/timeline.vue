@@ -763,6 +763,7 @@ function isTimelineModalOpen(): boolean {
     store.showTemplateManager ||
     store.showSubtitleImporter ||
     store.showPreflightDialog ||
+    store.showBasExport ||
     store.screenRecordingMode ||
     notice.isVisible ||
     help.isVisible ||

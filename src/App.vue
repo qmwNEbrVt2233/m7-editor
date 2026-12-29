@@ -24,10 +24,13 @@
     <TopSidebar
       v-if="editorReady"
       @export-video="showVideoExport = true"
-      @export-bas="showBasExport = true"
+      @export-bas="openBasExportDialog"
     />
     <VideoExportDialog v-model:visible="showVideoExport" />
-    <BasExportDialog v-model:visible="showBasExport" />
+    <BasExportDialog
+      :visible="editorReady && store.showBasExport && !store.screenRecordingMode"
+      @update:visible="store.showBasExport = $event"
+    />
     <SubtitleImportDialog
       :visible="editorReady && store.showSubtitleImporter && !store.screenRecordingMode"
       @update:visible="store.showSubtitleImporter = $event"
@@ -159,8 +162,18 @@ let stopTimelineResize: (() => void) | null = null
 let skippingProjectManager = false
 let autoSaveTimer: ReturnType<typeof setInterval> | null = null
 const showVideoExport = ref(false)
-const showBasExport = ref(false)
 const editorReady = ref(!store.InitializationPhase)
+
+function openBasExportDialog() {
+  store.showSubtitleImporter = false
+  store.showPreflightDialog = false
+  store.showCreationTools = false
+  store.showCharArtGenerator = false
+  store.showAnimationBaker = false
+  store.showTemplateManager = false
+  store.showBasExport = true
+  help.hide()
+}
 const isRecovering = ref(false)
 const outlineDrawerRef = ref<InstanceType<typeof DanmakuOutlineDrawer> | null>(null)
 
@@ -512,7 +525,7 @@ function canApplyDanmakuVisibilityShortcut() {
     !store.showAnimationBaker &&
     !store.showProjectManager &&
     !store.showTemplateManager &&
-    !showBasExport.value &&
+    !store.showBasExport &&
     !store.showSubtitleImporter &&
     !store.showPreflightDialog &&
     !help.isVisible &&
@@ -543,7 +556,7 @@ function beginHPress(event: KeyboardEvent) {
 }
 
 function showContextualHelp() {
-  if (showBasExport.value) {
+  if (store.showBasExport) {
     if (!help.isVisible) {
       help.show('import-export-bas')
     } else {
@@ -708,7 +721,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       !help.isVisible &&
       !store.showCreationTools &&
       !store.showCharArtGenerator &&
-      !showBasExport.value &&
+      !store.showBasExport &&
       !store.showSubtitleImporter &&
       !store.showPreflightDialog &&
       !store.showAnimationBaker
@@ -769,7 +782,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       !store.showCreationTools &&
       !store.showCharArtGenerator &&
       !store.showAnimationBaker &&
-      !showBasExport.value &&
+      !store.showBasExport &&
       !store.showSubtitleImporter &&
       !store.showPreflightDialog &&
       !help.isVisible
@@ -801,6 +814,10 @@ async function handleKeyDown(e: KeyboardEvent) {
       !store.showTemplateManager &&
       !store.showCreationTools &&
       !store.showCharArtGenerator &&
+      !store.showAnimationBaker &&
+      !store.showBasExport &&
+      !store.showSubtitleImporter &&
+      !store.showPreflightDialog &&
       !help.isVisible
     ) {
       e.preventDefault()
@@ -867,16 +884,23 @@ async function handleKeyDown(e: KeyboardEvent) {
 
   if ((e.code === 'KeyB' || lowerKey === 'b') && isCtrl && !isAlt && isShift && !store.screenRecordingMode && !store.showProjectManager) {
     e.preventDefault()
-    showBasExport.value = !showBasExport.value
-    if (showBasExport.value) {
+    const nextVisible = !store.showBasExport
+    store.showBasExport = nextVisible
+    if (nextVisible) {
+      store.showSubtitleImporter = false
+      store.showPreflightDialog = false
+      store.showCreationTools = false
+      store.showCharArtGenerator = false
+      store.showAnimationBaker = false
+      store.showTemplateManager = false
       help.hide()
     }
     return
   }
 
-  if (e.key === 'Escape' && showBasExport.value) {
+  if (e.key === 'Escape' && store.showBasExport) {
     e.preventDefault()
-    showBasExport.value = false
+    store.showBasExport = false
     return
   }
 
@@ -888,6 +912,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showSubtitleImporter = false
     store.showPreflightDialog = false
     store.showAnimationBaker = false
+    store.showBasExport = false
     help.hide()
     return
   }
@@ -898,6 +923,9 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showCreationTools = false
     store.showAnimationBaker = false
     store.showTemplateManager = false
+    store.showSubtitleImporter = false
+    store.showPreflightDialog = false
+    store.showBasExport = false
     help.hide()
     return
   }
@@ -910,6 +938,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showTemplateManager = false
     store.showSubtitleImporter = false
     store.showPreflightDialog = false
+    store.showBasExport = false
     help.hide()
     return
   }
@@ -922,7 +951,9 @@ async function handleKeyDown(e: KeyboardEvent) {
       store.showPreflightDialog = false
       store.showCreationTools = false
       store.showCharArtGenerator = false
+      store.showAnimationBaker = false
       store.showTemplateManager = false
+      store.showBasExport = false
     }
     return
   }
@@ -935,7 +966,9 @@ async function handleKeyDown(e: KeyboardEvent) {
       store.showSubtitleImporter = false
       store.showCreationTools = false
       store.showCharArtGenerator = false
+      store.showAnimationBaker = false
       store.showTemplateManager = false
+      store.showBasExport = false
     }
     return
   }
@@ -973,6 +1006,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showTemplateManager = false
     store.showSubtitleImporter = false
     store.showPreflightDialog = false
+    store.showBasExport = false
     help.hide()
     return
   }
@@ -1027,7 +1061,7 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showTemplateManager ||
     store.showCharArtGenerator ||
     store.showAnimationBaker ||
-    showBasExport.value ||
+    store.showBasExport ||
     store.showSubtitleImporter ||
     store.showPreflightDialog ||
     help.isVisible
@@ -1098,7 +1132,7 @@ async function handleKeyDown(e: KeyboardEvent) {
       store.showCharArtGenerator = false
       store.showAnimationBaker = false
       store.showSpecialCharPicker = false
-      showBasExport.value = false
+      store.showBasExport = false
       store.showSubtitleImporter = false
       store.showPreflightDialog = false
       store.showHistoryPanel = false
@@ -1193,7 +1227,7 @@ watch(
     !store.showAnimationBaker &&
     !store.showProjectManager &&
     !store.showTemplateManager &&
-    !showBasExport.value &&
+    !store.showBasExport &&
     !store.showSubtitleImporter &&
     !store.showPreflightDialog &&
     !help.isVisible &&

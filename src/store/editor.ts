@@ -940,6 +940,7 @@ export const useEditorStore = defineStore('editor', {
       showSpecialCharPicker: false,
       showSubtitleImporter: false,
       showPreflightDialog: false,
+      showBasExport: false,
       showHistoryPanel: false,
       showOutlineDrawer: false,
       trackSettings: {} as TrackSettingsMap,
@@ -2443,6 +2444,9 @@ export const useEditorStore = defineStore('editor', {
       this.trackSettingsRevision += 1
       this.danmakuGroups = []
       this.groupsRevision += 1
+      this.timelineMarkers = []
+      this.timelineBpm = createDefaultTimelineBpm()
+      this.timelineLoop = createDefaultTimelineLoop()
       this.setTime(0)
 
       await this.enterSingleFileMode(false)
@@ -4403,6 +4407,7 @@ export const useEditorStore = defineStore('editor', {
         }
 
         this.markDanmakusDirty()
+        this.pruneDanmakuGroups()
         const createdIds = prepared.map((danmaku) => danmaku.id)
         this.selectedIds = createdIds
         const label = options.historyLabel
@@ -4435,6 +4440,7 @@ export const useEditorStore = defineStore('editor', {
           ? remainingAffected
           : this.selectedIds.filter((id: string) => validIds.has(id))
         this.markDanmakusDirty()
+        this.pruneDanmakuGroups()
         historyManager.recordSnapshot(this.danmakus, historyLabel, true)
         return { changed: true, affectedIds }
       })
@@ -4530,6 +4536,7 @@ export const useEditorStore = defineStore('editor', {
 
       this.danmakus = [...remaining, ...created]
       this.markDanmakusDirty()
+      this.pruneDanmakuGroups()
 
       const createdIds = created.map((item) => item.id)
       if (options.selectCreated !== false) {

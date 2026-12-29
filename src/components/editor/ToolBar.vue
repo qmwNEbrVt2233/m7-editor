@@ -927,7 +927,7 @@ watch(selectedCoordinateSnapshot, (next, previous) => {
 }, { deep: true })
 
 watch(
-  () => !hasSelection.value || store.showCreationTools || store.showCharArtGenerator || store.showAnimationBaker || store.showTemplateManager || store.showProjectManager || store.showSubtitleImporter || store.showPreflightDialog || store.screenRecordingMode,
+  () => !hasSelection.value || store.showCreationTools || store.showCharArtGenerator || store.showAnimationBaker || store.showTemplateManager || store.showProjectManager || store.showSubtitleImporter || store.showPreflightDialog || store.showBasExport || store.screenRecordingMode,
   (shouldCancel) => {
     if (shouldCancel && isPicking.value) {
       cancelPickMode()
@@ -946,7 +946,7 @@ function handleShortcuts(event: KeyboardEvent) {
   const isCtrl = event.ctrlKey || event.metaKey
   const isAlt = event.altKey
   const isShift = event.shiftKey
-  if (store.showCreationTools || store.showCharArtGenerator || store.showAnimationBaker || store.showTemplateManager || store.showProjectManager || store.showSubtitleImporter || store.showPreflightDialog || store.screenRecordingMode || notice.isVisible || help.isVisible) return
+  if (store.showCreationTools || store.showCharArtGenerator || store.showAnimationBaker || store.showTemplateManager || store.showProjectManager || store.showSubtitleImporter || store.showPreflightDialog || store.showBasExport || store.screenRecordingMode || notice.isVisible || help.isVisible) return
   if (event.repeat || event.isComposing || event.keyCode === 229 || isTextEditingTarget(event.target)) return
 
   if (!isCtrl && !isAlt && !isShift) {
