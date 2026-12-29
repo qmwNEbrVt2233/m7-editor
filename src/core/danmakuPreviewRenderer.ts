@@ -21,6 +21,7 @@ export interface PreviewRenderOptions {
   dragPreview?: TimelineDragPreview | null
   visibilityMode?: PreviewVisibilityMode
   selectedIdSet?: ReadonlySet<string> | null
+  isLayerVisible?: ((layer: number) => boolean) | null
 }
 
 type AtlasPage = {
@@ -735,7 +736,14 @@ export class WebGL2DanmakuPreviewRenderer {
       return
     }
 
-    const { timeMs, index, dragPreview = null, visibilityMode = null, selectedIdSet = null } = options
+    const {
+      timeMs,
+      index,
+      dragPreview = null,
+      visibilityMode = null,
+      selectedIdSet = null,
+      isLayerVisible = null,
+    } = options
     this.frameCounter += 1
 
     const gl = this.gl
@@ -756,6 +764,9 @@ export class WebGL2DanmakuPreviewRenderer {
     if (!hasDragPreview || !dragPreview) {
       for (let i = 0; i < baseEntries.length; i += 1) {
         const entry = baseEntries[i]
+        if (isLayerVisible && !isLayerVisible(entry.layer)) {
+          continue
+        }
         if (!shouldRenderEntry(entry.item.id, visibilityMode, selectedIdSet)) {
           continue
         }
@@ -770,6 +781,9 @@ export class WebGL2DanmakuPreviewRenderer {
           return
         }
         const geom = resolveTimelineDragPreviewGeometry(previewItem, dragPreview)
+        if (isLayerVisible && !isLayerVisible(geom.layer)) {
+          return
+        }
         if (timeMs < geom.startTime || timeMs > geom.startTime + geom.duration) {
           return
         }
@@ -797,6 +811,7 @@ export class WebGL2DanmakuPreviewRenderer {
           const candidate = baseEntries[baseIdx]
           if (
             dragPreview.items.has(candidate.item.id) ||
+            (isLayerVisible && !isLayerVisible(candidate.layer)) ||
             !shouldRenderEntry(candidate.item.id, visibilityMode, selectedIdSet)
           ) {
             baseIdx += 1

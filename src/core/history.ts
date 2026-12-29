@@ -26,6 +26,20 @@ export interface HistoryOperationResult {
   snapshotId: string
 }
 
+export interface HistorySnapshotSummary {
+  snapshotId: string
+  index: number
+  createdAt: number
+  description: string
+  isCurrent: boolean
+  changedIds: string[]
+  createdIds: string[]
+  deletedIds: string[]
+  addedCount: number
+  modifiedCount: number
+  deletedCount: number
+}
+
 export interface HistoryState {
   snapshots: HistorySnapshot[]
   currentIndex: number
@@ -46,10 +60,28 @@ export class HistoryManager {
   private maxSnapshots = 100
   private maxNavigationHistory = 500
   private lastSnapshotTime = 0
+  private changeListeners: Set<() => void> = new Set()
 
   // 内部维护的基准 Map，用于自动对比计算 Diff
   private lastStateMap: Map<string, string> = new Map() // ID -> JSON字符串(用于快速比对)
   private currentFullData: Map<string, DanmakuItem> = new Map() // 当前完整的弹幕库缓存
+
+  subscribe(listener: () => void): () => void {
+    this.changeListeners.add(listener)
+    return () => {
+      this.changeListeners.delete(listener)
+    }
+  }
+
+  private notifyChange() {
+    for (const listener of this.changeListeners) {
+      try {
+        listener()
+      } catch {
+        // 忽略单个监听器异常，避免破坏历史栈一致性
+      }
+    }
+  }
 
   ensureBaseline(danmakus: DanmakuItem[], description = '编辑器初始状态') {
     if (this.state.snapshots.length > 0) return
@@ -72,6 +104,7 @@ export class HistoryManager {
     this.updateInternalBase(list)
     this.lastSnapshotTime = now
     this.logOperation('记录历史基线: ' + description + ' [ID: ' + snapshot.id + ']')
+    this.notifyChange()
   }
 
   /**
@@ -177,6 +210,7 @@ export class HistoryManager {
 
     // 日志
     this.logOperation(`记录新快照: ${description || '操作'} [ID: ${snapshot.id}]（存储槽位: ${this.state.currentIndex + 1}/${this.state.snapshots.length}/${this.maxSnapshots}）`)
+    this.notifyChange()
   }
 
   /**
@@ -209,6 +243,7 @@ export class HistoryManager {
     this.pushNavigationHistory(prevSnapshot.id)
 
     this.logOperation(`撤销操作（跃迁至快照 ID: ${prevSnapshot.id} 存储槽位: ${this.state.currentIndex + 1}/${this.state.snapshots.length}/${this.maxSnapshots}）`)
+    this.notifyChange()
 
     return {
       danmakus: this.exportCurrentData(),
@@ -245,11 +280,76 @@ export class HistoryManager {
     this.pushNavigationHistory(snapshot.id)
 
     this.logOperation(`重做操作（跃迁至快照 ID: ${snapshot.id}）`)
+    this.notifyChange()
 
     return {
       danmakus: this.exportCurrentData(),
       selectedIds: this.uniqueIds(delta.upserted.map(item => item.id)),
       snapshotId: snapshot.id
+    }
+  }
+
+  /**
+   * 直接跳转至任意历史快照索引（按顺序应用逆向或正向增量补丁，保持内部 diff 基准完整一致）
+   */
+  jumpToIndex(targetIndex: number): HistoryOperationResult | null {
+    if (
+      !Number.isInteger(targetIndex) ||
+      targetIndex < 0 ||
+      targetIndex >= this.state.snapshots.length ||
+      this.state.currentIndex < 0 ||
+      targetIndex === this.state.currentIndex
+    ) {
+      return null
+    }
+
+    const touchedIds = new Set<string>()
+
+    if (targetIndex < this.state.currentIndex) {
+      for (let i = this.state.currentIndex; i > targetIndex; i--) {
+        const { delta } = this.state.snapshots[i]
+        delta.undoUpserted.forEach(item => {
+          const cloned = this.cloneDanmaku(item)
+          this.currentFullData.set(item.id, cloned)
+          this.lastStateMap.set(item.id, JSON.stringify(cloned))
+          touchedIds.add(item.id)
+        })
+        delta.undoDeletedIds.forEach(id => {
+          this.currentFullData.delete(id)
+          this.lastStateMap.delete(id)
+          touchedIds.delete(id)
+        })
+      }
+    } else {
+      for (let i = this.state.currentIndex + 1; i <= targetIndex; i++) {
+        const { delta } = this.state.snapshots[i]
+        delta.upserted.forEach(item => {
+          const cloned = this.cloneDanmaku(item)
+          this.currentFullData.set(item.id, cloned)
+          this.lastStateMap.set(item.id, JSON.stringify(cloned))
+          touchedIds.add(item.id)
+        })
+        delta.deletedIds.forEach(id => {
+          this.currentFullData.delete(id)
+          this.lastStateMap.delete(id)
+          touchedIds.delete(id)
+        })
+      }
+    }
+
+    const direction = targetIndex < this.state.currentIndex ? '回退' : '前进'
+    this.state.currentIndex = targetIndex
+    const targetSnapshot = this.state.snapshots[targetIndex]
+    this.pushNavigationHistory(targetSnapshot.id)
+
+    this.logOperation(`历史跳转（${direction}至 #${targetIndex + 1}: ${targetSnapshot.description || '操作'} [ID: ${targetSnapshot.id}]）`)
+    this.notifyChange()
+
+    const validSelectedIds = Array.from(touchedIds).filter(id => this.currentFullData.has(id))
+    return {
+      danmakus: this.exportCurrentData(),
+      selectedIds: this.uniqueIds(validSelectedIds),
+      snapshotId: targetSnapshot.id
     }
   }
 
@@ -275,20 +375,34 @@ export class HistoryManager {
     return `${currentId}|${this.state.snapshots.map((snapshot) => snapshot.id).join(',')}`
   }
 
-  listSnapshots() {
-    return this.state.snapshots.map((snapshot, index) => ({
-      snapshotId: snapshot.id,
-      index,
-      createdAt: snapshot.createdAt,
-      description: snapshot.description || '',
-      isCurrent: index === this.state.currentIndex,
-      changedIds: [...new Set([
-        ...snapshot.delta.upserted.map((item) => item.id),
-        ...snapshot.delta.deletedIds
-      ])],
-      createdIds: [...snapshot.delta.undoDeletedIds],
-      deletedIds: [...snapshot.delta.deletedIds]
-    }))
+  listSnapshots(): HistorySnapshotSummary[] {
+    return this.state.snapshots.map((snapshot, index) => {
+      const createdIdSet = new Set(snapshot.delta.undoDeletedIds)
+      const addedCount = createdIdSet.size
+      const deletedCount = snapshot.delta.deletedIds.length
+      let modifiedCount = 0
+      for (let i = 0; i < snapshot.delta.upserted.length; i += 1) {
+        if (!createdIdSet.has(snapshot.delta.upserted[i].id)) {
+          modifiedCount += 1
+        }
+      }
+      return {
+        snapshotId: snapshot.id,
+        index,
+        createdAt: snapshot.createdAt,
+        description: snapshot.description || '',
+        isCurrent: index === this.state.currentIndex,
+        changedIds: [...new Set([
+          ...snapshot.delta.upserted.map((item) => item.id),
+          ...snapshot.delta.deletedIds
+        ])],
+        createdIds: [...snapshot.delta.undoDeletedIds],
+        deletedIds: [...snapshot.delta.deletedIds],
+        addedCount,
+        modifiedCount,
+        deletedCount
+      }
+    })
   }
 
   getSnapshotDanmakus(snapshotId: string, offset = 0, limit: number | undefined = 100, maxLimit = 500) {
@@ -345,6 +459,7 @@ export class HistoryManager {
     this.currentFullData.clear()
     this.lastStateMap.clear()
     this.logOperation('清除所有历史记录')
+    this.notifyChange()
   }
 
   private pushNavigationHistory(snapshotId: string) {

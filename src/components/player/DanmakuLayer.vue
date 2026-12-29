@@ -327,6 +327,10 @@ function shouldRenderFallbackId(id: string): boolean {
   return mode === 'hide' ? !selected.has(id) : selected.has(id)
 }
 
+function isPreviewLayerVisible(layer: number): boolean {
+  return store.isLayerVisible(layer)
+}
+
 function upsertFallbackDomItem(
   container: HTMLDivElement,
   entry: IndexedDanmaku,
@@ -401,6 +405,7 @@ function renderDomFallback(timeMs: number, index: DanmakuTimelineIndex, dragPrev
   if (!dragPreview || dragPreview.items.size === 0) {
     for (let i = 0; i < baseEntries.length; i += 1) {
       const entry = baseEntries[i]
+      if (!isPreviewLayerVisible(entry.layer)) continue
       if (!shouldRenderFallbackId(entry.item.id)) continue
       upsertFallbackDomItem(container, entry, order, timeMs)
       order += 1
@@ -410,6 +415,7 @@ function renderDomFallback(timeMs: number, index: DanmakuTimelineIndex, dragPrev
     dragPreview.items.forEach((previewItem, id) => {
       if (!shouldRenderFallbackId(id)) return
       const geom = resolveTimelineDragPreviewGeometry(previewItem, dragPreview)
+      if (!isPreviewLayerVisible(geom.layer)) return
       if (timeMs < geom.startTime || timeMs > geom.startTime + geom.duration) return
       const indexed = index.getById(id)
       if (!indexed) return
@@ -429,7 +435,11 @@ function renderDomFallback(timeMs: number, index: DanmakuTimelineIndex, dragPrev
     while (baseIdx < baseEntries.length || dragIdx < activeDrags.length) {
       while (baseIdx < baseEntries.length) {
         const candidate = baseEntries[baseIdx]
-        if (dragPreview.items.has(candidate.item.id) || !shouldRenderFallbackId(candidate.item.id)) {
+        if (
+          dragPreview.items.has(candidate.item.id) ||
+          !isPreviewLayerVisible(candidate.layer) ||
+          !shouldRenderFallbackId(candidate.item.id)
+        ) {
           baseIdx += 1
           continue
         }
@@ -500,6 +510,7 @@ function renderPreviewNow(timeMs: number, allowPrewarm = false) {
       dragPreview,
       visibilityMode,
       selectedIdSet: selected,
+      isLayerVisible: isPreviewLayerVisible,
     })
 
     if (allowPrewarm && store.playing && performance.now() - frameStart < 5) {
@@ -771,6 +782,15 @@ watch(selectionVisibilityMode, () => {
   cancelPendingRender()
   renderPreviewNow(store.currentTime, false)
 })
+
+watch(
+  () => store.trackSettingsRevision,
+  () => {
+    if (isSnapshotRender.value) return
+    cancelPendingRender()
+    renderPreviewNow(store.currentTime, false)
+  }
+)
 
 watch(
   () => store.selectedIds.join('\0'),

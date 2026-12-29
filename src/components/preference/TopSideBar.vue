@@ -26,6 +26,8 @@
                 <tr><td>'</td><td>打开 / 关闭 弹幕模板</td></tr>
                 <tr><td>Ctrl + '</td><td>打开 / 关闭 字符字 / 字符画生成器</td></tr>
                 <tr><td>Ctrl + /</td><td>打开 / 关闭 特殊字符输入面板（输入框内可用）</td></tr>
+                <tr><td>Ctrl + Shift + H</td><td>打开 / 关闭 历史快照面板</td></tr>
+                <tr><td>Ctrl + F</td><td>打开 / 聚焦 弹幕大纲与搜索抽屉</td></tr>
                 <tr><td>Ctrl + S</td><td>{{ store.projectMode === 'folder' ? (nativeRuntime ? '保存文件夹工程' : '保存本地工程') : '导出工程 JSON' }}</td></tr>
                 <tr v-if="nativeRuntime && store.projectMode === 'folder'"><td>Ctrl + Alt + S</td><td>保存并备份文件夹工程</td></tr>
                 <tr v-if="store.projectMode === 'single'"><td>Ctrl + D</td><td>保存工程到本地缓存</td></tr>
@@ -51,6 +53,8 @@
                 <tr><td>Ctrl + A</td><td>全选弹幕</td></tr>
                 <tr><td>Ctrl + R</td><td>反选弹幕</td></tr>
                 <tr><td>Ctrl + Backspace</td><td>清空选择状态</td></tr>
+                <tr><td>Ctrl + G</td><td>将选中弹幕创建逻辑编组（需 ≥ 2 条）</td></tr>
+                <tr><td>Ctrl + Shift + G</td><td>取消选中弹幕的逻辑编组</td></tr>
                 <tr><td>Ctrl + Z</td><td>撤销</td></tr>
                 <tr><td>Ctrl + Y</td><td>重做</td></tr>
                 <tr><td>[</td><td>将播放头移动到弹幕的开始位置</td></tr>
@@ -69,6 +73,7 @@
                 <tr><td>9</td><td>字分隔工具</td></tr>
                 <tr><td>\</td><td>时间分割工具</td></tr>
                 <tr><td>/</td><td>展开高级工具面板</td></tr>
+                <tr><td>Tab / ↑↓（命令框内）</td><td>命令自动补全 / 浏览历史命令</td></tr>
                 <tr><td>Ctrl + ArrowDown</td><td>将起始坐标应用至结束坐标</td></tr>
                 <tr><td>Ctrl + ArrowUp</td><td>将结束坐标应用至起始坐标</td></tr>
               </tbody>
@@ -80,6 +85,7 @@
             <table class="shortcuts-table">
               <tbody>
                 <tr><td>Ctrl + Drag / Click</td><td>多选弹幕</td></tr>
+                <tr><td>Alt + Click</td><td>点击已编组弹幕时仅选中单条成员</td></tr>
                 <tr><td>ArrowLeft</td><td>按步长向左移动播放头</td></tr>
                 <tr><td>ArrowRight</td><td>按步长向右移动播放头</td></tr>
                 <tr><td>ArrowUp</td><td>向上移动视图，若有选中的弹幕则将其layer-1</td></tr>
@@ -215,6 +221,25 @@
           max="10000"
           class="dark-input"
         />
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="config-group">
+        <span>自动保存:</span>
+        <select
+          v-model="autoSaveIntervalInput"
+          class="menu-select auto-save-select"
+          aria-label="自动保存间隔"
+          title="仅在存在未保存更改时定期写入崩溃恢复快照，显式保存后自动清除"
+          @change="onAutoSaveIntervalChange"
+        >
+          <option value="off">关闭</option>
+          <option value="30">30 秒</option>
+          <option value="60">60 秒</option>
+          <option value="180">180 秒</option>
+        </select>
+        <span class="status-text auto-save-status">{{ autoSaveStatusLabel }}</span>
       </div>
     </div>
 
@@ -357,6 +382,28 @@
           class="dark-input"
         />
       </div>
+
+      <div class="divider"></div>
+
+      <button
+        type="button"
+        class="btn"
+        :class="{ 'btn-active': store.showHistoryPanel }"
+        title="查看并跳转历史快照 (Ctrl + Shift + H)"
+        @click="toggleHistoryPanel"
+      >
+        历史快照
+      </button>
+
+      <button
+        type="button"
+        class="btn"
+        :class="{ 'btn-active': store.showOutlineDrawer }"
+        title="搜索、筛选与管理全部弹幕和编组 (Ctrl + F)"
+        @click="toggleOutlineDrawer"
+      >
+        弹幕大纲
+      </button>
     </div>
     
     <input
@@ -388,6 +435,7 @@ import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import { useHelpStore } from '@/store/help'
 import { loadProject } from '@/localStorage/projectStorage'
+import { parseAutoSaveInterval } from '@/localStorage/autoSaveStorage'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { normalizeColor } from '@/utils/validation'
 import {
@@ -436,6 +484,16 @@ const showSpectrogram = ref(store.showSpectrogram)
 const spectrogramColorScheme = ref<'default' | 'customize'>(store.spectrogramColorScheme === 'default' ? 'default' : 'customize')
 const spectrogramCustomColor = ref(store.spectrogramCustomColor)
 const danmakuColorForBlock = ref(store.danmakuColorForBlock)
+const autoSaveIntervalInput = ref<string>(String(store.autoSaveInterval))
+
+const autoSaveStatusLabel = computed(() => {
+  if (store.autoSaveInterval === 'off') return '已关闭'
+  if (!store.lastAutoSavedAt) return '待触发'
+  const date = new Date(store.lastAutoSavedAt)
+  if (Number.isNaN(date.getTime())) return '待触发'
+  const pad = (v: number) => String(v).padStart(2, '0')
+  return `已存 ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+})
 
 const spectrogramColorPickerValue = computed(() => {
   const normalized = normalizeColor(spectrogramCustomColor.value)
@@ -636,6 +694,24 @@ function onSpectrogramColorChange() {
 
 function onDanmakuColorForBlockChange() {
   store.setdanmakuColorForBlock(danmakuColorForBlock.value)
+}
+
+function onAutoSaveIntervalChange(event: Event) {
+  store.setAutoSaveInterval(parseAutoSaveInterval(autoSaveIntervalInput.value))
+  const target = event.target as HTMLElement | null
+  target?.blur()
+}
+
+function toggleHistoryPanel() {
+  const next = !store.showHistoryPanel
+  store.showOutlineDrawer = false
+  store.showHistoryPanel = next
+}
+
+function toggleOutlineDrawer() {
+  const next = !store.showOutlineDrawer
+  store.showHistoryPanel = false
+  store.showOutlineDrawer = next
 }
 
 function hideShortcutsWithDelay() {
@@ -887,6 +963,13 @@ watch(
   }
 )
 
+watch(
+  () => store.autoSaveInterval,
+  (interval) => {
+    autoSaveIntervalInput.value = String(interval)
+  }
+)
+
 onBeforeUnmount(() => {
   if (shortcutsHideTimer) {
     clearTimeout(shortcutsHideTimer)
@@ -1048,6 +1131,27 @@ onBeforeUnmount(() => {
 
 .btn:active {
   background: #222;
+}
+
+.btn-active {
+  background: #245734;
+  border-color: #4caf50;
+  color: #fff;
+}
+
+.btn-active:hover {
+  background: #2c6d40;
+  border-color: #66bb6a;
+}
+
+.auto-save-select {
+  margin: 0 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.auto-save-status {
+  white-space: nowrap;
 }
 
 .btn-danger {

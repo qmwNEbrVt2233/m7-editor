@@ -41,6 +41,8 @@ export const docSections: DocSection[] = [
     ]
   },
   { id: 'interface-timeline', title: '时间轴' },
+  { id: 'interface-track-workflow', title: '轨道管理、编组与工作流' },
+  { id: 'interface-history-outline', title: '历史快照与弹幕大纲' },
   {
     id: 'interface-creation',
     title: '高级创建工具',
@@ -92,6 +94,8 @@ const sectionsWithContent = new Set([
   'interface-tools-list',
   'interface-advanced-tools',
   'interface-timeline',
+  'interface-track-workflow',
+  'interface-history-outline',
   'interface-creation',
   'interface-creation-presets',
   'interface-creation-expressions',

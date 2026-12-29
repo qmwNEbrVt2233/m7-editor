@@ -10,6 +10,61 @@
     <div v-show="hasSelection" class="panel-selected">
       <div class="panel-header">
         <h2>已选择：{{ store.selectedCount }} 条弹幕</h2>
+        <div v-if="store.hasLockedSelectedDanmakus" class="locked-selection-banner">
+          🔒 包含已锁定轨道的弹幕，编辑和删除已保护
+        </div>
+        <div v-if="activeSelectionGroup || store.selectedCount >= 2" class="selection-group-bar">
+          <template v-if="activeSelectionGroup">
+            <span
+              class="selection-group-dot"
+              :style="{ backgroundColor: activeSelectionGroup.color }"
+            />
+            <input
+              v-if="renamingSelectionGroup"
+              ref="selectionGroupInputRef"
+              v-model="selectionGroupNameDraft"
+              type="text"
+              class="selection-group-input"
+              @keydown.enter.prevent="commitSelectionGroupRename"
+              @keydown.escape.stop="renamingSelectionGroup = false"
+              @blur="commitSelectionGroupRename"
+            />
+            <span
+              v-else
+              class="selection-group-name"
+              title="双击重命名编组"
+              @dblclick="startSelectionGroupRename"
+            >
+              {{ activeSelectionGroup.name }} ({{ activeSelectionGroup.danmakuIds.length }})
+            </span>
+            <button
+              type="button"
+              class="selection-group-btn"
+              title="选中整组弹幕"
+              @click="store.selectGroup(activeSelectionGroup.id, false)"
+            >
+              全组
+            </button>
+            <button
+              type="button"
+              class="selection-group-btn danger"
+              title="取消选中弹幕的编组 (Ctrl+Shift+G)"
+              @click="store.ungroupSelectedDanmakus()"
+            >
+              解组
+            </button>
+          </template>
+          <template v-else>
+            <button
+              type="button"
+              class="selection-group-btn primary"
+              title="将所选弹幕创建为逻辑编组 (Ctrl+G)"
+              @click="store.groupSelectedDanmakus()"
+            >
+              + 创建编组 (Ctrl+G)
+            </button>
+          </template>
+        </div>
       </div>
 
       <div class="panel-content have-scrollbar">
@@ -476,6 +531,38 @@ const activeEditSelectionKey = ref<string | null>(null)
 
 // 计算属性：获取选中的弹幕
 const selectedDanmakus = computed(() => store.getSelectedDanmakus)
+
+const renamingSelectionGroup = ref(false)
+const selectionGroupNameDraft = ref('')
+const selectionGroupInputRef = ref<HTMLInputElement | null>(null)
+
+const activeSelectionGroup = computed(() => {
+  void store.groupsRevision
+  if (store.selectedIds.length === 0) return null
+  const groupMap = store.danmakuGroupMap
+  const firstGroup = groupMap.get(store.selectedIds[0]) ?? null
+  if (!firstGroup) return null
+  const allInSameGroup = store.selectedIds.every((id) => groupMap.get(id)?.id === firstGroup.id)
+  return allInSameGroup ? firstGroup : null
+})
+
+function startSelectionGroupRename() {
+  if (!activeSelectionGroup.value) return
+  selectionGroupNameDraft.value = activeSelectionGroup.value.name
+  renamingSelectionGroup.value = true
+  void nextTick(() => {
+    selectionGroupInputRef.value?.focus()
+    selectionGroupInputRef.value?.select()
+  })
+}
+
+function commitSelectionGroupRename() {
+  if (!renamingSelectionGroup.value) return
+  if (activeSelectionGroup.value && selectionGroupNameDraft.value.trim()) {
+    store.renameGroup(activeSelectionGroup.value.id, selectionGroupNameDraft.value)
+  }
+  renamingSelectionGroup.value = false
+}
 
 function toFullHexColor(value: string): string | null {
   const trimmed = value.trim()
@@ -1059,6 +1146,9 @@ async function applyFieldUpdate(path: string, inputValue: string | number | bool
 
   const result = await store.applyFieldUpdate(path, inputValue)
   if (!result.ok) {
+    if (result.code === 'TRACK_LOCKED') {
+      delete editCache.value[path]
+    }
     notice.alert(result.message, 'warn')
     return
   }
@@ -1292,6 +1382,87 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
+}
+
+.locked-selection-banner {
+  margin-top: 8px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: rgba(229, 115, 115, 0.16);
+  border: 1px solid rgba(229, 115, 115, 0.45);
+  color: #ffcdd2;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.selection-group-bar {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: #1d1d1f;
+  border: 1px solid #353538;
+}
+
+.selection-group-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.selection-group-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: #dcdcdc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+}
+
+.selection-group-input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 5px;
+  background: #141414;
+  color: #fff;
+  border: 1px solid #64b5f6;
+  border-radius: 3px;
+  font-size: 12px;
+  outline: none;
+}
+
+.selection-group-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+  border-radius: 3px;
+  border: 1px solid #444;
+  background: #2c2c2f;
+  color: #dcdcdc;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.selection-group-btn:hover {
+  background: #3a3a3e;
+  color: #fff;
+}
+
+.selection-group-btn.primary {
+  background: #245734;
+  border-color: #4caf50;
+  color: #fff;
+}
+
+.selection-group-btn.danger:hover {
+  background: #6c2821;
+  border-color: #a1392f;
+  color: #fff;
 }
 
 .panel-content {
