@@ -13,7 +13,39 @@ import {
   loadWebProject,
   saveWebProject
 } from '@/localStorage/webProjectStorage'
-import { historyManager } from '@/core/history'
+import { historyManager, type HistorySnapshotSummary } from '@/core/history'
+import {
+  buildDanmakuToGroupMap,
+  cleanTrackMeta,
+  createGroupFromSelection,
+  formatLockedTracksSummary,
+  getLockedDanmakusFromIds,
+  getTrackDisplayName,
+  hasAnyHiddenTrack,
+  hasAnyLockedTrack,
+  hasAnySoloTrack,
+  isLayerLocked,
+  isLayerVisible,
+  pruneGroupsByExistingIds,
+  sanitizeDanmakuGroups,
+  sanitizeTrackSettings,
+  serializeDanmakuGroups,
+  serializeTrackSettings,
+  ungroupSelectedIds,
+  type DanmakuGroup,
+  type TrackMeta,
+  type TrackSettingsMap
+} from '@/core/trackWorkflow'
+import {
+  clearAutoSaveSnapshot,
+  loadAutoSaveSnapshot,
+  parseAutoSaveInterval,
+  readAutoSaveIntervalPref,
+  saveAutoSaveSnapshot,
+  writeAutoSaveIntervalPref,
+  type AutoSaveIntervalOption,
+  type AutoSaveRecoverySnapshot
+} from '@/localStorage/autoSaveStorage'
 import {
   buildMediaBaseline,
   captureWorkspaceProgressBaseline,
@@ -459,6 +491,7 @@ async function waitForPromiseWithTimeout<T>(promise: Promise<T>, timeoutMs: numb
 
 let editorApiQueue: Promise<void> = Promise.resolve()
 let savedWorkspaceBaseline: WorkspaceProgressBaseline | null = null
+let unsubscribeHistoryManager: (() => void) | null = null
 
 async function withEditorOperationLock<T>(task: () => Promise<T>): Promise<T> {
   const previousOperation = editorApiQueue
@@ -907,6 +940,17 @@ export const useEditorStore = defineStore('editor', {
       showSpecialCharPicker: false,
       showSubtitleImporter: false,
       showPreflightDialog: false,
+      showHistoryPanel: false,
+      showOutlineDrawer: false,
+      trackSettings: {} as TrackSettingsMap,
+      trackSettingsRevision: 0,
+      danmakuGroups: [] as DanmakuGroup[],
+      groupsRevision: 0,
+      historySnapshotsMeta: historyManager.listSnapshots() as HistorySnapshotSummary[],
+      historyCurrentIndex: historyManager.getState().currentIndex,
+      autoSaveInterval: readAutoSaveIntervalPref() as AutoSaveIntervalOption,
+      lastAutoSavedAt: 0,
+      pendingRecoverySnapshot: null as AutoSaveRecoverySnapshot | null,
       danmakuTemplates: [] as DanmakuTemplateRecord[],
       selectedDanmakuTemplateName: savedGlobalSettings?.selectedDanmakuTemplateName || '',
       replaceDefaultDanmakuWithTemplate: savedGlobalSettings?.replaceDefaultDanmakuWithTemplate || false,
@@ -976,6 +1020,39 @@ export const useEditorStore = defineStore('editor', {
      */
     selectedCount(): number {
       return this.selectedIds.length
+    },
+
+    danmakuGroupMap(): Map<string, DanmakuGroup> {
+      void this.groupsRevision
+      return buildDanmakuToGroupMap(this.danmakuGroups)
+    },
+
+    hasAnySoloTrack(): boolean {
+      void this.trackSettingsRevision
+      return hasAnySoloTrack(this.trackSettings)
+    },
+
+    hasAnyHiddenTrack(): boolean {
+      void this.trackSettingsRevision
+      return hasAnyHiddenTrack(this.trackSettings)
+    },
+
+    hasAnyLockedTrack(): boolean {
+      void this.trackSettingsRevision
+      return hasAnyLockedTrack(this.trackSettings)
+    },
+
+    canUndo(): boolean {
+      return this.historyCurrentIndex > 0
+    },
+
+    canRedo(): boolean {
+      return this.historyCurrentIndex >= 0 && this.historyCurrentIndex < this.historySnapshotsMeta.length - 1
+    },
+
+    hasLockedSelectedDanmakus(): boolean {
+      void this.trackSettingsRevision
+      return getLockedDanmakusFromIds(this.danmakus, this.selectedIds, this.trackSettings).length > 0
     }
   },
 
@@ -1063,10 +1140,22 @@ export const useEditorStore = defineStore('editor', {
           const requested = new Set(requestedIds)
           const found = this.danmakus.filter((item: DanmakuItem) => requested.has(item.id))
           if (found.length !== requested.size) throw new Error('指定的部分弹幕不存在，未删除任何弹幕')
+          if (!fromMcp) {
+            const lockedItems = getLockedDanmakusFromIds(this.danmakus, requestedIds, this.trackSettings)
+            if (lockedItems.length > 0) {
+              return {
+                ok: false,
+                code: 'TRACK_LOCKED',
+                message: `所选弹幕位于已锁定轨道（${formatLockedTracksSummary(lockedItems, this.trackSettings)}），无法删除，请先解锁对应轨道`,
+                ...emptyResult
+              }
+            }
+          }
           historyManager.ensureBaseline(this.danmakus, 'MCP 删除前的状态')
           this.danmakus = this.danmakus.filter((item: DanmakuItem) => !requested.has(item.id))
           this.markDanmakusDirty()
           this.selectedIds = this.selectedIds.filter((id: string) => !requested.has(id))
+          this.pruneDanmakuGroups()
           historyManager.recordSnapshot(this.danmakus, `MCP 删除弹幕${found.length}条`, true)
           return {
             ok: true,
@@ -1101,6 +1190,23 @@ export const useEditorStore = defineStore('editor', {
             }
           }
           return { ok: true, ...emptyResult, warnings }
+        }
+
+        const isSelectionOnlyCommand = field === '@selection.filter' || (
+          field === '@toolbar.command' &&
+          typeof methodParams.command === 'string' &&
+          /^\/s\b/i.test(methodParams.command.trim())
+        )
+        if (!fromMcp && !isSelectionOnlyCommand && this.selectedIds.length > 0) {
+          const lockedItems = getLockedDanmakusFromIds(this.danmakus, this.selectedIds, this.trackSettings)
+          if (lockedItems.length > 0) {
+            return {
+              ok: false,
+              code: 'TRACK_LOCKED',
+              message: `所选弹幕位于已锁定轨道（${formatLockedTracksSummary(lockedItems, this.trackSettings)}），无法编辑，请先解锁对应轨道`,
+              ...emptyResult
+            }
+          }
         }
 
         const awaitsMeasurement = field === '@toolbar.center'
@@ -2003,6 +2109,7 @@ export const useEditorStore = defineStore('editor', {
           ? await backupFolderProject(this.activeFolderProjectPath, this.exportProject(), this.pendingFolderMediaPath)
           : await saveFolderProject(this.activeFolderProjectPath, this.exportProject(), this.pendingFolderMediaPath)
         await this.applyFolderProjectPayload(payload, true)
+        void this.clearAutoSaveRecovery()
         await this.refreshFileSystemState().catch((err) => console.warn('[MCP] 刷新工程列表失败:', err))
         useNoticeStore().log(backup ? '[MCP] 文件夹工程已保存并备份' : '[MCP] 文件夹工程已保存', 'success')
         return {
@@ -2332,6 +2439,10 @@ export const useEditorStore = defineStore('editor', {
       this.danmakus = danmakus
       this.markDanmakusDirty()
       this.selectedIds = []
+      this.trackSettings = {}
+      this.trackSettingsRevision += 1
+      this.danmakuGroups = []
+      this.groupsRevision += 1
       this.setTime(0)
 
       await this.enterSingleFileMode(false)
@@ -2593,6 +2704,8 @@ export const useEditorStore = defineStore('editor', {
         timelineLoop: this.timelineLoop,
         showWaveform: this.showWaveform,
         waveformColor: this.waveformColor,
+        trackSettings: this.trackSettings,
+        danmakuGroups: this.danmakuGroups,
         historySignature: historyManager.getHistorySignature()
       })
     },
@@ -2626,6 +2739,8 @@ export const useEditorStore = defineStore('editor', {
         timelineLoop: this.timelineLoop,
         showWaveform: this.showWaveform,
         waveformColor: this.waveformColor,
+        trackSettings: this.trackSettings,
+        danmakuGroups: this.danmakuGroups,
         historySignature: historyManager.getHistorySignature()
       }, savedWorkspaceBaseline)
     },
@@ -2644,6 +2759,7 @@ export const useEditorStore = defineStore('editor', {
       const project = this.exportProject()
       if (saveProject(project)) {
         this.markWorkspaceSaved()
+        void this.clearAutoSaveRecovery()
         console.log('已保存到本地')
       } else {
         notice.alert('保存到本地缓存失败（可能超出浏览器存储空间限制），请使用导出 JSON 文件保存工程', 'error', '保存失败')
@@ -2718,6 +2834,7 @@ export const useEditorStore = defineStore('editor', {
       const saved = await this.exportProjectJsonFile()
       if (saved) {
         this.markWorkspaceSaved()
+        void this.clearAutoSaveRecovery()
       }
     },
 
@@ -2898,6 +3015,10 @@ export const useEditorStore = defineStore('editor', {
     updateDanmaku(id: string, patch: any) {
       const d = this.danmakus.find((d: any) => d.id === id)
       if (!d) return
+      if (isLayerLocked(d.layer, this.trackSettings)) {
+        useNoticeStore().alert(`弹幕所在轨道（${formatLockedTracksSummary([d], this.trackSettings)}）已锁定，无法编辑`, 'warn')
+        return
+      }
 
       this._mergePatchObject(d, patch)
       this.markDanmakusDirty()
@@ -2906,6 +3027,14 @@ export const useEditorStore = defineStore('editor', {
 
     updateSelectedDanmakus(patch: any) {
       if (this.selectedIds.length === 0) return
+      const lockedItems = getLockedDanmakusFromIds(this.danmakus, this.selectedIds, this.trackSettings)
+      if (lockedItems.length > 0) {
+        useNoticeStore().alert(
+          `所选弹幕位于已锁定轨道（${formatLockedTracksSummary(lockedItems, this.trackSettings)}），无法编辑，请先解锁对应轨道`,
+          'warn'
+        )
+        return
+      }
       const selectedSet = new Set(this.selectedIds)
       let lastUpdatedId: string | null = null
       this.danmakus.forEach((d: any) => {
@@ -3031,6 +3160,8 @@ export const useEditorStore = defineStore('editor', {
           await this.applyProject(project)
           historyManager.clear()
           historyManager.recordSnapshot(this.danmakus, `加载工程(${this.danmakus.length}条弹幕)`, true)
+        } else {
+          historyManager.ensureBaseline(this.danmakus, '初始工程状态')
         }
         this.markWorkspaceSaved()
       }
@@ -3084,6 +3215,7 @@ export const useEditorStore = defineStore('editor', {
             )
             this.activeFolderProjectConfig = payload.config
             this.markWorkspaceSaved()
+            void this.clearAutoSaveRecovery()
             void this.refreshFileSystemState().catch((err) => console.warn('[工程] 刷新工程列表失败:', err))
             notice.log(`[工程] 工程已保存：${payload.config.name}`, 'success')
           } catch (error) {
@@ -3099,6 +3231,7 @@ export const useEditorStore = defineStore('editor', {
             this.pendingFolderMediaPath
           )
           await this.applyFolderProjectPayload(payload, true)
+          void this.clearAutoSaveRecovery()
           void this.refreshFileSystemState().catch((err) => console.warn('[工程] 刷新工程列表失败:', err))
           notice.log('[工程] 文件夹工程已保存', 'success')
         } catch (error) {
@@ -3127,6 +3260,7 @@ export const useEditorStore = defineStore('editor', {
           this.pendingFolderMediaPath
         )
         await this.applyFolderProjectPayload(payload, true)
+        void this.clearAutoSaveRecovery()
         void this.refreshFileSystemState().catch((err) => console.warn('[工程] 刷新工程列表失败:', err))
         notice.log('[工程] 文件夹工程已保存并备份', 'success')
       } catch (error) {
@@ -3233,12 +3367,20 @@ export const useEditorStore = defineStore('editor', {
         typeof project?.timeline?.offset === 'number' ? project.timeline.offset : 0,
         typeof project?.timeline?.scrollTop === 'number' ? project.timeline.scrollTop : 0,
       )
+
+      this.trackSettings = sanitizeTrackSettings(project?.tracks)
+      this.trackSettingsRevision += 1
+      const validIds = new Set<string>(this.danmakus.map((d: DanmakuItem) => d.id).filter(Boolean))
+      this.danmakuGroups = sanitizeDanmakuGroups(project?.groups, validIds)
+      this.groupsRevision += 1
     },
 
     // 导出时包含视频信息
     exportProject() {
       const persistedMediaUrl = this.mediaFilePath
         || (this.mediaUrl && !this.mediaUrl.startsWith('blob:') ? this.mediaUrl : '')
+      const tracks = serializeTrackSettings(this.trackSettings)
+      const groups = serializeDanmakuGroups(this.danmakuGroups)
       return {
         meta: {
           version: this.version,
@@ -3288,6 +3430,8 @@ export const useEditorStore = defineStore('editor', {
         preprocess: {
           allowNegativeValues: this.allowNegativeValues
         },
+        ...(tracks ? { tracks } : {}),
+        ...(groups ? { groups } : {}),
         danmakus: this.danmakus
       }
     },
@@ -3617,9 +3761,10 @@ export const useEditorStore = defineStore('editor', {
         const end = start + duration
 
         while (layer < maxLayers) {
+          const locked = isLayerLocked(layer, this.trackSettings)
           const bucket = intervalsByLayer.get(layer)
           const hasConflict = bucket ? bucket.some((iv) => start < iv.end && iv.start < end) : false
-          if (!hasConflict) break
+          if (!locked && !hasConflict) break
           layer++
         }
 
@@ -4409,6 +4554,14 @@ export const useEditorStore = defineStore('editor', {
      */
     deleteSelectedDanmakus(): void {
       if (this.selectedIds.length === 0) return
+      const lockedItems = getLockedDanmakusFromIds(this.danmakus, this.selectedIds, this.trackSettings)
+      if (lockedItems.length > 0) {
+        useNoticeStore().alert(
+          `所选弹幕位于已锁定轨道（${formatLockedTracksSummary(lockedItems, this.trackSettings)}），无法删除，请先解锁对应轨道`,
+          'warn'
+        )
+        return
+      }
       this._flushPendingHistoryTimers()
       const deleteSet = new Set(this.selectedIds)
       const nextDanmakus = this.danmakus.filter((d: DanmakuItem) => !deleteSet.has(d.id))
@@ -4416,6 +4569,7 @@ export const useEditorStore = defineStore('editor', {
       this.danmakus = nextDanmakus
       this.markDanmakusDirty()
       this.selectedIds = []
+      this.pruneDanmakuGroups()
 
       if (deletedCount === 0) return
 
@@ -4423,6 +4577,30 @@ export const useEditorStore = defineStore('editor', {
       historyManager.recordSnapshot(this.danmakus, `删除${deletedCount}条弹幕`, true)
 
       console.log('删除弹幕:', [...deleteSet])
+    },
+
+    deleteDanmakusByIds(ids: string[], historyLabel?: string): boolean {
+      if (!Array.isArray(ids) || ids.length === 0) return false
+      const uniqueIds = [...new Set(ids.filter(Boolean))]
+      const lockedItems = getLockedDanmakusFromIds(this.danmakus, uniqueIds, this.trackSettings)
+      if (lockedItems.length > 0) {
+        useNoticeStore().alert(
+          `目标弹幕包含已锁定轨道（${formatLockedTracksSummary(lockedItems, this.trackSettings)}），无法删除，请先解锁对应轨道`,
+          'warn'
+        )
+        return false
+      }
+      this._flushPendingHistoryTimers()
+      const deleteSet = new Set(uniqueIds)
+      const nextDanmakus = this.danmakus.filter((d: DanmakuItem) => !deleteSet.has(d.id))
+      const deletedCount = this.danmakus.length - nextDanmakus.length
+      if (deletedCount === 0) return false
+      this.danmakus = nextDanmakus
+      this.markDanmakusDirty()
+      this.selectedIds = this.selectedIds.filter((id: string) => !deleteSet.has(id))
+      this.pruneDanmakuGroups()
+      historyManager.recordSnapshot(this.danmakus, historyLabel || `删除${deletedCount}条弹幕`, true)
+      return true
     },
 
     /**
@@ -4651,9 +4829,10 @@ export const useEditorStore = defineStore('editor', {
         const end = start + duration
 
         while (layer < maxLayers) {
+          const locked = isLayerLocked(layer, this.trackSettings)
           const bucket = intervalsByLayer.get(layer)
           const hasConflict = bucket ? bucket.some((iv) => start < iv.end && iv.start < end) : false
-          if (!hasConflict) {
+          if (!locked && !hasConflict) {
             break
           }
           layer++
@@ -4680,6 +4859,7 @@ export const useEditorStore = defineStore('editor', {
         this.danmakus = result.danmakus
         this.markDanmakusDirty()
         this.selectedIds = result.selectedIds
+        this.pruneDanmakuGroups()
       }
     },
 
@@ -4693,7 +4873,337 @@ export const useEditorStore = defineStore('editor', {
         this.danmakus = result.danmakus
         this.markDanmakusDirty()
         this.selectedIds = result.selectedIds
+        this.pruneDanmakuGroups()
       }
+    },
+
+    initHistorySync(): void {
+      this.syncHistoryState()
+      if (unsubscribeHistoryManager) return
+      unsubscribeHistoryManager = historyManager.subscribe(() => {
+        this.syncHistoryState()
+      })
+    },
+
+    syncHistoryState(): void {
+      this.historySnapshotsMeta = historyManager.listSnapshots()
+      this.historyCurrentIndex = historyManager.getState().currentIndex
+    },
+
+    jumpToHistoryIndex(targetIndex: number): boolean {
+      this._flushPendingHistoryTimers()
+      const result = historyManager.jumpToIndex(targetIndex)
+      if (!result) return false
+      this.danmakus = result.danmakus
+      this.markDanmakusDirty()
+      this.selectedIds = result.selectedIds
+      this.pruneDanmakuGroups()
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('danmaku-update-buffer', { detail: { time: this.currentTime } }))
+      }
+      return true
+    },
+
+    // ====== 轨道管理（命名 / 锁定 / 隐藏 / 独奏 / 颜色） ======
+
+    isLayerVisible(layer: number): boolean {
+      return isLayerVisible(layer, this.trackSettings)
+    },
+
+    isLayerLocked(layer: number): boolean {
+      return isLayerLocked(layer, this.trackSettings)
+    },
+
+    getTrackDisplayName(layer: number): string {
+      return getTrackDisplayName(layer, this.trackSettings)
+    },
+
+    _updateTrackMeta(layer: number, updater: (prev: TrackMeta) => TrackMeta): void {
+      if (!Number.isInteger(layer) || layer < 0) return
+      const current = this.trackSettings[layer] ? { ...this.trackSettings[layer] } : {}
+      const updated = cleanTrackMeta(updater(current))
+      const nextSettings: TrackSettingsMap = { ...this.trackSettings }
+      if (updated) {
+        nextSettings[layer] = updated
+      } else {
+        delete nextSettings[layer]
+      }
+      this.trackSettings = nextSettings
+      this.trackSettingsRevision += 1
+    },
+
+    setTrackName(layer: number, name: string): void {
+      this._updateTrackMeta(layer, (meta) => ({ ...meta, name }))
+    },
+
+    setTrackColor(layer: number, color: string): void {
+      this._updateTrackMeta(layer, (meta) => ({ ...meta, color }))
+    },
+
+    toggleTrackLock(layer: number): void {
+      this._updateTrackMeta(layer, (meta) => ({ ...meta, locked: !meta.locked }))
+    },
+
+    toggleTrackHide(layer: number): void {
+      this._updateTrackMeta(layer, (meta) => ({ ...meta, hidden: !meta.hidden }))
+    },
+
+    toggleTrackSolo(layer: number): void {
+      this._updateTrackMeta(layer, (meta) => ({ ...meta, solo: !meta.solo }))
+    },
+
+    clearAllTrackLocks(): void {
+      const next: TrackSettingsMap = {}
+      let changed = false
+      for (const [key, meta] of Object.entries(this.trackSettings)) {
+        const layer = Number(key)
+        if (meta?.locked) changed = true
+        const cleaned = cleanTrackMeta({ ...meta, locked: false })
+        if (cleaned) next[layer] = cleaned
+      }
+      if (!changed) return
+      this.trackSettings = next
+      this.trackSettingsRevision += 1
+    },
+
+    clearAllTrackHides(): void {
+      const next: TrackSettingsMap = {}
+      let changed = false
+      for (const [key, meta] of Object.entries(this.trackSettings)) {
+        const layer = Number(key)
+        if (meta?.hidden) changed = true
+        const cleaned = cleanTrackMeta({ ...meta, hidden: false })
+        if (cleaned) next[layer] = cleaned
+      }
+      if (!changed) return
+      this.trackSettings = next
+      this.trackSettingsRevision += 1
+    },
+
+    clearAllTrackSolos(): void {
+      const next: TrackSettingsMap = {}
+      let changed = false
+      for (const [key, meta] of Object.entries(this.trackSettings)) {
+        const layer = Number(key)
+        if (meta?.solo) changed = true
+        const cleaned = cleanTrackMeta({ ...meta, solo: false })
+        if (cleaned) next[layer] = cleaned
+      }
+      if (!changed) return
+      this.trackSettings = next
+      this.trackSettingsRevision += 1
+    },
+
+    // ====== 逻辑弹幕编组 ======
+
+    pruneDanmakuGroups(): void {
+      if (this.danmakuGroups.length === 0) return
+      const validIds = new Set<string>(this.danmakus.map((d: DanmakuItem) => d.id))
+      const next = pruneGroupsByExistingIds(this.danmakuGroups, validIds)
+      if (JSON.stringify(next) !== JSON.stringify(this.danmakuGroups)) {
+        this.danmakuGroups = next
+        this.groupsRevision += 1
+      }
+    },
+
+    getGroupByDanmakuId(danmakuId: string): DanmakuGroup | null {
+      return this.danmakuGroupMap.get(danmakuId) ?? null
+    },
+
+    groupSelectedDanmakus(name?: string): DanmakuGroup | null {
+      const notice = useNoticeStore()
+      const validIds = new Set<string>(this.danmakus.map((d: DanmakuItem) => d.id))
+      const result = createGroupFromSelection(this.danmakuGroups, this.selectedIds, validIds, name)
+      if (!result.createdGroup) {
+        notice.log(result.error || '至少需要选中 2 条弹幕才能创建编组', 'warn')
+        return null
+      }
+      this.danmakuGroups = result.groups
+      this.groupsRevision += 1
+      notice.log(`已创建编组「${result.createdGroup.name}」（${result.createdGroup.danmakuIds.length} 条弹幕）`, 'success')
+      return result.createdGroup
+    },
+
+    ungroupSelectedDanmakus(): boolean {
+      const notice = useNoticeStore()
+      if (this.selectedIds.length === 0) {
+        notice.log('没有选中的弹幕', 'warn')
+        return false
+      }
+      const result = ungroupSelectedIds(this.danmakuGroups, this.selectedIds)
+      if (result.removedMembersCount === 0) {
+        notice.log('当前选中的弹幕不属于任何编组', 'warn')
+        return false
+      }
+      this.danmakuGroups = result.groups
+      this.groupsRevision += 1
+      notice.log(
+        result.dissolvedGroupsCount > 0
+          ? `已取消编组（移除 ${result.removedMembersCount} 条成员，解散 ${result.dissolvedGroupsCount} 个编组）`
+          : `已将 ${result.removedMembersCount} 条弹幕移出编组`,
+        'success'
+      )
+      return true
+    },
+
+    renameGroup(groupId: string, name: string): void {
+      const trimmed = name.trim().slice(0, 64)
+      if (!trimmed) return
+      const idx = this.danmakuGroups.findIndex((g: DanmakuGroup) => g.id === groupId)
+      if (idx < 0 || this.danmakuGroups[idx].name === trimmed) return
+      this.danmakuGroups = this.danmakuGroups.map((g: DanmakuGroup) => (
+        g.id === groupId ? { ...g, name: trimmed } : g
+      ))
+      this.groupsRevision += 1
+    },
+
+    setGroupColor(groupId: string, color: string): void {
+      const normalized = normalizeColor(color)
+      if (!normalized) return
+      const idx = this.danmakuGroups.findIndex((g: DanmakuGroup) => g.id === groupId)
+      if (idx < 0 || this.danmakuGroups[idx].color === normalized) return
+      this.danmakuGroups = this.danmakuGroups.map((g: DanmakuGroup) => (
+        g.id === groupId ? { ...g, color: normalized } : g
+      ))
+      this.groupsRevision += 1
+    },
+
+    selectGroup(groupId: string, multi = false): void {
+      const group = this.danmakuGroups.find((g: DanmakuGroup) => g.id === groupId)
+      if (!group) return
+      const validIds = new Set<string>(this.danmakus.map((d: DanmakuItem) => d.id))
+      const members = group.danmakuIds.filter((id: string) => validIds.has(id))
+      if (!members.length) return
+      if (multi) {
+        const selectedSet = new Set(this.selectedIds)
+        const allSelected = members.every((id: string) => selectedSet.has(id))
+        if (allSelected) {
+          members.forEach((id: string) => selectedSet.delete(id))
+        } else {
+          members.forEach((id: string) => selectedSet.add(id))
+        }
+        this.selectedIds = Array.from(selectedSet)
+      } else {
+        this.selectedIds = [...members]
+      }
+    },
+
+    dissolveGroup(groupId: string): void {
+      const target = this.danmakuGroups.find((g: DanmakuGroup) => g.id === groupId)
+      if (!target) return
+      this.danmakuGroups = this.danmakuGroups.filter((g: DanmakuGroup) => g.id !== groupId)
+      this.groupsRevision += 1
+      useNoticeStore().log(`已解散编组「${target.name}」`, 'info')
+    },
+
+    // ====== 自动保存与崩溃恢复 ======
+
+    setAutoSaveInterval(interval: AutoSaveIntervalOption): void {
+      const parsed = parseAutoSaveInterval(interval)
+      this.autoSaveInterval = parsed
+      writeAutoSaveIntervalPref(parsed)
+    },
+
+    async checkPendingAutoSaveRecovery(): Promise<AutoSaveRecoverySnapshot | null> {
+      try {
+        const snapshot = await loadAutoSaveSnapshot()
+        this.pendingRecoverySnapshot = snapshot
+        return snapshot
+      } catch {
+        this.pendingRecoverySnapshot = null
+        return null
+      }
+    },
+
+    async performAutoSaveIfDirty(): Promise<boolean> {
+      if (this.InitializationPhase || this.pendingRecoverySnapshot || this.autoSaveInterval === 'off') {
+        return false
+      }
+      if (!this.hasUnsavedWorkspaceChanges()) {
+        return false
+      }
+      this._flushPendingHistoryTimers()
+      const now = Date.now()
+      const projectName = this.projectMode === 'folder'
+        ? (this.activeFolderProjectConfig?.name || '文件夹工程')
+        : '单文件工程'
+      const saved = await saveAutoSaveSnapshot({
+        savedAt: now,
+        projectMode: this.projectMode,
+        projectPath: this.projectMode === 'folder' ? this.activeFolderProjectPath : '',
+        projectName,
+        danmakuCount: this.danmakus.length,
+        project: this.exportProject()
+      })
+      if (saved) {
+        this.lastAutoSavedAt = now
+        useNoticeStore().log(`[自动保存] 已保存恢复快照（${this.danmakus.length} 条弹幕）`, 'info')
+      }
+      return saved
+    },
+
+    async clearAutoSaveRecovery(): Promise<void> {
+      this.pendingRecoverySnapshot = null
+      this.lastAutoSavedAt = 0
+      await clearAutoSaveSnapshot()
+    },
+
+    async restorePendingRecovery(): Promise<boolean> {
+      const snapshot = this.pendingRecoverySnapshot
+      if (!snapshot) return false
+      const notice = useNoticeStore()
+
+      return withEditorOperationLock(async () => {
+        this.pausePlayback()
+        this._clearPendingEditTimers()
+
+        let restoredAsFolder = false
+        if (snapshot.projectMode === 'folder' && snapshot.projectPath) {
+          if (this.projectMode === 'folder' && isSameFsPath(this.activeFolderProjectPath, snapshot.projectPath)) {
+            await this.applyProject(snapshot.project, false, Boolean(this.mediaUrl))
+            restoredAsFolder = true
+          } else {
+            const fsState = await this.refreshFileSystemState().catch(() => null)
+            const matched = fsState?.projects.find((item) => isSameFsPath(item.path, snapshot.projectPath))
+            if (matched) {
+              this.InitializationPhase = false
+              this.projectMode = 'folder'
+              this.activeFolderProjectPath = matched.path
+              this.activeFolderProjectConfig = matched.config
+              this.pendingFolderMediaPath = ''
+              await this.applyProject(snapshot.project, false, false)
+              if (isTauriRuntime() && matched.mediaPath && matched.mediaExists && !this.mediaUrl) {
+                this.setMediaSource(convertMediaPathToUrl(matched.mediaPath), matched.mediaPath)
+              }
+              restoredAsFolder = true
+            }
+          }
+        }
+
+        if (!restoredAsFolder) {
+          await this.enterSingleFileMode(false)
+          await this.applyProject(snapshot.project, false, false)
+        }
+
+        this.InitializationPhase = false
+        this.showProjectManager = false
+        historyManager.clear()
+        historyManager.recordSnapshot(this.danmakus, `从自动保存恢复(${this.danmakus.length}条弹幕)`, true)
+
+        // 标记为未保存状态，提醒用户手动保存恢复后的工程
+        savedWorkspaceBaseline = {
+          danmakus: '__recovered_unsaved__',
+          media: '',
+          settings: '',
+          tracks: '',
+          groups: '',
+          history: ''
+        }
+        this.importTimestamp = Date.now()
+        await this.clearAutoSaveRecovery()
+        notice.log(`[恢复] 已恢复上次未保存进度（${snapshot.projectName || '工程'}，${this.danmakus.length} 条弹幕）`, 'success')
+        return true
+      })
     },
 
     /**
@@ -4736,6 +5246,14 @@ export const useEditorStore = defineStore('editor', {
       const selectedSet = new Set(this.selectedIds)
       const selectedDanmakus = this.danmakus.filter((d: DanmakuItem) => selectedSet.has(d.id))
       if (selectedDanmakus.length === 0) {
+        return
+      }
+      const lockedItems = getLockedDanmakusFromIds(this.danmakus, this.selectedIds, this.trackSettings)
+      if (lockedItems.length > 0) {
+        useNoticeStore().log(
+          `所选弹幕位于已锁定轨道（${formatLockedTracksSummary(lockedItems, this.trackSettings)}），无法移动层级`,
+          'warn'
+        )
         return
       }
 

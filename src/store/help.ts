@@ -47,6 +47,8 @@ export const docSections: DocSection[] = [
       { id: 'interface-timeline-rhythm', title: '标记、BPM 节拍、A-B 循环与波形' }
     ]
   },
+  { id: 'interface-track-workflow', title: '轨道管理、编组与工作流' },
+  { id: 'interface-history-outline', title: '历史快照与弹幕大纲' },
   {
     id: 'interface-creation',
     title: '高级创建工具',
@@ -103,6 +105,8 @@ const sectionsWithContent = new Set([
   'interface-advanced-tools',
   'interface-timeline',
   'interface-timeline-rhythm',
+  'interface-track-workflow',
+  'interface-history-outline',
   'interface-creation',
   'interface-creation-presets',
   'interface-creation-expressions',

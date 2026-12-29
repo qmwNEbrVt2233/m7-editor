@@ -1,9 +1,15 @@
-import type { DanmakuItem } from './danmaku'
+import type { DanmakuItem } from './danmaku.ts'
 import type {
   TimelineBpmConfig,
   TimelineLoopRange,
   TimelineMarker
 } from '../utils/timelineRhythm.ts'
+import {
+  serializeDanmakuGroups,
+  serializeTrackSettings,
+  type DanmakuGroup,
+  type TrackSettingsMap
+} from './trackWorkflow.ts'
 
 export interface WorkspaceProgressState {
   projectMode: 'single' | 'folder'
@@ -24,6 +30,8 @@ export interface WorkspaceProgressState {
   timelineLoop?: TimelineLoopRange
   showWaveform?: boolean
   waveformColor?: string
+  trackSettings?: TrackSettingsMap
+  danmakuGroups?: readonly DanmakuGroup[]
   historySignature?: string
 }
 
@@ -31,6 +39,8 @@ export interface WorkspaceProgressBaseline {
   danmakus: string
   media: string
   settings: string
+  tracks: string
+  groups: string
   history: string
 }
 
@@ -154,11 +164,48 @@ export function buildSettingsBaseline(
   ])
 }
 
+export function buildTracksBaseline(trackSettings?: TrackSettingsMap): string {
+  if (!trackSettings) return ''
+  const serialized = serializeTrackSettings(trackSettings)
+  if (!serialized) return ''
+  const entries = Object.keys(serialized)
+    .sort((a, b) => Number(a) - Number(b))
+    .map((key) => {
+      const meta = serialized[key]
+      return [
+        key,
+        meta.name ?? '',
+        Boolean(meta.locked),
+        Boolean(meta.hidden),
+        Boolean(meta.solo),
+        meta.color ?? ''
+      ]
+    })
+  return JSON.stringify(entries)
+}
+
+export function buildGroupsBaseline(danmakuGroups?: readonly DanmakuGroup[]): string {
+  if (!danmakuGroups || danmakuGroups.length === 0) return ''
+  const serialized = serializeDanmakuGroups(danmakuGroups)
+  if (!serialized || serialized.length === 0) return ''
+  const entries = serialized
+    .map((group) => [
+      group.id,
+      group.name,
+      group.color,
+      [...group.danmakuIds].sort()
+    ] as const)
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+  return JSON.stringify(entries)
+}
+
 export function captureWorkspaceProgressBaseline(state: WorkspaceProgressState): WorkspaceProgressBaseline {
   return {
     danmakus: buildDanmakusBaseline(state.danmakus),
     media: buildMediaBaseline(state),
     settings: buildSettingsBaseline(state),
+    tracks: buildTracksBaseline(state.trackSettings),
+    groups: buildGroupsBaseline(state.danmakuGroups),
     history: state.historySignature || ''
   }
 }
@@ -171,5 +218,7 @@ export function hasWorkspaceProgressChanges(
   if ((state.historySignature || '') !== baseline.history) return true
   if (buildMediaBaseline(state) !== baseline.media) return true
   if (buildSettingsBaseline(state) !== baseline.settings) return true
+  if (buildTracksBaseline(state.trackSettings) !== baseline.tracks) return true
+  if (buildGroupsBaseline(state.danmakuGroups) !== baseline.groups) return true
   return buildDanmakusBaseline(state.danmakus) !== baseline.danmakus
 }

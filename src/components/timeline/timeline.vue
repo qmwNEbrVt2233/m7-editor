@@ -1,254 +1,458 @@
 <template>
-  <div
-    class="timeline"
-    ref="timelineRef"
-    @mousedown="onMouseDown"
-  >
-    <!-- 刻度 -->
-    <div class="ruler">
-      <!-- A-B 循环高亮区域 -->
-      <div
-        v-if="loopGeometry && loopGeometry.visible"
-        class="loop-region"
-        :class="{ active: store.timelineLoop.enabled }"
-        :style="{ left: loopGeometry.clampedLeft + 'px', width: loopGeometry.clampedWidth + 'px' }"
-        :title="`A-B 循环区间: ${formatTimelineMs(store.timelineLoop.startMs)} - ${formatTimelineMs(store.timelineLoop.endMs)}（双击切换启用）`"
-        @dblclick.stop="store.toggleTimelineLoop()"
-      />
-      <div
-        v-if="loopGeometry && loopGeometry.showStartHandle"
-        class="loop-handle loop-handle-a"
-        :class="{ active: store.timelineLoop.enabled }"
-        :style="{ left: loopGeometry.startX + 'px' }"
-        :title="`循环起点 A: ${formatTimelineMs(store.timelineLoop.startMs)}（拖动调整）`"
-        @mousedown.stop="onLoopHandleMouseDown($event, 'start')"
-      >
-        <span class="loop-handle-tag">A</span>
-      </div>
-      <div
-        v-if="loopGeometry && loopGeometry.showEndHandle"
-        class="loop-handle loop-handle-b"
-        :class="{ active: store.timelineLoop.enabled }"
-        :style="{ left: loopGeometry.endX + 'px' }"
-        :title="`循环终点 B: ${formatTimelineMs(store.timelineLoop.endMs)}（拖动调整）`"
-        @mousedown.stop="onLoopHandleMouseDown($event, 'end')"
-      >
-        <span class="loop-handle-tag">B</span>
-      </div>
-
-      <!-- BPM 节拍标尺小节号 -->
-      <template v-if="store.timelineBpm.enabled && showBeatBarLabels">
-        <span
-          v-for="line in visibleBarLines"
-          :key="`bar-lbl-${line.barIndex}-${line.timeMs}`"
-          class="bpm-bar-label"
-          :style="{ left: (line.timeMs - offset) * scale + 3 + 'px' }"
+  <div class="timeline-shell">
+    <!-- 左侧可折叠轨道头面板 -->
+    <div
+      class="track-header-rail no-select"
+      :class="{ collapsed: trackRailCollapsed }"
+      @mousedown.stop
+      @wheel.prevent="onTrackRailWheel"
+    >
+      <div class="track-rail-top">
+        <button
+          type="button"
+          class="rail-icon-btn rail-collapse-btn"
+          :title="trackRailCollapsed ? '展开轨道管理栏' : '折叠轨道管理栏'"
+          @click="trackRailCollapsed = !trackRailCollapsed"
         >
-          {{ line.barIndex }}
-        </span>
-      </template>
+          {{ trackRailCollapsed ? '»' : '«' }}
+        </button>
 
-      <div
-        v-for="tick in ticks"
-        :key="tick.time"
-        class="tick"
-        :class="{ 'major': tick.isMajor }"
-        :style="{ left: tick.x + 'px' }"
-      >
-        <span v-if="tick.isMajor" class="tick-label">
-          {{ tick.label }}
-        </span>
-      </div>
-
-      <!-- 时间轴标记旗标 -->
-      <div
-        v-for="marker in visibleMarkers"
-        :key="marker.id"
-        class="marker-flag"
-        :class="{ editing: editingMarkerId === marker.id }"
-        :style="{ left: (marker.time - offset) * scale + 'px', '--marker-color': marker.color }"
-        :title="`${marker.label || '未命名标记'} (${formatTimelineMs(marker.time)} / ${marker.time}ms) — 点击编辑，拖动调整时间`"
-        @mousedown.stop="onMarkerMouseDown($event, marker)"
-        @contextmenu.prevent.stop="openMarkerPopover(marker, true)"
-      >
-        <span class="marker-pin" />
-        <span v-if="marker.label" class="marker-label">{{ marker.label }}</span>
-      </div>
-    </div>
-
-    <!-- 播放头 -->
-    <div
-      ref="playheadRef"
-      class="playhead"
-    ></div>
-
-    <!-- 吸附参考线 -->
-    <div
-      v-if="snappedGuideTime !== null && (dragMode !== null || draggingMarkerId !== null || draggingLoopHandle !== null)"
-      class="snap-guide"
-      :class="snappedGuideSource ? `snap-source-${snappedGuideSource}` : ''"
-      :style="{ left: (snappedGuideTime - offset) * scale + 'px' }"
-    ></div>
-
-    <SpectrogramLayer
-      :scale="scale"
-      :offset="offset"
-      :container-width="containerWidth"
-    />
-
-    <WaveformLayer
-      :scale="scale"
-      :offset="offset"
-      :container-width="containerWidth"
-    />
-
-    <!-- BPM 节拍网格覆盖层 -->
-    <div v-if="store.timelineBpm.enabled" class="beat-grid-layer" aria-hidden="true">
-      <div
-        v-for="line in visibleBeatGridLines"
-        :key="`beat-${line.kind}-${line.timeMs}`"
-        class="beat-grid-line"
-        :class="`beat-${line.kind}`"
-        :style="{ left: (line.timeMs - offset) * scale + 'px' }"
-      />
-    </div>
-
-    <!-- A-B 循环轨道区间高亮 -->
-    <div
-      v-if="store.timelineLoop.enabled && loopGeometry && loopGeometry.visible"
-      class="loop-track-overlay"
-      :style="{ left: loopGeometry.clampedLeft + 'px', width: loopGeometry.clampedWidth + 'px' }"
-      aria-hidden="true"
-    />
-
-    <!-- 标记垂直辅助线 -->
-    <div v-if="visibleMarkers.length > 0" class="marker-guide-layer" aria-hidden="true">
-      <div
-        v-for="marker in visibleMarkers"
-        :key="`guide-${marker.id}`"
-        class="marker-guide-line"
-        :style="{ left: (marker.time - offset) * scale + 'px', borderLeftColor: marker.color }"
-      />
-    </div>
-
-    <!-- 标记快速编辑弹窗（Teleport 到 body，避免时间轴高度较小时被裁剪） -->
-    <Teleport to="body">
-      <div
-        v-if="editingMarker"
-        class="marker-popover"
-        :style="markerPopoverStyle"
-        @mousedown.stop
-        @click.stop
-        @keydown.esc.stop.prevent="closeMarkerPopover"
-      >
-        <div class="marker-popover-header">
-          <span>编辑标记</span>
-          <button type="button" class="marker-popover-close" title="关闭" @click="closeMarkerPopover">×</button>
-        </div>
-        <div class="marker-popover-row">
-          <label>标签</label>
-          <input
-            ref="markerLabelInputRef"
-            v-model="markerLabelInput"
-            type="text"
-            class="marker-popover-input"
-            placeholder="输入标记名称"
-            maxlength="120"
-            @input="commitMarkerLabel"
-            @keydown.enter.prevent="closeMarkerPopover"
-          />
-        </div>
-        <div class="marker-popover-row">
-          <label>时间(ms)</label>
-          <input
-            v-model="markerTimeInput"
-            type="number"
-            min="0"
-            step="1"
-            class="marker-popover-input"
-            @change="commitMarkerTime"
-            @keydown.enter.prevent="commitMarkerTime(); closeMarkerPopover()"
-          />
-        </div>
-        <div class="marker-popover-row">
-          <label>颜色</label>
-          <div class="marker-color-presets">
+        <template v-if="!trackRailCollapsed">
+          <span class="rail-title">轨道</span>
+          <div class="rail-global-actions">
             <button
-              v-for="preset in MARKER_COLOR_PRESETS"
-              :key="preset"
               type="button"
-              class="marker-color-dot"
-              :class="{ active: markerColorInput.toUpperCase() === preset }"
-              :style="{ backgroundColor: preset }"
-              :title="preset"
-              @click="selectMarkerColor(preset)"
-            />
-            <input
-              type="color"
-              class="marker-color-custom"
-              :value="markerColorInput"
-              title="自定义标记颜色"
-              @input="onCustomMarkerColorInput"
-            />
+              class="rail-reset-btn hide"
+              :class="{ active: store.hasAnyHiddenTrack }"
+              :disabled="!store.hasAnyHiddenTrack"
+              title="取消全部隐藏"
+              @click="store.clearAllTrackHides()"
+            >
+              隐
+            </button>
+            <button
+              type="button"
+              class="rail-reset-btn solo"
+              :class="{ active: store.hasAnySoloTrack }"
+              :disabled="!store.hasAnySoloTrack"
+              title="取消全部独奏"
+              @click="store.clearAllTrackSolos()"
+            >
+              独
+            </button>
+            <button
+              type="button"
+              class="rail-reset-btn lock"
+              :class="{ active: store.hasAnyLockedTrack }"
+              :disabled="!store.hasAnyLockedTrack"
+              title="取消全部锁定"
+              @click="store.clearAllTrackLocks()"
+            >
+              锁
+            </button>
           </div>
-        </div>
-        <div class="marker-popover-actions">
-          <button type="button" class="marker-btn" @click="jumpToEditingMarker">跳转</button>
-          <button type="button" class="marker-btn marker-btn-danger" @click="deleteEditingMarker">删除</button>
-          <button type="button" class="marker-btn marker-btn-primary" @click="closeMarkerPopover">完成</button>
-        </div>
+        </template>
       </div>
-    </Teleport>
 
-    <!-- 弹幕块 -->
-    <div
-    class="tracks have-scrollbar"
-    ref="tracksRef"
-    @scroll="onTracksScroll"
-    :style="{ opacity: tracksOpacity, display: tracksHidden ? 'none' : 'block' }">
-      <div
-        v-for="layer in visibleLayers"
-        :key="layer"
-        class="track-row"
-        :style="{ top: (layer - 1) * rowHeight + 'px' }"
-      >
+      <div class="track-rail-body">
         <div
-          v-for="item in (visibleBlockItemsByLayer[layer - 1] || [])"
-          :key="item.d.id"
-          class="block"
-          :class="{ selected: item.selected }"
-          :style="item.blockStyle"
-          @mousedown.stop="onBlockMouseDown($event, item.d)"
-          @click.stop="onSelect($event, item.d)"
-          @mouseenter="onBlockMouseEnter(item.d.id)"
-          @mouseleave="onBlockMouseLeave"
+          v-for="layer in visibleLayers"
+          :key="layer"
+          class="track-header-row"
+          :class="{
+            locked: isLayerLockedState(layer - 1),
+            hiddenTrack: !isLayerVisibleState(layer - 1),
+            solo: Boolean(store.trackSettings[layer - 1]?.solo)
+          }"
+          :style="{
+            top: (layer - 1) * rowHeight - tracksScrollTop + 'px',
+            height: rowHeight + 'px',
+            borderLeftColor: store.trackSettings[layer - 1]?.color || 'transparent'
+          }"
         >
-          <!-- 宽度过小时隐藏文字 -->
-          <span
-            v-if="item.showText"
-            class="block-text"
-            :style="item.textStyle"
-          >
-            {{ item.d.content.text }}
-          </span>
+          <template v-if="trackRailCollapsed">
+            <div
+              class="collapsed-track-cell"
+              :title="getTrackHeaderTooltip(layer - 1)"
+              @click="trackRailCollapsed = false"
+            >
+              <span class="collapsed-track-idx">L{{ layer }}</span>
+              <span class="collapsed-status-dots">
+                <i v-if="store.trackSettings[layer - 1]?.hidden" class="dot hide" />
+                <i v-if="store.trackSettings[layer - 1]?.solo" class="dot solo" />
+                <i v-if="store.trackSettings[layer - 1]?.locked" class="dot lock" />
+              </span>
+            </div>
+          </template>
 
-          <!-- 手柄只在悬停时渲染 -->
-          <template v-if="hoveredBlockId === item.d.id">
-            <div class="handle left" @mousedown.stop="onResizeStart($event, item.d, 'left')" />
-            <div class="handle right" @mousedown.stop="onResizeStart($event, item.d, 'right')" />
+          <template v-else>
+            <button
+              type="button"
+              class="track-color-dot"
+              :style="{ backgroundColor: store.trackSettings[layer - 1]?.color || '#555' }"
+              title="设置轨道标记颜色"
+              @click.stop="toggleTrackColorPicker($event, layer - 1)"
+            />
+
+            <input
+              v-if="renamingTrackLayer === layer - 1"
+              ref="trackRenameInputRef"
+              v-model="renamingTrackValue"
+              type="text"
+              class="track-rename-input"
+              placeholder="轨道名称"
+              @keydown.enter.prevent="commitTrackRename(layer - 1)"
+              @keydown.escape.stop="cancelTrackRename"
+              @blur="commitTrackRename(layer - 1)"
+              @mousedown.stop
+            />
+            <span
+              v-else
+              class="track-name-label"
+              :title="`${getTrackHeaderTooltip(layer - 1)}（双击重命名）`"
+              @dblclick.stop="startTrackRename(layer - 1)"
+            >
+              {{ getTrackLabel(layer - 1) }}
+            </span>
+
+            <div class="track-row-controls">
+              <button
+                type="button"
+                class="track-ctrl-btn hide"
+                :class="{ active: Boolean(store.trackSettings[layer - 1]?.hidden) }"
+                title="隐藏此轨道（仅预览生效，不影响 XML 导出）"
+                @click.stop="store.toggleTrackHide(layer - 1)"
+              >
+                隐
+              </button>
+              <button
+                type="button"
+                class="track-ctrl-btn solo"
+                :class="{ active: Boolean(store.trackSettings[layer - 1]?.solo) }"
+                title="独奏此轨道（仅预览生效）"
+                @click.stop="store.toggleTrackSolo(layer - 1)"
+              >
+                独
+              </button>
+              <button
+                type="button"
+                class="track-ctrl-btn lock"
+                :class="{ active: Boolean(store.trackSettings[layer - 1]?.locked) }"
+                title="锁定此轨道（禁止拖动、缩放、编辑或删除）"
+                @click.stop="store.toggleTrackLock(layer - 1)"
+              >
+                锁
+              </button>
+            </div>
           </template>
         </div>
       </div>
+    </div>
 
-      <!-- 用于显示滚动条的占位符 -->
-      <div class="scrollbar-spacer" :style="{ height: scrollbarSpacerHeight + 'px' }"></div>
-      
-      <!-- 框选矩形 -->
-      <div
-        v-if="selectionBoxStyle"
-        class="selection-box"
-        :style="selectionBoxStyle"
+    <!-- 轨道颜色快捷拾色弹层 -->
+    <div
+      v-if="colorPickerLayer !== null"
+      class="track-color-popover no-select"
+      :style="{ top: colorPickerPos.top + 'px', left: colorPickerPos.left + 'px' }"
+      @mousedown.stop
+    >
+      <button
+        v-for="hex in TRACK_COLOR_PALETTE"
+        :key="hex"
+        type="button"
+        class="palette-swatch"
+        :class="{ active: store.trackSettings[colorPickerLayer]?.color?.toUpperCase() === hex.toUpperCase() }"
+        :style="{ backgroundColor: hex }"
+        :title="hex"
+        @click="selectTrackColor(colorPickerLayer, hex)"
       />
+      <button
+        type="button"
+        class="palette-clear-btn"
+        title="清除轨道颜色"
+        @click="selectTrackColor(colorPickerLayer, '')"
+      >
+        清除
+      </button>
+    </div>
+
+    <!-- 右侧时间轴视口 -->
+    <div
+      class="timeline"
+      ref="timelineRef"
+      @mousedown="onMouseDown"
+    >
+      <!-- 刻度 -->
+      <div class="ruler">
+        <!-- A-B 循环高亮区域 -->
+        <div
+          v-if="loopGeometry && loopGeometry.visible"
+          class="loop-region"
+          :class="{ active: store.timelineLoop.enabled }"
+          :style="{ left: loopGeometry.clampedLeft + 'px', width: loopGeometry.clampedWidth + 'px' }"
+          :title="`A-B 循环区间: ${formatTimelineMs(store.timelineLoop.startMs)} - ${formatTimelineMs(store.timelineLoop.endMs)}（双击切换启用）`"
+          @dblclick.stop="store.toggleTimelineLoop()"
+        />
+        <div
+          v-if="loopGeometry && loopGeometry.showStartHandle"
+          class="loop-handle loop-handle-a"
+          :class="{ active: store.timelineLoop.enabled }"
+          :style="{ left: loopGeometry.startX + 'px' }"
+          :title="`循环起点 A: ${formatTimelineMs(store.timelineLoop.startMs)}（拖动调整）`"
+          @mousedown.stop="onLoopHandleMouseDown($event, 'start')"
+        >
+          <span class="loop-handle-tag">A</span>
+        </div>
+        <div
+          v-if="loopGeometry && loopGeometry.showEndHandle"
+          class="loop-handle loop-handle-b"
+          :class="{ active: store.timelineLoop.enabled }"
+          :style="{ left: loopGeometry.endX + 'px' }"
+          :title="`循环终点 B: ${formatTimelineMs(store.timelineLoop.endMs)}（拖动调整）`"
+          @mousedown.stop="onLoopHandleMouseDown($event, 'end')"
+        >
+          <span class="loop-handle-tag">B</span>
+        </div>
+
+        <!-- BPM 节拍标尺小节号 -->
+        <template v-if="store.timelineBpm.enabled && showBeatBarLabels">
+          <span
+            v-for="line in visibleBarLines"
+            :key="`bar-lbl-${line.barIndex}-${line.timeMs}`"
+            class="bpm-bar-label"
+            :style="{ left: (line.timeMs - offset) * scale + 3 + 'px' }"
+          >
+            {{ line.barIndex }}
+          </span>
+        </template>
+
+        <div
+          v-for="tick in ticks"
+          :key="tick.time"
+          class="tick"
+          :class="{ 'major': tick.isMajor }"
+          :style="{ left: tick.x + 'px' }"
+        >
+          <span v-if="tick.isMajor" class="tick-label">
+            {{ tick.label }}
+          </span>
+        </div>
+
+        <!-- 时间轴标记旗标 -->
+        <div
+          v-for="marker in visibleMarkers"
+          :key="marker.id"
+          class="marker-flag"
+          :class="{ editing: editingMarkerId === marker.id }"
+          :style="{ left: (marker.time - offset) * scale + 'px', '--marker-color': marker.color }"
+          :title="`${marker.label || '未命名标记'} (${formatTimelineMs(marker.time)} / ${marker.time}ms) — 点击编辑，拖动调整时间`"
+          @mousedown.stop="onMarkerMouseDown($event, marker)"
+          @contextmenu.prevent.stop="openMarkerPopover(marker, true)"
+        >
+          <span class="marker-pin" />
+          <span v-if="marker.label" class="marker-label">{{ marker.label }}</span>
+        </div>
+      </div>
+
+      <!-- 播放头 -->
+      <div
+        ref="playheadRef"
+        class="playhead"
+      ></div>
+
+      <!-- 吸附参考线 -->
+      <div
+        v-if="snappedGuideTime !== null && (dragMode !== null || draggingMarkerId !== null || draggingLoopHandle !== null)"
+        class="snap-guide"
+        :class="snappedGuideSource ? `snap-source-${snappedGuideSource}` : ''"
+        :style="{ left: (snappedGuideTime - offset) * scale + 'px' }"
+      ></div>
+
+      <SpectrogramLayer
+        :scale="scale"
+        :offset="offset"
+        :container-width="containerWidth"
+      />
+
+      <WaveformLayer
+        :scale="scale"
+        :offset="offset"
+        :container-width="containerWidth"
+      />
+
+      <!-- BPM 节拍网格覆盖层 -->
+      <div v-if="store.timelineBpm.enabled" class="beat-grid-layer" aria-hidden="true">
+        <div
+          v-for="line in visibleBeatGridLines"
+          :key="`beat-${line.kind}-${line.timeMs}`"
+          class="beat-grid-line"
+          :class="`beat-${line.kind}`"
+          :style="{ left: (line.timeMs - offset) * scale + 'px' }"
+        />
+      </div>
+
+      <!-- A-B 循环轨道区间高亮 -->
+      <div
+        v-if="store.timelineLoop.enabled && loopGeometry && loopGeometry.visible"
+        class="loop-track-overlay"
+        :style="{ left: loopGeometry.clampedLeft + 'px', width: loopGeometry.clampedWidth + 'px' }"
+        aria-hidden="true"
+      />
+
+      <!-- 标记垂直辅助线 -->
+      <div v-if="visibleMarkers.length > 0" class="marker-guide-layer" aria-hidden="true">
+        <div
+          v-for="marker in visibleMarkers"
+          :key="`guide-${marker.id}`"
+          class="marker-guide-line"
+          :style="{ left: (marker.time - offset) * scale + 'px', borderLeftColor: marker.color }"
+        />
+      </div>
+
+      <!-- 标记快速编辑弹窗（Teleport 到 body，避免时间轴高度较小时被裁剪） -->
+      <Teleport to="body">
+        <div
+          v-if="editingMarker"
+          class="marker-popover"
+          :style="markerPopoverStyle"
+          @mousedown.stop
+          @click.stop
+          @keydown.esc.stop.prevent="closeMarkerPopover"
+        >
+          <div class="marker-popover-header">
+            <span>编辑标记</span>
+            <button type="button" class="marker-popover-close" title="关闭" @click="closeMarkerPopover">×</button>
+          </div>
+          <div class="marker-popover-row">
+            <label>标签</label>
+            <input
+              ref="markerLabelInputRef"
+              v-model="markerLabelInput"
+              type="text"
+              class="marker-popover-input"
+              placeholder="输入标记名称"
+              maxlength="120"
+              @input="commitMarkerLabel"
+              @keydown.enter.prevent="closeMarkerPopover"
+            />
+          </div>
+          <div class="marker-popover-row">
+            <label>时间(ms)</label>
+            <input
+              v-model="markerTimeInput"
+              type="number"
+              min="0"
+              step="1"
+              class="marker-popover-input"
+              @change="commitMarkerTime"
+              @keydown.enter.prevent="commitMarkerTime(); closeMarkerPopover()"
+            />
+          </div>
+          <div class="marker-popover-row">
+            <label>颜色</label>
+            <div class="marker-color-presets">
+              <button
+                v-for="preset in MARKER_COLOR_PRESETS"
+                :key="preset"
+                type="button"
+                class="marker-color-dot"
+                :class="{ active: markerColorInput.toUpperCase() === preset }"
+                :style="{ backgroundColor: preset }"
+                :title="preset"
+                @click="selectMarkerColor(preset)"
+              />
+              <input
+                type="color"
+                class="marker-color-custom"
+                :value="markerColorInput"
+                title="自定义标记颜色"
+                @input="onCustomMarkerColorInput"
+              />
+            </div>
+          </div>
+          <div class="marker-popover-actions">
+            <button type="button" class="marker-btn" @click="jumpToEditingMarker">跳转</button>
+            <button type="button" class="marker-btn marker-btn-danger" @click="deleteEditingMarker">删除</button>
+            <button type="button" class="marker-btn marker-btn-primary" @click="closeMarkerPopover">完成</button>
+          </div>
+        </div>
+      </Teleport>
+
+      <!-- 弹幕块 -->
+      <div
+      class="tracks have-scrollbar"
+      ref="tracksRef"
+      @scroll="onTracksScroll"
+      :style="{ opacity: tracksOpacity, display: tracksHidden ? 'none' : 'block' }">
+        <!-- 轨道行背景（锁定/隐藏状态指示） -->
+        <div
+          v-for="layer in visibleLayers"
+          :key="`bg-${layer}`"
+          class="track-row-bg"
+          :class="{
+            locked: isLayerLockedState(layer - 1),
+            hiddenTrack: !isLayerVisibleState(layer - 1)
+          }"
+          :style="{ top: (layer - 1) * rowHeight + 'px', height: rowHeight + 'px' }"
+        />
+
+        <div
+          v-for="layer in visibleLayers"
+          :key="layer"
+          class="track-row"
+          :style="{ top: (layer - 1) * rowHeight + 'px' }"
+        >
+          <div
+            v-for="item in (visibleBlockItemsByLayer[layer - 1] || [])"
+            :key="item.d.id"
+            class="block"
+            :class="{
+              selected: item.selected,
+              locked: item.locked,
+              hiddenTrack: item.hiddenTrack,
+              grouped: Boolean(item.groupColor)
+            }"
+            :style="item.blockStyle"
+            :title="item.blockTooltip"
+            @mousedown.stop="onBlockMouseDown($event, item.d)"
+            @click.stop="onSelect($event, item.d)"
+            @mouseenter="onBlockMouseEnter(item.d.id)"
+            @mouseleave="onBlockMouseLeave"
+          >
+            <!-- 编组颜色标识条 -->
+            <span
+              v-if="item.groupColor"
+              class="block-group-bar"
+              :style="{ backgroundColor: item.groupColor }"
+            />
+
+            <!-- 宽度过小时隐藏文字 -->
+            <span
+              v-if="item.showText"
+              class="block-text"
+              :style="item.textStyle"
+            >
+              {{ item.d.content.text }}
+            </span>
+
+            <!-- 手柄只在悬停且轨道未锁定时渲染 -->
+            <template v-if="hoveredBlockId === item.d.id && !item.locked">
+              <div class="handle left" @mousedown.stop="onResizeStart($event, item.d, 'left')" />
+              <div class="handle right" @mousedown.stop="onResizeStart($event, item.d, 'right')" />
+            </template>
+          </div>
+        </div>
+
+        <!-- 用于显示滚动条的占位符 -->
+        <div class="scrollbar-spacer" :style="{ height: scrollbarSpacerHeight + 'px' }"></div>
+        
+        <!-- 框选矩形 -->
+        <div
+          v-if="selectionBoxStyle"
+          class="selection-box"
+          :style="selectionBoxStyle"
+        />
+      </div>
     </div>
   </div>
 </template>
@@ -258,6 +462,11 @@ import { ref, computed, nextTick, onMounted, onUnmounted, watch, toRaw } from 'v
 import { subscribePlaybackTick, useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import { historyManager } from '@/core/history'
+import {
+  formatLockedTracksSummary,
+  getLockedDanmakusFromIds,
+  TRACK_COLOR_PALETTE
+} from '@/core/trackWorkflow'
 import {
   resolveTimelineDragPreviewGeometry,
   type TimelineDragMode,
@@ -313,6 +522,97 @@ const tracksOpacityIndex = ref(3)
 const tracksOpacity = computed(() => tracksOpacityLevels[tracksOpacityIndex.value])
 const tracksHidden = ref(false)
 const useOriginalColorWhenSelect = ref(false)
+
+// 轨道头侧栏状态
+const trackRailCollapsed = ref(false)
+const renamingTrackLayer = ref<number | null>(null)
+const renamingTrackValue = ref('')
+const trackRenameInputRef = ref<HTMLInputElement[] | HTMLInputElement | null>(null)
+const colorPickerLayer = ref<number | null>(null)
+const colorPickerPos = ref({ top: 0, left: 0 })
+
+function isLayerLockedState(layer: number): boolean {
+  void store.trackSettingsRevision
+  return store.isLayerLocked(layer)
+}
+
+function isLayerVisibleState(layer: number): boolean {
+  void store.trackSettingsRevision
+  return store.isLayerVisible(layer)
+}
+
+function getTrackLabel(layer: number): string {
+  void store.trackSettingsRevision
+  return store.getTrackDisplayName(layer)
+}
+
+function getTrackHeaderTooltip(layer: number): string {
+  void store.trackSettingsRevision
+  const meta = store.trackSettings[layer]
+  const custom = meta?.name?.trim()
+  const base = custom ? `L${layer + 1} · ${custom}` : `L${layer + 1}`
+  const flags: string[] = []
+  if (meta?.hidden) flags.push('已隐藏')
+  if (meta?.solo) flags.push('独奏中')
+  if (meta?.locked) flags.push('已锁定')
+  return flags.length ? `${base} [${flags.join(' / ')}]` : base
+}
+
+function startTrackRename(layer: number) {
+  colorPickerLayer.value = null
+  renamingTrackLayer.value = layer
+  renamingTrackValue.value = store.trackSettings[layer]?.name ?? ''
+  void nextTick(() => {
+    const raw = trackRenameInputRef.value
+    const el = Array.isArray(raw) ? raw[0] : raw
+    el?.focus()
+    el?.select()
+  })
+}
+
+function commitTrackRename(layer: number) {
+  if (renamingTrackLayer.value !== layer) return
+  store.setTrackName(layer, renamingTrackValue.value)
+  renamingTrackLayer.value = null
+}
+
+function cancelTrackRename() {
+  renamingTrackLayer.value = null
+}
+
+function toggleTrackColorPicker(event: MouseEvent, layer: number) {
+  if (colorPickerLayer.value === layer) {
+    colorPickerLayer.value = null
+    return
+  }
+  const btn = event.currentTarget as HTMLElement | null
+  const rect = btn?.getBoundingClientRect()
+  if (rect) {
+    const popoverHeight = 82
+    const top = Math.min(window.innerHeight - popoverHeight - 8, Math.max(8, rect.bottom + 4))
+    const left = Math.min(window.innerWidth - 180, Math.max(8, rect.left))
+    colorPickerPos.value = { top, left }
+  }
+  colorPickerLayer.value = layer
+}
+
+function selectTrackColor(layer: number, color: string) {
+  store.setTrackColor(layer, color)
+  colorPickerLayer.value = null
+}
+
+function onTrackRailWheel(e: WheelEvent) {
+  if (!tracksRef.value || e.deltaY === 0) return
+  if (e.altKey || e.shiftKey) return
+  tracksRef.value.scrollTop += e.deltaY
+  tracksScrollTop.value = tracksRef.value.scrollTop
+}
+
+function onDocumentMouseDownForTrackPopover() {
+  if (colorPickerLayer.value !== null) {
+    colorPickerLayer.value = null
+  }
+}
 
 const selectedIdSet = computed(() => new Set(store.selectedIds))
 
@@ -832,6 +1132,20 @@ function handleKeyboardShortcuts(e: KeyboardEvent) {
     store.clearSelection()
     return
   }
+
+  // `ctrl+g` 编组选中弹幕
+  if (lowerKey === 'g' && isCtrl && !isAlt && !isShift) {
+    e.preventDefault()
+    store.groupSelectedDanmakus()
+    return
+  }
+
+  // `ctrl+shift+g` 取消选中弹幕的编组
+  if (lowerKey === 'g' && isCtrl && !isAlt && isShift) {
+    e.preventDefault()
+    store.ungroupSelectedDanmakus()
+    return
+  }
   
   // ====== 回滚/重做 ======
   
@@ -929,6 +1243,7 @@ onMounted(() => {
   window.addEventListener('mousedown', onGlobalMouseDown)
   window.addEventListener('mousemove', onMouseMove)
   window.addEventListener('mouseup', onMouseUp)
+  window.addEventListener('mousedown', onDocumentMouseDownForTrackPopover)
   window.addEventListener('blur', onWindowBlur)
   window.addEventListener('keydown', handleKeyboardShortcuts)
   window.addEventListener('keyup', handleKeyboardUp)
@@ -961,6 +1276,7 @@ onUnmounted(() => {
   window.removeEventListener('mousedown', onGlobalMouseDown)
   window.removeEventListener('mousemove', onMouseMove)
   window.removeEventListener('mouseup', onMouseUp)
+  window.removeEventListener('mousedown', onDocumentMouseDownForTrackPopover)
   window.removeEventListener('blur', onWindowBlur)
   window.removeEventListener('keydown', handleKeyboardShortcuts)
   window.removeEventListener('keyup', handleKeyboardUp)
@@ -1400,6 +1716,10 @@ const visibleDanmakusByLayer = computed(() => {
 type RenderedTimelineBlock = {
   d: any
   selected: boolean
+  locked: boolean
+  hiddenTrack: boolean
+  groupColor: string
+  blockTooltip: string
   showText: boolean
   blockStyle: {
     position: 'absolute'
@@ -1416,6 +1736,8 @@ type RenderedTimelineBlock = {
 
 const visibleBlockItemsByLayer = computed<Record<number, RenderedTimelineBlock[]>>(() => {
   const result: Record<number, RenderedTimelineBlock[]> = {}
+  void store.trackSettingsRevision
+  void store.groupsRevision
   const layers = visibleLayers.value
   const sourceByLayer = visibleDanmakusByLayer.value
   const currentOffset = offset.value
@@ -1423,6 +1745,7 @@ const visibleBlockItemsByLayer = computed<Record<number, RenderedTimelineBlock[]
   const useDanmakuColor = store.danmakuColorForBlock
   const keepOriginalOnSelect = useOriginalColorWhenSelect.value
   const selectedSet = selectedIdSet.value
+  const groupMap = store.danmakuGroupMap
   const preview = dragPreview.value
   const maxLayerIndex = Math.max(0, store.maxLayers - 1)
 
@@ -1455,11 +1778,23 @@ const visibleBlockItemsByLayer = computed<Record<number, RenderedTimelineBlock[]
         layer = Math.max(0, Math.min(maxLayerIndex, Number(d.layer) || 0))
       }
 
+      const locked = store.isLayerLocked(layer)
+      const hiddenTrack = !store.isLayerVisible(layer)
+      const group = groupMap.get(d.id) ?? null
+      const tooltipParts: string[] = []
+      if (d.content?.text) tooltipParts.push(d.content.text)
+      if (group) tooltipParts.push(`编组: ${group.name}（Alt+点击单选）`)
+      if (locked) tooltipParts.push('轨道已锁定')
+
       const blockLeft = (startTime - currentOffset) * currentScale
       const pixelWidth = duration * currentScale
       items[j] = {
         d,
         selected,
+        locked,
+        hiddenTrack,
+        groupColor: group ? group.color : '',
+        blockTooltip: tooltipParts.join(' · '),
         showText: pixelWidth >= 10,
         blockStyle: {
           position: 'absolute',
@@ -1546,6 +1881,7 @@ const dragOffsetMs = ref(0)
 const dragInteractionChanged = ref(false)
 const snappedGuideTime = ref<number | null>(null)
 const snappedGuideSource = ref<SnapTargetSource | null>(null)
+const lockedDragNotice = ref<{ startX: number; startY: number; message: string; notified: boolean } | null>(null)
 
 // 记录拖动时所有选中弹幕的初始状态
 interface PendingPointerSnapshot {
@@ -1804,6 +2140,7 @@ function onBlockMouseDown(e: MouseEvent, d: any) {
   cancelPendingMoveFrame()
 
   const isCtrlPressed = e.ctrlKey || e.metaKey
+  const isAltPressed = e.altKey
   // Ctrl按下时不进入拖动模式，让onSelect处理多选
   if (isCtrlPressed) {
     return
@@ -1815,7 +2152,15 @@ function onBlockMouseDown(e: MouseEvent, d: any) {
     return
   }
 
-  if (!selectedIdSet.value.has(d.id)) {
+  const group = !isAltPressed ? store.getGroupByDanmakuId(d.id) : null
+  if (isAltPressed) {
+    store.selectDanmaku(d.id, false)
+  } else if (group) {
+    const allGroupSelected = group.danmakuIds.every((id) => selectedIdSet.value.has(id))
+    if (!allGroupSelected) {
+      store.selectGroup(group.id, false)
+    }
+  } else if (!selectedIdSet.value.has(d.id)) {
     store.selectDanmaku(d.id)
   }
 
@@ -1823,6 +2168,28 @@ function onBlockMouseDown(e: MouseEvent, d: any) {
   if (!selectedList.includes(d.id)) {
     return
   }
+
+  // 若点击块或当前选中集合包含锁定轨道，允许选中但不启动拖动；仅在实际尝试拖动时提示
+  if (store.isLayerLocked(d.layer)) {
+    lockedDragNotice.value = {
+      startX: e.pageX,
+      startY: e.pageY,
+      message: `轨道 ${store.getTrackDisplayName(d.layer)} 已锁定，无法拖动弹幕`,
+      notified: false
+    }
+    return
+  }
+  const lockedItems = getLockedDanmakusFromIds(store.danmakus, selectedList, store.trackSettings)
+  if (lockedItems.length > 0) {
+    lockedDragNotice.value = {
+      startX: e.pageX,
+      startY: e.pageY,
+      message: `所选弹幕包含已锁定轨道（${formatLockedTracksSummary(lockedItems, store.trackSettings)}），无法拖动`,
+      notified: false
+    }
+    return
+  }
+  lockedDragNotice.value = null
 
   dragCachesPrepared = false
   dragPreview.value = null
@@ -1884,13 +2251,37 @@ function finishBlockInteraction() {
   const hadChanges = dragInteractionChanged.value
 
   if (hadChanges && completedMode) {
-    commitDragPreview()
-    dragPreview.value = null
-    store.setTimelineDragPreview(null)
-    historyManager.recordSnapshot(
-      store.danmakus,
-      completedMode === 'move' ? '拖动弹幕' : '调整弹幕时长'
-    )
+    let blockedByLockedTarget = false
+    if (completedMode === 'move' && dragPreview.value) {
+      const preview = dragPreview.value
+      for (let i = 0; i < draggingIds.value.length; i += 1) {
+        const id = draggingIds.value[i]
+        const initial = dragInitialStates.get(id)
+        if (!initial) continue
+        const geom = resolveTimelineDragPreviewGeometry(initial, preview)
+        if (geom.layer !== initial.initialLayer && store.isLayerLocked(geom.layer)) {
+          blockedByLockedTarget = true
+          notice.alert(
+            `目标轨道 ${store.getTrackDisplayName(geom.layer)} 已锁定，无法将弹幕拖入锁定轨道`,
+            'warn'
+          )
+          break
+        }
+      }
+    }
+
+    if (!blockedByLockedTarget) {
+      commitDragPreview()
+      dragPreview.value = null
+      store.setTimelineDragPreview(null)
+      historyManager.recordSnapshot(
+        store.danmakus,
+        completedMode === 'move' ? '拖动弹幕' : '调整弹幕时长'
+      )
+    } else {
+      dragPreview.value = null
+      store.setTimelineDragPreview(null)
+    }
     suppressNextBlockClick = true
     scheduleSuppressClickReset()
   }
@@ -2020,7 +2411,13 @@ function onSelect(e: MouseEvent, d: any) {
     return
   }
   const multi = e.ctrlKey || e.metaKey
-  store.selectDanmaku(d.id, multi)
+  const isAltPressed = e.altKey
+  const group = !isAltPressed ? store.getGroupByDanmakuId(d.id) : null
+  if (group) {
+    store.selectGroup(group.id, multi)
+  } else {
+    store.selectDanmaku(d.id, multi)
+  }
 }
 
 function onResizeStart(e: MouseEvent, d: any, side: 'left' | 'right') {
@@ -2035,12 +2432,31 @@ function onResizeStart(e: MouseEvent, d: any, side: 'left' | 'right') {
     return
   }
 
+  if (store.isLayerLocked(d.layer)) {
+    notice.log(`轨道 ${store.getTrackDisplayName(d.layer)} 已锁定，无法调整弹幕时长`, 'warn')
+    return
+  }
+
   if (!selectedIdSet.value.has(d.id)) {
-    store.selectDanmaku(d.id)
+    const group = !e.altKey ? store.getGroupByDanmakuId(d.id) : null
+    if (group) {
+      store.selectGroup(group.id, false)
+    } else {
+      store.selectDanmaku(d.id)
+    }
   }
 
   const selectedList = [...store.selectedIds]
   if (!selectedList.includes(d.id)) {
+    return
+  }
+
+  const lockedItems = getLockedDanmakusFromIds(store.danmakus, selectedList, store.trackSettings)
+  if (lockedItems.length > 0) {
+    notice.log(
+      `所选弹幕包含已锁定轨道（${formatLockedTracksSummary(lockedItems, store.trackSettings)}），无法调整时长`,
+      'warn'
+    )
     return
   }
 
@@ -2254,6 +2670,20 @@ function applyBlockDragPointer(pointer: PendingPointerSnapshot) {
 }
 
 function onMouseMove(e: MouseEvent) {
+  if (lockedDragNotice.value) {
+    if ((e.buttons & 1) === 0) {
+      lockedDragNotice.value = null
+    } else if (!lockedDragNotice.value.notified) {
+      const dx = Math.abs(e.pageX - lockedDragNotice.value.startX)
+      const dy = Math.abs(e.pageY - lockedDragNotice.value.startY)
+      if (dx > DRAG_THRESHOLD_PX || dy > DRAG_THRESHOLD_PX) {
+        lockedDragNotice.value.notified = true
+        notice.log(lockedDragNotice.value.message, 'warn')
+      }
+    }
+    return
+  }
+
   if (
     (isBoxSelectingMode.value || dragging.value || dragMode.value || draggingMarkerId.value || draggingLoopHandle.value) &&
     (e.buttons & 1) === 0
@@ -2337,6 +2767,8 @@ function onMouseMove(e: MouseEvent) {
 }
 
 function onMouseUp(e?: MouseEvent) {
+  lockedDragNotice.value = null
+
   if (draggingLoopHandle.value) {
     draggingLoopHandle.value = null
     snappedGuideTime.value = null
@@ -2361,7 +2793,6 @@ function onMouseUp(e?: MouseEvent) {
     }
     return
   }
-
   // 框选模式处理
   if (isBoxSelectingMode.value) {
     isBoxSelectingMode.value = false
@@ -2418,10 +2849,331 @@ function onMouseUp(e?: MouseEvent) {
 </script>
 
 <style scoped>
+.timeline-shell {
+  --timeline-ruler-height: 26px;
+  display: flex;
+  flex-direction: row;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #1a1a1a;
+}
+
+.track-header-rail {
+  width: 176px;
+  flex-shrink: 0;
+  background: #1e1e1e;
+  border-right: 1px solid #3a3a3a;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: width 0.14s ease;
+}
+
+.track-header-rail.collapsed {
+  width: 38px;
+}
+
+.track-rail-top {
+  height: var(--timeline-ruler-height);
+  background: #2b2b2b;
+  border-bottom: 1px solid #444;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  box-sizing: content-box;
+  flex-shrink: 0;
+}
+
+.rail-icon-btn {
+  width: 20px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid #444;
+  border-radius: 3px;
+  background: #252525;
+  color: #ccc;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.rail-icon-btn:hover {
+  background: #383838;
+  color: #fff;
+}
+
+.rail-title {
+  font-size: 11px;
+  color: #aaa;
+  font-weight: 600;
+  margin-left: 2px;
+}
+
+.rail-global-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.rail-reset-btn {
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  font-size: 10px;
+  line-height: 1;
+  border-radius: 3px;
+  border: 1px solid #3c3c3c;
+  background: #232323;
+  color: #666;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rail-reset-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.rail-reset-btn.active.hide {
+  background: rgba(255, 183, 77, 0.25);
+  border-color: #ffb74d;
+  color: #ffe0b2;
+}
+
+.rail-reset-btn.active.solo {
+  background: rgba(100, 181, 246, 0.25);
+  border-color: #64b5f6;
+  color: #bbdefb;
+}
+
+.rail-reset-btn.active.lock {
+  background: rgba(229, 115, 115, 0.28);
+  border-color: #e57373;
+  color: #ffcdd2;
+}
+
+.track-rail-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: #1b1b1b;
+}
+
+.track-header-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-bottom: 1px solid #282828;
+  border-left: 3px solid transparent;
+  background: #1e1e1e;
+  font-size: 11.5px;
+  color: #d0d0d0;
+}
+
+.track-header-row:hover {
+  background: #252525;
+}
+
+.track-header-row.locked {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(229, 115, 115, 0.08) 0 5px,
+    transparent 5px 10px
+  );
+}
+
+.track-header-row.hiddenTrack {
+  opacity: 0.55;
+}
+
+.track-header-row.solo {
+  background-color: rgba(100, 181, 246, 0.09);
+}
+
+.collapsed-track-cell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+}
+
+.collapsed-track-idx {
+  font-size: 10px;
+  font-family: 'Consolas', monospace;
+  color: #bbb;
+  line-height: 1;
+}
+
+.collapsed-status-dots {
+  display: flex;
+  gap: 2px;
+}
+
+.collapsed-status-dots .dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  display: block;
+}
+
+.collapsed-status-dots .dot.hide { background: #ffb74d; }
+.collapsed-status-dots .dot.solo { background: #64b5f6; }
+.collapsed-status-dots .dot.lock { background: #e57373; }
+
+.track-color-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.track-color-dot:hover {
+  transform: scale(1.15);
+}
+
+.track-name-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+  font-size: 11.5px;
+}
+
+.track-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  padding: 0 4px;
+  background: #141414;
+  color: #fff;
+  border: 1px solid #64b5f6;
+  border-radius: 3px;
+  font-size: 11.5px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.track-row-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.track-ctrl-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 3px;
+  border: 1px solid #353535;
+  background: #252525;
+  color: #8c8c8c;
+  font-size: 10.5px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.12s ease;
+}
+
+.track-ctrl-btn:hover {
+  background: #333;
+  color: #e0e0e0;
+}
+
+.track-ctrl-btn.active.hide {
+  background: rgba(255, 183, 77, 0.28);
+  border-color: #ffb74d;
+  color: #ffe0b2;
+}
+
+.track-ctrl-btn.active.solo {
+  background: rgba(100, 181, 246, 0.3);
+  border-color: #64b5f6;
+  color: #e3f2fd;
+}
+
+.track-ctrl-btn.active.lock {
+  background: rgba(229, 115, 115, 0.32);
+  border-color: #e57373;
+  color: #ffebee;
+}
+
+.track-color-popover {
+  position: fixed;
+  z-index: 1200;
+  background: #252525;
+  border: 1px solid #444;
+  border-radius: 6px;
+  padding: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  width: 150px;
+  align-items: center;
+}
+
+.palette-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.palette-swatch.active,
+.palette-swatch:hover {
+  border-color: #fff;
+}
+
+.palette-clear-btn {
+  width: 100%;
+  margin-top: 2px;
+  padding: 3px 6px;
+  border-radius: 3px;
+  border: 1px solid #444;
+  background: #2f2f2f;
+  color: #ccc;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.palette-clear-btn:hover {
+  background: #3d3d3d;
+  color: #fff;
+}
+
 .timeline {
   --timeline-ruler-height: 26px;
   position: relative;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   height: 100%;
   background: #222;
   user-select: none;
@@ -2832,6 +3584,28 @@ function onMouseUp(e?: MouseEvent) {
   z-index: 2;
 }
 
+.track-row-bg {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  z-index: 1;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  box-sizing: border-box;
+}
+
+.track-row-bg.locked {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(229, 115, 115, 0.08) 0 6px,
+    rgba(20, 20, 20, 0.14) 6px 12px
+  );
+}
+
+.track-row-bg.hiddenTrack {
+  background-color: rgba(0, 0, 0, 0.25);
+}
+
 .block {
   position: absolute;
   height: 28px;
@@ -2843,6 +3617,27 @@ function onMouseUp(e?: MouseEvent) {
   outline: 2px solid #d8d8d8;
   outline-offset: -2px;
   z-index: 6;
+}
+
+.block.locked {
+  cursor: not-allowed;
+  outline-style: dashed;
+  outline-color: rgba(239, 154, 154, 0.85);
+}
+
+.block.hiddenTrack {
+  opacity: 0.42;
+}
+
+.block-group-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  pointer-events: none;
+  z-index: 2;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
 .block-text {

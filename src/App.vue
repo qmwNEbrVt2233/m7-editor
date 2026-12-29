@@ -54,6 +54,52 @@
       :visible="editorReady && store.showSpecialCharPicker && !store.screenRecordingMode"
       @update:visible="store.showSpecialCharPicker = $event"
     />
+    <HistoryPanel
+      :visible="editorReady && store.showHistoryPanel && !store.screenRecordingMode"
+      @update:visible="store.showHistoryPanel = $event"
+    />
+    <DanmakuOutlineDrawer
+      ref="outlineDrawerRef"
+      :visible="editorReady && store.showOutlineDrawer && !store.screenRecordingMode"
+      @update:visible="store.showOutlineDrawer = $event"
+    />
+
+    <!-- 自动保存崩溃恢复非阻塞横幅 -->
+    <Transition name="recovery-fade">
+      <div
+        v-if="store.pendingRecoverySnapshot && !store.screenRecordingMode"
+        class="recovery-banner no-select"
+        role="status"
+      >
+        <div class="recovery-info">
+          <span class="recovery-icon">⚠</span>
+          <span class="recovery-text">
+            检测到未保存的自动保存进度：
+            <strong>{{ store.pendingRecoverySnapshot.projectName || '未命名工程' }}</strong>
+            （{{ store.pendingRecoverySnapshot.danmakuCount }} 条弹幕，保存于 {{ formatRecoveryTime(store.pendingRecoverySnapshot.savedAt) }}）
+          </span>
+        </div>
+        <div class="recovery-actions">
+          <button
+            type="button"
+            class="recovery-btn primary"
+            :disabled="isRecovering"
+            @click="handleRestoreRecovery"
+          >
+            {{ isRecovering ? '正在恢复...' : '恢复上次未保存进度' }}
+          </button>
+          <button
+            type="button"
+            class="recovery-btn"
+            :disabled="isRecovering"
+            @click="handleDismissRecovery"
+          >
+            忽略并清除
+          </button>
+        </div>
+      </div>
+    </Transition>
+
     <ProjectManager
       :visible="store.showProjectManager"
       @close="store.showProjectManager = false"
@@ -82,6 +128,8 @@ import CharArtGenerator from './components/editor/CharArtGenerator.vue'
 import AnimationBaker from './components/editor/AnimationBaker.vue'
 import DanmakuTemplateManager from './components/editor/TemplateManager.vue'
 import SpecialCharPicker from './components/editor/SpecialCharPicker.vue'
+import HistoryPanel from './components/editor/HistoryPanel.vue'
+import DanmakuOutlineDrawer from './components/editor/DanmakuOutlineDrawer.vue'
 import About from './components/preference/about.vue'
 import ProjectManager from './components/preference/projectManager.vue'
 import GlobalNotice from './components/notice/GlobalNotice.vue'
@@ -109,9 +157,53 @@ let stopMcpListener: (() => void) | null = null
 let isUnmounted = false
 let stopTimelineResize: (() => void) | null = null
 let skippingProjectManager = false
+let autoSaveTimer: ReturnType<typeof setInterval> | null = null
 const showVideoExport = ref(false)
 const showBasExport = ref(false)
 const editorReady = ref(!store.InitializationPhase)
+const isRecovering = ref(false)
+const outlineDrawerRef = ref<InstanceType<typeof DanmakuOutlineDrawer> | null>(null)
+
+function formatRecoveryTime(ts: number): string {
+  const date = new Date(ts)
+  if (Number.isNaN(date.getTime())) return '未知时间'
+  const pad = (v: number) => String(v).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+async function handleRestoreRecovery() {
+  if (isRecovering.value) return
+  isRecovering.value = true
+  try {
+    const ok = await store.restorePendingRecovery()
+    if (ok) {
+      editorReady.value = true
+    }
+  } catch (error) {
+    notice.alert(error instanceof Error ? error.message : String(error), 'error', '恢复自动保存失败', error)
+  } finally {
+    isRecovering.value = false
+  }
+}
+
+async function handleDismissRecovery() {
+  await store.clearAutoSaveRecovery()
+  notice.log('[自动保存] 已忽略并清除上次恢复快照', 'info')
+}
+
+function restartAutoSaveTimer() {
+  if (autoSaveTimer !== null) {
+    clearInterval(autoSaveTimer)
+    autoSaveTimer = null
+  }
+  if (!editorReady.value || store.autoSaveInterval === 'off') {
+    return
+  }
+  const intervalMs = store.autoSaveInterval * 1000
+  autoSaveTimer = setInterval(() => {
+    void store.performAutoSaveIfDirty()
+  }, intervalMs)
+}
 
 function getMaxTimelineHeight() {
   return Math.max(100, window.innerHeight - 120)
@@ -532,6 +624,15 @@ function showContextualHelp() {
     return
   }
 
+  if (store.showHistoryPanel || store.showOutlineDrawer) {
+    if (!help.isVisible) {
+      help.show('interface-history-outline')
+    } else {
+      help.hide()
+    }
+    return
+  }
+
   if (store.selectedIds.length !== 0) {
     if (!help.isVisible) {
       help.show('interface-editor')
@@ -650,8 +751,63 @@ async function handleKeyDown(e: KeyboardEvent) {
     }
   }
 
+  // Esc 关闭历史快照面板或弹幕大纲抽屉（即使焦点在抽屉的搜索输入框内）
+  if (e.key === 'Escape' && (store.showOutlineDrawer || store.showHistoryPanel) && !help.isVisible) {
+    e.preventDefault()
+    store.showOutlineDrawer = false
+    store.showHistoryPanel = false
+    return
+  }
+
+  // Ctrl+F 打开 / 聚焦 弹幕大纲与搜索抽屉（当大纲已打开时即使在搜索框内也可重新聚焦）
+  if ((e.code === 'KeyF' || lowerKey === 'f') && isCtrl && !isAlt && !isShift) {
+    if (
+      editorReady.value &&
+      !store.screenRecordingMode &&
+      !store.showProjectManager &&
+      !store.showTemplateManager &&
+      !store.showCreationTools &&
+      !store.showCharArtGenerator &&
+      !store.showAnimationBaker &&
+      !showBasExport.value &&
+      !store.showSubtitleImporter &&
+      !store.showPreflightDialog &&
+      !help.isVisible
+    ) {
+      if (store.showOutlineDrawer) {
+        e.preventDefault()
+        outlineDrawerRef.value?.focusSearchInput()
+        return
+      }
+      if (!isTextEditingTarget(e.target)) {
+        e.preventDefault()
+        store.showHistoryPanel = false
+        store.showOutlineDrawer = true
+        return
+      }
+    }
+  }
+
   if (isTextEditingTarget(e.target)) {
     return
+  }
+
+  // Ctrl+Shift+H 打开 / 关闭 历史快照面板
+  if ((e.code === 'KeyH' || lowerKey === 'h') && isCtrl && !isAlt && isShift) {
+    if (
+      editorReady.value &&
+      !store.screenRecordingMode &&
+      !store.showProjectManager &&
+      !store.showTemplateManager &&
+      !store.showCreationTools &&
+      !store.showCharArtGenerator &&
+      !help.isVisible
+    ) {
+      e.preventDefault()
+      store.showOutlineDrawer = false
+      store.showHistoryPanel = !store.showHistoryPanel
+      return
+    }
   }
 
   if (e.code === 'Backquote' && !isCtrl && !isAlt && !isShift && !store.InitializationPhase) {
@@ -945,6 +1101,8 @@ async function handleKeyDown(e: KeyboardEvent) {
       showBasExport.value = false
       store.showSubtitleImporter = false
       store.showPreflightDialog = false
+      store.showHistoryPanel = false
+      store.showOutlineDrawer = false
       help.hide()
       store.screenRecordingMode = true
       store.setPlaybackRate(1)
@@ -976,6 +1134,9 @@ onMounted(() => {
       })
       .catch((error) => console.error('[MCP] 本机桥事件监听启动失败:', error))
   }
+  store.initHistorySync()
+  void store.checkPendingAutoSaveRecovery()
+  restartAutoSaveTimer()
   void store.loadDanmakuTemplates().catch((error) => console.error('[模板] 加载失败:', error))
   void store.loadCreationToolPresets().catch((error) => console.error('[预设] 加载失败:', error))
   window.addEventListener('keydown', handleKeyDown)
@@ -990,6 +1151,10 @@ onUnmounted(() => {
   stopMcpListener = null
   stopTimelineResize?.()
   stopTimelineResize = null
+  if (autoSaveTimer !== null) {
+    clearInterval(autoSaveTimer)
+    autoSaveTimer = null
+  }
   if (nativeRuntime) void invoke('set_mcp_frontend_ready', { ready: false }).catch(() => {})
   if (hPressTimer) {
     clearTimeout(hPressTimer)
@@ -1009,6 +1174,13 @@ watch(
     }
   },
   { immediate: true }
+)
+
+watch(
+  () => [editorReady.value, store.autoSaveInterval] as const,
+  () => {
+    restartAutoSaveTimer()
+  }
 )
 
 watch(
@@ -1157,5 +1329,90 @@ watch(
 
 .timeline-resize-handle:hover {
   background: #666;
+}
+
+.recovery-banner {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  max-width: calc(100vw - 32px);
+  padding: 10px 14px;
+  background: #252525;
+  border: 1px solid #ffb74d;
+  border-left: 4px solid #ffb74d;
+  border-radius: 6px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.65);
+  color: #f0f0f0;
+  font-size: 13px;
+}
+
+.recovery-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.recovery-icon {
+  color: #ffb74d;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.recovery-text strong {
+  color: #64b5f6;
+}
+
+.recovery-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.recovery-btn {
+  padding: 5px 12px;
+  border-radius: 4px;
+  border: 1px solid #484848;
+  background: #333;
+  color: #e0e0e0;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.recovery-btn:hover:not(:disabled) {
+  background: #404040;
+  color: #fff;
+}
+
+.recovery-btn.primary {
+  background: #2e7d32;
+  border-color: #4caf50;
+  color: #fff;
+}
+
+.recovery-btn.primary:hover:not(:disabled) {
+  background: #388e3c;
+}
+
+.recovery-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.recovery-fade-enter-active,
+.recovery-fade-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.recovery-fade-enter-from,
+.recovery-fade-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -10px);
 }
 </style>

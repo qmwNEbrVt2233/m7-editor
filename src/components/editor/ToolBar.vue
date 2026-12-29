@@ -112,13 +112,149 @@
       </div>
     </div>
     <div v-if="activeAdvancedPanel === 'command'" class="advanced-panel command-panel">
-      <textarea
-        v-model="commandInput"
-        class="advanced-text-input have-scrollbar"
-        data-special-char-target="高级工具 · 命令"
-        placeholder="输入命令后按 Enter"
-        @keydown.enter="onCommandKeydown"
-      />
+      <div class="command-input-wrapper">
+        <textarea
+          ref="commandTextareaRef"
+          v-model="commandInput"
+          class="advanced-text-input have-scrollbar"
+          data-special-char-target="高级工具 · 命令"
+          placeholder="输入命令后按 Enter（↑↓ 历史，Tab 补全）"
+          @input="onCommandInput"
+          @click="updateAutocomplete"
+          @keyup="onCommandKeyup"
+          @keydown="onCommandKeydown"
+          @blur="onCommandBlur"
+        />
+
+        <!-- 自动补全下拉框 -->
+        <div
+          v-if="showAutocomplete && autocompleteSuggestions.length > 0"
+          class="command-autocomplete have-scrollbar"
+        >
+          <button
+            v-for="(item, idx) in autocompleteSuggestions"
+            :key="`${item.category}-${item.label}`"
+            type="button"
+            class="autocomplete-item"
+            :class="{ active: idx === autocompleteIndex }"
+            @mousedown.prevent="acceptAutocomplete(item)"
+          >
+            <span class="ac-badge" :class="item.category">{{ formatCategoryLabel(item.category) }}</span>
+            <span class="ac-label">{{ item.label }}</span>
+            <span class="ac-desc">{{ item.description }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="command-toolbar-row">
+        <button
+          type="button"
+          class="cmd-btn primary"
+          :disabled="!commandInput.trim()"
+          @click="handleCommandSubmit"
+        >
+          执行
+        </button>
+        <button
+          type="button"
+          class="cmd-btn"
+          :class="{ active: showPinForm }"
+          :disabled="!commandInput.trim()"
+          title="将当前命令收藏为快捷按钮"
+          @click="togglePinForm"
+        >
+          ★ 收藏
+        </button>
+        <button
+          v-if="commandHistory.length > 0"
+          type="button"
+          class="cmd-btn"
+          :class="{ active: showHistoryList }"
+          title="查看最近执行的命令历史"
+          @click="showHistoryList = !showHistoryList"
+        >
+          历史({{ commandHistory.length }})
+        </button>
+      </div>
+
+      <!-- 收藏标签输入行 -->
+      <div v-if="showPinForm" class="pin-form">
+        <input
+          ref="pinLabelInputRef"
+          v-model="pinLabelInput"
+          type="text"
+          class="advanced-input pin-label-input"
+          placeholder="输入收藏名称..."
+          @keydown.enter.prevent="savePinnedCommand"
+          @keydown.escape.stop="showPinForm = false"
+        />
+        <div class="pin-form-actions">
+          <button type="button" class="cmd-btn primary" @click="savePinnedCommand">保存</button>
+          <button type="button" class="cmd-btn" @click="showPinForm = false">取消</button>
+        </div>
+      </div>
+
+      <!-- 收藏 / 置顶命令 Chips -->
+      <div v-if="pinnedCommands.length > 0" class="pinned-section">
+        <div class="section-mini-title">收藏命令</div>
+        <div class="pinned-chips">
+          <div
+            v-for="pin in pinnedCommands"
+            :key="pin.id"
+            class="pinned-chip"
+            :title="`${pin.command}\n点击填充，点击 ▶ 立即执行，右键删除`"
+            @contextmenu.prevent="removePinnedCommand(pin.id)"
+          >
+            <button
+              type="button"
+              class="chip-fill-btn"
+              @click="fillCommand(pin.command)"
+            >
+              ★ {{ pin.label }}
+            </button>
+            <button
+              type="button"
+              class="chip-run-btn"
+              title="立即执行此命令"
+              @click.stop="runPinnedCommand(pin.command)"
+            >
+              ▶
+            </button>
+            <button
+              type="button"
+              class="chip-remove-btn"
+              title="移除收藏"
+              @click.stop="removePinnedCommand(pin.id)"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 最近历史列表 -->
+      <div v-if="showHistoryList && commandHistory.length > 0" class="history-section">
+        <div class="section-mini-title">
+          <span>最近执行</span>
+          <button type="button" class="clear-history-link" @click="clearCommandHistory">清空</button>
+        </div>
+        <div class="history-items have-scrollbar">
+          <button
+            v-for="(cmd, idx) in commandHistory"
+            :key="`${idx}-${cmd}`"
+            type="button"
+            class="history-item-btn"
+            :title="cmd"
+            @click="fillCommand(cmd)"
+          >
+            {{ cmd }}
+          </button>
+        </div>
+      </div>
+
+      <div class="command-hint">
+        ↑↓ 浏览历史 · Tab 接受补全 · 右键收藏标签删除
+      </div>
     </div>
   </div>
 
@@ -285,6 +421,18 @@ import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import { useHelpStore } from '@/store/help'
 import { normalizeColor, roundToInteger } from '@/utils/validation'
+import {
+  applyCommandSuggestion,
+  getCommandAutocompleteSuggestions,
+  loadCommandHistory,
+  loadPinnedCommands,
+  pushCommandHistory,
+  saveCommandHistory,
+  savePinnedCommands,
+  type CommandSuggestion,
+  type CommandSuggestionCategory,
+  type PinnedCommand
+} from '@/core/commandAssistant'
 
 type ScopeMode = 'S' | 'E' | 'B'
 type Axis = 'x' | 'y'
@@ -305,6 +453,18 @@ const calculatorAngleInput = ref('')
 const calculatorLengthInput = ref('200')
 const lockAngleEnabled = ref(false)
 const commandInput = ref('')
+const commandTextareaRef = ref<HTMLTextAreaElement | null>(null)
+const pinLabelInputRef = ref<HTMLInputElement | null>(null)
+const commandHistory = ref<string[]>(loadCommandHistory())
+const historyNavIndex = ref(-1)
+const historyDraft = ref('')
+const pinnedCommands = ref<PinnedCommand[]>(loadPinnedCommands())
+const showPinForm = ref(false)
+const pinLabelInput = ref('')
+const showHistoryList = ref(false)
+const autocompleteSuggestions = ref<CommandSuggestion[]>([])
+const autocompleteIndex = ref(0)
+const showAutocomplete = ref(false)
 const pickButtonRef = ref<HTMLButtonElement | null>(null)
 const selectedDanmakus = computed(() => store.getSelectedDanmakus)
 const hasSelection = computed(() => selectedDanmakus.value.length > 0)
@@ -404,25 +564,172 @@ async function handleApplyStroke() {
   if (result.ok) notice.log(`描边完成：新增 ${result.createdIds.length} 条弹幕`, 'success')
 }
 
+function formatCategoryLabel(category: CommandSuggestionCategory): string {
+  if (category === 'prefix') return '指令'
+  if (category === 'field') return '字段'
+  if (category === 'keyword') return '关键字'
+  return '函数'
+}
+
+function updateAutocomplete() {
+  const el = commandTextareaRef.value
+  const pos = el ? (el.selectionStart ?? commandInput.value.length) : commandInput.value.length
+  const res = getCommandAutocompleteSuggestions(commandInput.value, pos, 10)
+  autocompleteSuggestions.value = res.suggestions
+  autocompleteIndex.value = 0
+  showAutocomplete.value = res.suggestions.length > 0
+}
+
+function closeAutocomplete() {
+  showAutocomplete.value = false
+  autocompleteSuggestions.value = []
+  autocompleteIndex.value = 0
+}
+
+function onCommandInput() {
+  historyNavIndex.value = -1
+  updateAutocomplete()
+}
+
+function onCommandKeyup(event: KeyboardEvent) {
+  if (
+    event.key === 'ArrowLeft' ||
+    event.key === 'ArrowRight' ||
+    event.key === 'Home' ||
+    event.key === 'End'
+  ) {
+    updateAutocomplete()
+  }
+}
+
+function onCommandBlur() {
+  window.setTimeout(() => {
+    closeAutocomplete()
+  }, 120)
+}
+
+function acceptAutocomplete(suggestion: CommandSuggestion) {
+  const el = commandTextareaRef.value
+  const pos = el ? (el.selectionStart ?? commandInput.value.length) : commandInput.value.length
+  const applied = applyCommandSuggestion(commandInput.value, pos, suggestion)
+  commandInput.value = applied.text
+  closeAutocomplete()
+  void nextTick(() => {
+    const textarea = commandTextareaRef.value
+    if (textarea) {
+      textarea.focus()
+      textarea.setSelectionRange(applied.cursorPos, applied.cursorPos)
+    }
+  })
+}
+
+function isCursorOnFirstLine(el: HTMLTextAreaElement): boolean {
+  const pos = el.selectionStart ?? 0
+  return !el.value.slice(0, pos).includes('\n')
+}
+
+function isCursorOnLastLine(el: HTMLTextAreaElement): boolean {
+  const pos = el.selectionEnd ?? el.value.length
+  return !el.value.slice(pos).includes('\n')
+}
+
+function navigateCommandHistory(direction: 'up' | 'down') {
+  if (commandHistory.value.length === 0) return
+  if (direction === 'up') {
+    if (historyNavIndex.value === -1) {
+      historyDraft.value = commandInput.value
+      historyNavIndex.value = 0
+    } else if (historyNavIndex.value < commandHistory.value.length - 1) {
+      historyNavIndex.value += 1
+    }
+    commandInput.value = commandHistory.value[historyNavIndex.value] ?? ''
+  } else {
+    if (historyNavIndex.value === -1) return
+    if (historyNavIndex.value > 0) {
+      historyNavIndex.value -= 1
+      commandInput.value = commandHistory.value[historyNavIndex.value] ?? ''
+    } else {
+      historyNavIndex.value = -1
+      commandInput.value = historyDraft.value
+    }
+  }
+  closeAutocomplete()
+  void nextTick(() => {
+    const el = commandTextareaRef.value
+    if (el) {
+      const len = el.value.length
+      el.setSelectionRange(len, len)
+    }
+  })
+}
+
 function onCommandKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) {
     return
   }
-  event.preventDefault()
-  void handleCommandSubmit()
+
+  if (showAutocomplete.value && autocompleteSuggestions.value.length > 0) {
+    if (event.key === 'Tab') {
+      event.preventDefault()
+      acceptAutocomplete(autocompleteSuggestions.value[autocompleteIndex.value] || autocompleteSuggestions.value[0])
+      return
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      autocompleteIndex.value = (autocompleteIndex.value + 1) % autocompleteSuggestions.value.length
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      autocompleteIndex.value =
+        (autocompleteIndex.value - 1 + autocompleteSuggestions.value.length) % autocompleteSuggestions.value.length
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      closeAutocomplete()
+      return
+    }
+  }
+
+  const el = event.target as HTMLTextAreaElement
+  if (event.key === 'ArrowUp' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    if (isCursorOnFirstLine(el)) {
+      event.preventDefault()
+      navigateCommandHistory('up')
+      return
+    }
+  }
+  if (event.key === 'ArrowDown' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    if (isCursorOnLastLine(el)) {
+      event.preventDefault()
+      navigateCommandHistory('down')
+      return
+    }
+  }
+
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault()
+    closeAutocomplete()
+    void handleCommandSubmit()
+  }
 }
 
-async function handleCommandSubmit() {
-  const rawCommand = commandInput.value
+async function executeRawCommand(rawCommand: string, clearInputAfterSuccess: boolean) {
   const command = rawCommand.trim()
   if (!command) {
     notice.log('命令为空，未执行', 'warn', rawCommand)
     return
   }
-  const field = /^\/s\b/.test(command) ? '@selection.filter' : '@toolbar.command'
+  const field = /^\/s\b/i.test(command) ? '@selection.filter' : '@toolbar.command'
   const result = await store.applyFieldUpdate(field, { command })
   if (result.ok) {
     result.warnings.forEach((warning) => notice.alert(warning, 'warn'))
+    commandHistory.value = pushCommandHistory(commandHistory.value, command)
+    saveCommandHistory(commandHistory.value)
+    historyNavIndex.value = -1
+    historyDraft.value = ''
     notice.log(
       field === '@selection.filter'
         ? `筛选命令执行成功：选中 ${result.selectedIds.length} 条弹幕`
@@ -430,10 +737,75 @@ async function handleCommandSubmit() {
       'success',
       rawCommand
     )
-    commandInput.value = ''
+    if (clearInputAfterSuccess) {
+      commandInput.value = ''
+      closeAutocomplete()
+    }
   } else {
     notice.log(result.message, 'warn', rawCommand)
   }
+}
+
+async function handleCommandSubmit() {
+  await executeRawCommand(commandInput.value, true)
+}
+
+function togglePinForm() {
+  if (!commandInput.value.trim()) return
+  showPinForm.value = !showPinForm.value
+  if (showPinForm.value) {
+    const snippet = commandInput.value.trim().slice(0, 14)
+    pinLabelInput.value = snippet
+    void nextTick(() => {
+      pinLabelInputRef.value?.focus()
+      pinLabelInputRef.value?.select()
+    })
+  }
+}
+
+function savePinnedCommand() {
+  const command = commandInput.value.trim()
+  if (!command) return
+  const label = pinLabelInput.value.trim() || command.slice(0, 14)
+  const item: PinnedCommand = {
+    id: `pin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    label: label.slice(0, 24),
+    command
+  }
+  pinnedCommands.value = [...pinnedCommands.value, item]
+  savePinnedCommands(pinnedCommands.value)
+  showPinForm.value = false
+  pinLabelInput.value = ''
+  notice.log(`已收藏命令「${item.label}」`, 'success')
+}
+
+function removePinnedCommand(id: string) {
+  pinnedCommands.value = pinnedCommands.value.filter((item) => item.id !== id)
+  savePinnedCommands(pinnedCommands.value)
+}
+
+function fillCommand(command: string) {
+  commandInput.value = command
+  historyNavIndex.value = -1
+  closeAutocomplete()
+  void nextTick(() => {
+    const el = commandTextareaRef.value
+    if (el) {
+      el.focus()
+      el.setSelectionRange(command.length, command.length)
+    }
+  })
+}
+
+function runPinnedCommand(command: string) {
+  void executeRawCommand(command, false)
+}
+
+function clearCommandHistory() {
+  commandHistory.value = []
+  historyNavIndex.value = -1
+  saveCommandHistory([])
+  showHistoryList.value = false
 }
 
 function validateCalculatorAngleInput(): boolean {
@@ -775,7 +1147,264 @@ onBeforeUnmount(() => {
 .command-panel {
   flex: 1;
   min-height: 0;
-  gap: 10px;
+  gap: 8px;
+}
+
+.command-input-wrapper {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.command-autocomplete {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 2px);
+  max-height: 170px;
+  overflow-y: auto;
+  background: #222;
+  border: 1px solid #4a4a4a;
+  border-radius: 4px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+}
+
+.autocomplete-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid #2e2e2e;
+  color: #e0e0e0;
+  text-align: left;
+  cursor: pointer;
+  font-size: 11.5px;
+}
+
+.autocomplete-item:last-child {
+  border-bottom: none;
+}
+
+.autocomplete-item:hover,
+.autocomplete-item.active {
+  background: #2e3d4c;
+  color: #fff;
+}
+
+.ac-badge {
+  font-size: 9.5px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.ac-badge.prefix { background: rgba(255, 183, 77, 0.22); color: #ffcc80; }
+.ac-badge.field { background: rgba(100, 181, 246, 0.22); color: #90caf9; }
+.ac-badge.keyword { background: rgba(186, 104, 200, 0.24); color: #ce93d8; }
+.ac-badge.func { background: rgba(76, 175, 80, 0.22); color: #a5d6a7; }
+
+.ac-label {
+  font-family: 'Consolas', monospace;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.ac-desc {
+  color: #999;
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.command-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.cmd-btn {
+  padding: 4px 8px;
+  border-radius: 3px;
+  border: 1px solid #3f3f3f;
+  background: #282828;
+  color: #d8d8d8;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.cmd-btn:hover:not(:disabled) {
+  background: #353535;
+  border-color: #555;
+  color: #fff;
+}
+
+.cmd-btn.primary {
+  background: #27683b;
+  border-color: #4caf50;
+  color: #fff;
+}
+
+.cmd-btn.primary:hover:not(:disabled) {
+  background: #2d8046;
+}
+
+.cmd-btn.active {
+  border-color: #64b5f6;
+  color: #90caf9;
+}
+
+.cmd-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  background: #242424;
+  border: 1px solid #3a3a3a;
+  border-radius: 4px;
+}
+
+.pin-label-input {
+  height: 28px;
+  font-size: 12px;
+}
+
+.pin-form-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.section-mini-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #9a9a9a;
+  margin-bottom: 4px;
+}
+
+.pinned-section,
+.history-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pinned-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pinned-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  background: #272727;
+  border: 1px solid #3f3f3f;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.pinned-chip:hover {
+  border-color: #64b5f6;
+}
+
+.chip-fill-btn {
+  background: transparent;
+  border: none;
+  color: #e0e0e0;
+  font-size: 11px;
+  padding: 3px 6px;
+  cursor: pointer;
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip-fill-btn:hover {
+  color: #fff;
+}
+
+.chip-run-btn,
+.chip-remove-btn {
+  background: transparent;
+  border: none;
+  color: #999;
+  font-size: 10px;
+  padding: 3px 4px;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.chip-run-btn:hover {
+  color: #4caf50;
+}
+
+.chip-remove-btn:hover {
+  color: #ef9a9a;
+}
+
+.clear-history-link {
+  background: transparent;
+  border: none;
+  color: #888;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.clear-history-link:hover {
+  color: #ef9a9a;
+}
+
+.history-items {
+  max-height: 116px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.history-item-btn {
+  width: 100%;
+  text-align: left;
+  padding: 4px 6px;
+  border-radius: 3px;
+  border: 1px solid #323232;
+  background: #242424;
+  color: #ccc;
+  font-family: 'Consolas', monospace;
+  font-size: 11px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-item-btn:hover {
+  background: #2f2f2f;
+  color: #fff;
+}
+
+.command-hint {
+  font-size: 10.5px;
+  color: #777;
+  line-height: 1.4;
 }
 
 .toolbar {

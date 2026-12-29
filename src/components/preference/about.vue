@@ -381,6 +381,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
         <tr><td>配置播放头移动步长</td><td>16.666667（/60）</td></tr>
         <tr><td>配置新建弹幕的默认生存时间</td><td>1000</td></tr>
         <tr><td>maxLayer 最大层数</td><td>100</td></tr>
+        <tr><td>自动保存间隔</td><td>60 秒（支持关闭 / 30s / 60s / 180s）</td></tr>
       </tbody>
     </table>
     <h3>功能详解</h3>
@@ -390,6 +391,8 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <ul><li>设置使用<code>;</code>创建弹幕时的默认生存时间，可使用<code>*倍率</code>设置相对移动步长的倍率</li></ul>
     <p>maxLayer 最大层数</p>
     <ul><li>设置轨道数量，此选项影响自动分配层级的上限</li></ul>
+    <p>自动保存间隔</p>
+    <ul><li>仅当工作区存在未保存更改时按设定间隔将恢复快照写入浏览器 IndexedDB（不可用时自动回退至 localStorage）；显式保存或导出工程后自动清除，并在异常退出后重新进入编辑器时弹出非阻塞恢复横幅</li></ul>
     <p>播放头移动步长、新建弹幕生存时间和预览渲染模式等会自动保存为全局设置；应用中保存在文档目录的应用配置，网页版保存在浏览器本地存储。</p>
   `,
 
@@ -467,6 +470,8 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li>勾选<strong>显示音频波形</strong>后，在轨道背景中渲染时域音频波形，可与频谱图共存，并支持自定义波形颜色</li>
       <li>右侧提供 <strong>BPM</strong>、<strong>标记</strong>、<strong>A-B 循环</strong> 三个紧凑浮层入口，详细用法请查看「时间轴 → 标记、BPM 节拍、A-B 循环与波形」章节</li>
     </ul>
+    <p>历史快照（<kbd>Ctrl + Shift + H</kbd>）与弹幕大纲（<kbd>Ctrl + F</kbd>）</p>
+    <ul><li>辅助菜单提供快速入口，可随时打开可视化历史快照面板或弹幕大纲/搜索抽屉</li></ul>
   `,
 
   'interface-editor': `
@@ -648,12 +653,19 @@ const sectionContents = computed<Record<string, string>>(() => ({
       </ul>
     </ul>
     <ul><li><strong>例：</strong><kbd>/s id:"1~3,7,19"; startTime:"1000~56000,300",text:"<^sample>"; size:"127"</kbd></li></ul>
+
+    <p><strong>命令增强特性：</strong></p>
+    <ul>
+      <li><strong>命令历史持久化</strong>：自动记录最近执行的 50 条命令；在命令框首行/末行按 <kbd>↑</kbd> / <kbd>↓</kbd> 快速翻阅，或点击「历史」按钮查看列表</li>
+      <li><strong>智能自动补全</strong>：输入字段名、<code>/s</code>、<code>upset</code> 或数学函数时自动弹出补全菜单，按 <kbd>Tab</kbd> 或鼠标点击一键填入</li>
+      <li><strong>收藏 / 置顶命令</strong>：点击「★ 收藏」为常用命令命名并固定为快捷标签；点击标签回填、点击 <code>▶</code> 立即执行、右键或点击 <code>×</code> 移除</li>
+    </ul>
   `,
 
   'interface-timeline': `
     <subtitle>时间轴区域</subtitle>
     <ul>
-      <li>显示多层轨道（层数可自定，默认 100 层）</li>
+      <li>显示多层轨道（层数可自定，默认 100 层），左侧提供可折叠的轨道管理栏</li>
       <li>可拖动播放头</li>
       <li>可拖动弹幕块位置</li>
       <li>可拉伸弹幕块左右边界以修改时间范围</li>
@@ -717,6 +729,55 @@ const sectionContents = computed<Record<string, string>>(() => ({
         <tr><td>L</td><td>开启 / 关闭 A-B 循环播放</td></tr>
       </tbody>
     </table>
+  `,
+
+  'interface-track-workflow': `
+    <subtitle>轨道管理、编组与工作流</subtitle>
+
+    <h3 style="margin-top: 0;">轨道头管理（命名 / 颜色 / 隐藏 / 独奏 / 锁定）</h3>
+    <p>时间轴左侧提供可折叠的轨道管理栏，与虚拟滚动轨道严格行对齐：</p>
+    <ul>
+      <li><strong>轨道命名与标记色</strong>：默认显示 <code>L1</code>、<code>L2</code>…，<strong>双击轨道名</strong>可内联重命名；点击左侧小圆点可为轨道分配颜色标记。</li>
+      <li><strong>隐藏（隐）与独奏（独）</strong>：实时作用于 <strong>WebGL2 与 DOM 预览渲染</strong>。若任意轨道开启「独奏」，则仅渲染开启独奏且未隐藏的轨道；否则渲染全部未隐藏轨道。<em>注意：隐藏/独奏仅影响实时预览，不会过滤 XML 导出。</em></li>
+      <li><strong>锁定（锁）</strong>：已锁定轨道在时间轴上以斜纹与虚线边框标识；拖动、缩放、层移、编辑或删除锁定轨道上的弹幕会被拦截并给出清晰提示，单击锁定弹幕仅选中而不会误拖动。</li>
+      <li><strong>顶栏一键复位</strong>：轨道栏顶部提供折叠按钮以及「取消全部隐藏」「取消全部独奏」「取消全部锁定」快捷开关。</li>
+    </ul>
+
+    <h3>逻辑弹幕编组</h3>
+    <ul>
+      <li><strong>创建编组</strong>：选中至少 2 条弹幕后按 <kbd>Ctrl + G</kbd> 创建逻辑编组并自动分配区分色；若弹幕原属其他编组会自动迁出并保持结构整洁。</li>
+      <li><strong>取消编组</strong>：选中已编组弹幕按 <kbd>Ctrl + Shift + G</kbd> 移出或解散编组。</li>
+      <li><strong>时间轴联动选择</strong>：已编组弹幕顶部带有组色标识条；单击任意成员自动选中整组，按住 <kbd>Alt</kbd> 单击可单独选中该条成员。</li>
+      <li><strong>自动清理</strong>：删除弹幕时自动从编组中清理已失效 ID，成员不足 2 条的空/单条编组自动解散。</li>
+      <li><strong>快捷管理</strong>：可在编辑面板顶部或弹幕大纲抽屉中直接重命名编组、切换组色、全选整组或解散编组。</li>
+    </ul>
+
+    <h3>自动保存与崩溃恢复</h3>
+    <ul>
+      <li>在顶边栏「配置」菜单中可设定自动保存间隔（默认 <code>60 秒</code>，支持 <code>关闭 / 30s / 60s / 180s</code>），并实时显示上次自动保存时间。</li>
+      <li>仅当工作区存在未保存更改时，才会将轻量恢复快照写入浏览器 <code>IndexedDB</code>（不可用时自动回退到 <code>localStorage</code>）。</li>
+      <li>用户显式保存工程或导出工程 JSON 后，恢复快照会自动清除；若发生意外关闭，下次进入应用时顶部会弹出非阻塞恢复横幅，可选择<strong>恢复上次未保存进度</strong>或<strong>忽略并清除</strong>。</li>
+    </ul>
+  `,
+
+  'interface-history-outline': `
+    <subtitle>历史快照与弹幕大纲</subtitle>
+
+    <h3 style="margin-top: 0;">可视化历史快照面板（Ctrl + Shift + H）</h3>
+    <ul>
+      <li>通过顶边栏「辅助 → 历史快照」或快捷键 <kbd>Ctrl + Shift + H</kbd> 打开，<kbd>Escape</kbd> 关闭。</li>
+      <li>按时间顺序列出完整增量快照栈，展示序号、操作描述、相对时间与时钟时间，以及变更摘要徽章（<code>+N 新增</code> / <code>~M 修改</code> / <code>-K 删除</code>）。</li>
+      <li>面板内提供<strong>撤销</strong>、<strong>重做</strong>与排序方向切换按钮；<strong>点击任意历史快照即可直接跳转到该状态</strong>，同时保持增量 diff 基准完整，后续继续编辑会自动创建新分支。</li>
+    </ul>
+
+    <h3>弹幕大纲与搜索抽屉（Ctrl + F）</h3>
+    <ul>
+      <li>通过顶边栏「辅助 → 弹幕大纲」或快捷键 <kbd>Ctrl + F</kbd> 打开，<kbd>Escape</kbd> 关闭。</li>
+      <li>采用虚拟滚动表格高速展示全部弹幕的 ID、轨道（含自定义名与锁/隐标记）、编组色点、开始时间、时长、文本、字号、颜色与起止坐标（<code>S → E</code>）。</li>
+      <li><strong>即时搜索与筛选</strong>：支持普通文本与正则表达式（<code>.*</code>）检索，支持按轨道、按编组（或未编组）以及「仅可见轨道」组合筛选。</li>
+      <li><strong>多列排序与联动定位</strong>：点击表头可按 ID、开始时间、轨道、时长、字号、文本升/降序排列；点击行自动选中弹幕并将播放头跳转至其开始时间（<kbd>Ctrl + 点击</kbd> 切换多选）。</li>
+      <li><strong>批量快捷操作</strong>：顶栏提供「定位选中项」「全选筛选结果」「删除筛选结果」按钮，顶部编组条支持一键创建/重命名/变色/解散编组。</li>
+    </ul>
   `,
 
   'interface-creation': `
@@ -969,6 +1030,23 @@ const sectionContents = computed<Record<string, string>>(() => ({
   preprocess: {
     allowNegativeValues: boolean
   },
+  tracks?: {
+    [layerIndex: string]: {
+      name?: string,
+      locked?: boolean,
+      hidden?: boolean,
+      solo?: boolean,
+      color?: string
+    }
+  },
+  groups?: [
+    {
+      id: string,
+      name: string,
+      color: string,
+      danmakuIds: string[]
+    }
+  ],
   danmakus: [
     {
       id: string
