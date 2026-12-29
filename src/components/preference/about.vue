@@ -448,6 +448,9 @@ const sectionContents = computed<Record<string, string>>(() => ({
         <tr><td>显示频谱图</td><td>不勾选</td></tr>
         <tr><td>频谱图上色选项</td><td>默认彩色</td></tr>
         <tr><td>自定义颜色（在上色选项为自定义时显示）</td><td>#00bbff</td></tr>
+        <tr><td>显示音频波形</td><td>不勾选</td></tr>
+        <tr><td>音频波形自定义颜色（开启音频波形时显示）</td><td>#64B5F6</td></tr>
+        <tr><td>BPM 节拍 / 标记 / A-B 循环快捷面板</td><td>默认关闭</td></tr>
       </tbody>
     </table>
     <h3>功能详解</h3>
@@ -459,6 +462,11 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <ul><li>此处提供两个选项，<code>默认彩色</code>与<code>自定义</code><br/>在选择“自定义”时会额外显示自定义颜色输入框</li></ul>
     <p>动画烘焙器（<kbd>Ctrl + B</kbd>）</p>
     <ul><li>一键打开高级动画烘焙器，支持贝塞尔曲线路径、虚拟 2D 镜头与震屏、双层叠色渐变、运动残影拖尾以及音频律动驱动五种烘焙工作流</li></ul>
+    <p>显示音频波形与节奏控制</p>
+    <ul>
+      <li>勾选<strong>显示音频波形</strong>后，在轨道背景中渲染时域音频波形，可与频谱图共存，并支持自定义波形颜色</li>
+      <li>右侧提供 <strong>BPM</strong>、<strong>标记</strong>、<strong>A-B 循环</strong> 三个紧凑浮层入口，详细用法请查看「时间轴 → 标记、BPM 节拍、A-B 循环与波形」章节</li>
+    </ul>
   `,
 
   'interface-editor': `
@@ -656,7 +664,59 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li>支持在拖动弹幕时快捷移动视图</li>
       <li>使用 <kbd>O</kbd> 键调整轨道透明度</li>
       <li>按下 <kbd>P</kbd> 键时隐藏轨道</li>
+      <li>支持时间轴标记、BPM 节拍网格与吸附、A-B 循环播放以及音频波形图层（详见子章节）</li>
     </ul>
+  `,
+
+  'interface-timeline-rhythm': `
+    <subtitle>标记、BPM 节拍、A-B 循环与波形</subtitle>
+    <p>为踩点、卡拍和段落精修提供一整套时间轴节奏增强工具，全部状态均自动随工程 JSON 向下兼容持久化保存。</p>
+
+    <h3>时间轴标记（Markers）</h3>
+    <ul>
+      <li><strong>添加与快速编辑</strong>：按 <kbd>M</kbd> 在当前播放头添加标记；若播放头 50ms 范围内已存在标记，再次按 <kbd>M</kbd> 会直接弹出该标记的快速编辑浮层</li>
+      <li><strong>快速跳转</strong>：按 <kbd>,</kbd> 跳转到上一个标记，按 <kbd>.</kbd> 跳转到下一个标记</li>
+      <li><strong>标尺交互</strong>：标记会以彩色旗标形式显示在时间轴标尺上，并向下投射柔和的垂直辅助线；点击旗标可跳转播放头并弹出编辑浮层（支持修改标签、精确毫秒时间、预设/自定义颜色及删除），按住水平拖动可直接调整标记时间</li>
+      <li><strong>标记管理面板</strong>：在顶边栏「辅助 → 标记」中可集中查看、跳转、编辑或清空全部标记</li>
+      <li><strong>自动参与吸附</strong>：拖动或缩放弹幕块以及拖动 A-B 循环手柄时，时间轴会自动将标记点纳入吸附目标</li>
+    </ul>
+
+    <h3>BPM 节拍网格与吸附</h3>
+    <ul>
+      <li><strong>开关快捷键</strong>：按 <kbd>G</kbd> 键快速显示或隐藏 BPM 节拍网格，也可在顶边栏「辅助 → BPM」面板中配置</li>
+      <li><strong>参数配置</strong>：支持 BPM（20~400，支持小数）、偏移量（ms，支持一键“对齐播放头”）、每小节拍数（2~12，默认 4）以及拍内细分（1 / 2 / 4 / 8）</li>
+      <li><strong>Tap Tempo 测速</strong>：在 BPM 面板中跟随音乐节奏连续点击「Tap 测速」按钮，系统会根据点击间隔滑动平均自动计算并应用 BPM</li>
+      <li><strong>自适应防遮挡密度</strong>：小节线高亮显示并标注小节号，拍线与细分线层次分明；当缩放比例较小时自动隐藏过密细分/拍线并按倍小节显示，避免形成密不透风的线条墙</li>
+      <li><strong>节拍线吸附</strong>：开启节拍网格与「吸附节拍线」后，拖动或调整弹幕块、标记和 A-B 手柄时会自动吸附到当前可见的节拍线上</li>
+    </ul>
+
+    <h3>A-B 循环播放</h3>
+    <ul>
+      <li><strong>快捷键</strong>：按 <kbd>Shift + I</kbd> 将当前播放头设为循环起点 A，按 <kbd>Shift + O</kbd> 设为终点 B（若 A ≥ B 或 B ≤ A 将自动交换或修正区间），按 <kbd>L</kbd> 开启或关闭 A-B 循环播放</li>
+      <li><strong>标尺可视区间</strong>：设置区间后标尺上方会显示 A-B 高亮区域与可拖动的 <code>A</code> / <code>B</code> 左右手柄，双击区间条也可快速切换启用状态</li>
+      <li><strong>无缝音画同步</strong>：启用循环并播放至终点 B 时，播放引擎会自动无缝跳回起点 A 并同步音视频预览与弹幕渲染</li>
+    </ul>
+
+    <h3>音频波形图层</h3>
+    <ul>
+      <li>在顶边栏「辅助」菜单勾选<strong>显示音频波形</strong>，即可通过 Web Audio API 解码当前导入媒体的音轨并在轨道后方绘制时域波形</li>
+      <li>内置多级最小/最大峰值金字塔缓存，无论缩放到整首歌还是单帧细节均能保持 60fps 流畅渲染，且不会阻塞主线程</li>
+      <li>支持自定义波形颜色，并可与音频频谱图安全共存；当媒体无音轨或切换工程时自动安全清理资源</li>
+    </ul>
+
+    <h3>快捷键速览</h3>
+    <table class="help-table">
+      <thead><tr><th>快捷键</th><th>功能</th></tr></thead>
+      <tbody>
+        <tr><td>M</td><td>在播放头添加标记（50ms 内已有标记则打开快速编辑）</td></tr>
+        <tr><td>,</td><td>跳转到上一个标记</td></tr>
+        <tr><td>.</td><td>跳转到下一个标记</td></tr>
+        <tr><td>G</td><td>开启 / 关闭 BPM 节拍网格</td></tr>
+        <tr><td>Shift + I</td><td>将当前播放头设为 A-B 循环起点 A</td></tr>
+        <tr><td>Shift + O</td><td>将当前播放头设为 A-B 循环终点 B</td></tr>
+        <tr><td>L</td><td>开启 / 关闭 A-B 循环播放</td></tr>
+      </tbody>
+    </table>
   `,
 
   'interface-creation': `
@@ -876,7 +936,25 @@ const sectionContents = computed<Record<string, string>>(() => ({
     showSpectrogram: boolean,
     spectrogramColorScheme: string,
     spectrogramCustomColor: string,
-    danmakuColorForBlock: boolean
+    danmakuColorForBlock: boolean,
+    markers?: [
+      { id: string, time: number, label: string, color: string }
+    ],
+    bpm?: {
+      enabled: boolean,
+      bpm: number,
+      offsetMs: number,
+      beatsPerBar: number,
+      subdivisions: 1 | 2 | 4 | 8,
+      snapEnabled: boolean
+    },
+    loopRange?: {
+      enabled: boolean,
+      startMs: number,
+      endMs: number
+    },
+    showWaveform?: boolean,
+    waveformColor?: string
   },
   media: {
     path: string,

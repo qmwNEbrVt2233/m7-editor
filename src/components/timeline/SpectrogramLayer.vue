@@ -710,9 +710,9 @@ onUnmounted(() => {
 .spectrogram {
   position: absolute;
   width: 100%;
-  height: calc(100% - 20px);
+  height: calc(100% - var(--timeline-ruler-height, 20px));
   pointer-events: none;
-  margin-top: 20px;
+  margin-top: var(--timeline-ruler-height, 20px);
   z-index: 1;
 }
 </style>
