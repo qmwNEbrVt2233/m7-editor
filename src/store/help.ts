@@ -58,6 +58,7 @@ export const docSections: DocSection[] = [
     children: [
       { id: 'import-export-json', title: '工程 JSON' },
       { id: 'import-export-xml', title: 'XML 弹幕文件' },
+      { id: 'import-export-bas', title: 'BAS 高级弹幕导出' },
       { id: 'import-export-paste', title: '粘贴弹幕' }
     ]
   },
@@ -100,6 +101,7 @@ const sectionsWithContent = new Set([
   'interface-special-chars',
   'import-export-json',
   'import-export-xml',
+  'import-export-bas',
   'import-export-paste',
   'video-export',
   'suggestions',
