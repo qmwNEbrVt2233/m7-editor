@@ -40,7 +40,13 @@ export const docSections: DocSection[] = [
       { id: 'interface-advanced-tools', title: '高级工具' }
     ]
   },
-  { id: 'interface-timeline', title: '时间轴' },
+  {
+    id: 'interface-timeline',
+    title: '时间轴',
+    children: [
+      { id: 'interface-timeline-rhythm', title: '标记、BPM 节拍、A-B 循环与波形' }
+    ]
+  },
   {
     id: 'interface-creation',
     title: '高级创建工具',
@@ -92,6 +98,7 @@ const sectionsWithContent = new Set([
   'interface-tools-list',
   'interface-advanced-tools',
   'interface-timeline',
+  'interface-timeline-rhythm',
   'interface-creation',
   'interface-creation-presets',
   'interface-creation-expressions',

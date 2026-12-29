@@ -335,9 +335,10 @@ function syncMediaForTime(currentTime: number, explicitSeekHint = false) {
   const targetSeconds = getClampedMediaSeconds(video, currentTime)
   const mediaDelta = Math.abs(video.currentTime - targetSeconds)
   const isSeek = !store.playing || explicitSeekHint || seekVersionChanged || timeDelta < 0
+  const seekThreshold = explicitSeekHint || seekVersionChanged ? 0.01 : 0.05
 
   if (!store.playing) {
-    if (mediaDelta > 0.05) {
+    if (mediaDelta > seekThreshold) {
       video.currentTime = targetSeconds
     }
     return
@@ -351,7 +352,7 @@ function syncMediaForTime(currentTime: number, explicitSeekHint = false) {
   }
 
   if (video.paused && !video.seeking) {
-    if (mediaDelta > 0.05) {
+    if (mediaDelta > seekThreshold) {
       video.currentTime = targetSeconds
     }
     safePlayMedia(video)
@@ -359,8 +360,11 @@ function syncMediaForTime(currentTime: number, explicitSeekHint = false) {
   }
 
   const maxAllowedDriftSeconds = Math.max(0.25, 0.25 * rate)
-  if (isSeek && mediaDelta > 0.05) {
+  if (isSeek && mediaDelta > seekThreshold) {
     video.currentTime = targetSeconds
+    if (video.paused) {
+      safePlayMedia(video)
+    }
   } else if (!video.seeking && mediaDelta > maxAllowedDriftSeconds) {
     video.currentTime = targetSeconds
   }

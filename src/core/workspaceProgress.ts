@@ -1,4 +1,9 @@
 import type { DanmakuItem } from './danmaku'
+import type {
+  TimelineBpmConfig,
+  TimelineLoopRange,
+  TimelineMarker
+} from '../utils/timelineRhythm.ts'
 
 export interface WorkspaceProgressState {
   projectMode: 'single' | 'folder'
@@ -14,6 +19,11 @@ export interface WorkspaceProgressState {
   spectrogramColorScheme: string
   spectrogramCustomColor: string
   danmakuColorForBlock: boolean
+  timelineMarkers?: readonly TimelineMarker[]
+  timelineBpm?: TimelineBpmConfig
+  timelineLoop?: TimelineLoopRange
+  showWaveform?: boolean
+  waveformColor?: string
   historySignature?: string
 }
 
@@ -92,8 +102,41 @@ export function buildSettingsBaseline(
     | 'spectrogramColorScheme'
     | 'spectrogramCustomColor'
     | 'danmakuColorForBlock'
+    | 'timelineMarkers'
+    | 'timelineBpm'
+    | 'timelineLoop'
+    | 'showWaveform'
+    | 'waveformColor'
   >
 ): string {
+  const markers = Array.isArray(state.timelineMarkers)
+    ? [...state.timelineMarkers]
+        .map((m) => [
+          typeof m?.id === 'string' ? m.id : '',
+          Number.isFinite(m?.time) ? Math.max(0, Math.round(m.time)) : 0,
+          typeof m?.label === 'string' ? m.label : '',
+          typeof m?.color === 'string' ? m.color : ''
+        ] as const)
+        .sort((a, b) => (a[1] !== b[1] ? a[1] - b[1] : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    : []
+  const bpm = state.timelineBpm
+    ? [
+        Boolean(state.timelineBpm.enabled),
+        state.timelineBpm.bpm,
+        state.timelineBpm.offsetMs,
+        state.timelineBpm.beatsPerBar,
+        state.timelineBpm.subdivisions,
+        Boolean(state.timelineBpm.snapEnabled)
+      ]
+    : null
+  const loop = state.timelineLoop
+    ? [
+        Boolean(state.timelineLoop.enabled),
+        state.timelineLoop.startMs,
+        state.timelineLoop.endMs
+      ]
+    : null
+
   return JSON.stringify([
     state.screenWidth,
     state.screenHeight,
@@ -102,7 +145,12 @@ export function buildSettingsBaseline(
     Boolean(state.showSpectrogram),
     state.spectrogramColorScheme || '',
     state.spectrogramCustomColor || '',
-    Boolean(state.danmakuColorForBlock)
+    Boolean(state.danmakuColorForBlock),
+    markers,
+    bpm,
+    loop,
+    Boolean(state.showWaveform),
+    state.waveformColor || ''
   ])
 }
 

@@ -6,6 +6,48 @@
   >
     <!-- 刻度 -->
     <div class="ruler">
+      <!-- A-B 循环高亮区域 -->
+      <div
+        v-if="loopGeometry && loopGeometry.visible"
+        class="loop-region"
+        :class="{ active: store.timelineLoop.enabled }"
+        :style="{ left: loopGeometry.clampedLeft + 'px', width: loopGeometry.clampedWidth + 'px' }"
+        :title="`A-B 循环区间: ${formatTimelineMs(store.timelineLoop.startMs)} - ${formatTimelineMs(store.timelineLoop.endMs)}（双击切换启用）`"
+        @dblclick.stop="store.toggleTimelineLoop()"
+      />
+      <div
+        v-if="loopGeometry && loopGeometry.showStartHandle"
+        class="loop-handle loop-handle-a"
+        :class="{ active: store.timelineLoop.enabled }"
+        :style="{ left: loopGeometry.startX + 'px' }"
+        :title="`循环起点 A: ${formatTimelineMs(store.timelineLoop.startMs)}（拖动调整）`"
+        @mousedown.stop="onLoopHandleMouseDown($event, 'start')"
+      >
+        <span class="loop-handle-tag">A</span>
+      </div>
+      <div
+        v-if="loopGeometry && loopGeometry.showEndHandle"
+        class="loop-handle loop-handle-b"
+        :class="{ active: store.timelineLoop.enabled }"
+        :style="{ left: loopGeometry.endX + 'px' }"
+        :title="`循环终点 B: ${formatTimelineMs(store.timelineLoop.endMs)}（拖动调整）`"
+        @mousedown.stop="onLoopHandleMouseDown($event, 'end')"
+      >
+        <span class="loop-handle-tag">B</span>
+      </div>
+
+      <!-- BPM 节拍标尺小节号 -->
+      <template v-if="store.timelineBpm.enabled && showBeatBarLabels">
+        <span
+          v-for="line in visibleBarLines"
+          :key="`bar-lbl-${line.barIndex}-${line.timeMs}`"
+          class="bpm-bar-label"
+          :style="{ left: (line.timeMs - offset) * scale + 3 + 'px' }"
+        >
+          {{ line.barIndex }}
+        </span>
+      </template>
+
       <div
         v-for="tick in ticks"
         :key="tick.time"
@@ -17,6 +59,21 @@
           {{ tick.label }}
         </span>
       </div>
+
+      <!-- 时间轴标记旗标 -->
+      <div
+        v-for="marker in visibleMarkers"
+        :key="marker.id"
+        class="marker-flag"
+        :class="{ editing: editingMarkerId === marker.id }"
+        :style="{ left: (marker.time - offset) * scale + 'px', '--marker-color': marker.color }"
+        :title="`${marker.label || '未命名标记'} (${formatTimelineMs(marker.time)} / ${marker.time}ms) — 点击编辑，拖动调整时间`"
+        @mousedown.stop="onMarkerMouseDown($event, marker)"
+        @contextmenu.prevent.stop="openMarkerPopover(marker, true)"
+      >
+        <span class="marker-pin" />
+        <span v-if="marker.label" class="marker-label">{{ marker.label }}</span>
+      </div>
     </div>
 
     <!-- 播放头 -->
@@ -27,8 +84,9 @@
 
     <!-- 吸附参考线 -->
     <div
-      v-if="snappedGuideTime !== null && dragMode !== null"
+      v-if="snappedGuideTime !== null && (dragMode !== null || draggingMarkerId !== null || draggingLoopHandle !== null)"
       class="snap-guide"
+      :class="snappedGuideSource ? `snap-source-${snappedGuideSource}` : ''"
       :style="{ left: (snappedGuideTime - offset) * scale + 'px' }"
     ></div>
 
@@ -37,6 +95,110 @@
       :offset="offset"
       :container-width="containerWidth"
     />
+
+    <WaveformLayer
+      :scale="scale"
+      :offset="offset"
+      :container-width="containerWidth"
+    />
+
+    <!-- BPM 节拍网格覆盖层 -->
+    <div v-if="store.timelineBpm.enabled" class="beat-grid-layer" aria-hidden="true">
+      <div
+        v-for="line in visibleBeatGridLines"
+        :key="`beat-${line.kind}-${line.timeMs}`"
+        class="beat-grid-line"
+        :class="`beat-${line.kind}`"
+        :style="{ left: (line.timeMs - offset) * scale + 'px' }"
+      />
+    </div>
+
+    <!-- A-B 循环轨道区间高亮 -->
+    <div
+      v-if="store.timelineLoop.enabled && loopGeometry && loopGeometry.visible"
+      class="loop-track-overlay"
+      :style="{ left: loopGeometry.clampedLeft + 'px', width: loopGeometry.clampedWidth + 'px' }"
+      aria-hidden="true"
+    />
+
+    <!-- 标记垂直辅助线 -->
+    <div v-if="visibleMarkers.length > 0" class="marker-guide-layer" aria-hidden="true">
+      <div
+        v-for="marker in visibleMarkers"
+        :key="`guide-${marker.id}`"
+        class="marker-guide-line"
+        :style="{ left: (marker.time - offset) * scale + 'px', borderLeftColor: marker.color }"
+      />
+    </div>
+
+    <!-- 标记快速编辑弹窗（Teleport 到 body，避免时间轴高度较小时被裁剪） -->
+    <Teleport to="body">
+      <div
+        v-if="editingMarker"
+        class="marker-popover"
+        :style="markerPopoverStyle"
+        @mousedown.stop
+        @click.stop
+        @keydown.esc.stop.prevent="closeMarkerPopover"
+      >
+        <div class="marker-popover-header">
+          <span>编辑标记</span>
+          <button type="button" class="marker-popover-close" title="关闭" @click="closeMarkerPopover">×</button>
+        </div>
+        <div class="marker-popover-row">
+          <label>标签</label>
+          <input
+            ref="markerLabelInputRef"
+            v-model="markerLabelInput"
+            type="text"
+            class="marker-popover-input"
+            placeholder="输入标记名称"
+            maxlength="120"
+            @input="commitMarkerLabel"
+            @keydown.enter.prevent="closeMarkerPopover"
+          />
+        </div>
+        <div class="marker-popover-row">
+          <label>时间(ms)</label>
+          <input
+            v-model="markerTimeInput"
+            type="number"
+            min="0"
+            step="1"
+            class="marker-popover-input"
+            @change="commitMarkerTime"
+            @keydown.enter.prevent="commitMarkerTime(); closeMarkerPopover()"
+          />
+        </div>
+        <div class="marker-popover-row">
+          <label>颜色</label>
+          <div class="marker-color-presets">
+            <button
+              v-for="preset in MARKER_COLOR_PRESETS"
+              :key="preset"
+              type="button"
+              class="marker-color-dot"
+              :class="{ active: markerColorInput.toUpperCase() === preset }"
+              :style="{ backgroundColor: preset }"
+              :title="preset"
+              @click="selectMarkerColor(preset)"
+            />
+            <input
+              type="color"
+              class="marker-color-custom"
+              :value="markerColorInput"
+              title="自定义标记颜色"
+              @input="onCustomMarkerColorInput"
+            />
+          </div>
+        </div>
+        <div class="marker-popover-actions">
+          <button type="button" class="marker-btn" @click="jumpToEditingMarker">跳转</button>
+          <button type="button" class="marker-btn marker-btn-danger" @click="deleteEditingMarker">删除</button>
+          <button type="button" class="marker-btn marker-btn-primary" @click="closeMarkerPopover">完成</button>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- 弹幕块 -->
     <div
@@ -92,7 +254,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch, toRaw } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch, toRaw } from 'vue'
 import { subscribePlaybackTick, useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import { historyManager } from '@/core/history'
@@ -104,8 +266,20 @@ import {
 } from '@/core/timelineDragPreview'
 import { normalizeColor } from '@/utils/validation'
 import { blendColor } from '@/utils/parser'
+import { formatTime as formatTimelineMs } from '@/utils/time'
+import {
+  MARKER_COLOR_PRESETS,
+  MARKER_NEAR_TOLERANCE_MS,
+  MIN_LOOP_SPAN_MS,
+  findMarkerNearTime,
+  findNearestCombinedSnapTarget,
+  generateVisibleBeatGridLines,
+  type SnapTargetSource,
+  type TimelineMarker
+} from '@/utils/timelineRhythm'
 import { useHelpStore } from '@/store/help'
 import SpectrogramLayer from './SpectrogramLayer.vue'
+import WaveformLayer from './WaveformLayer.vue'
 
 const store = useEditorStore()
 const notice = useNoticeStore()
@@ -457,6 +631,82 @@ function handleKeyboardShortcuts(e: KeyboardEvent) {
   handleZoom(e)
   handlePan(e)
 
+  // ====== 节奏、标记与 A-B 循环快捷键 ======
+
+  // `Escape` 关闭标记编辑弹窗
+  if (e.key === 'Escape' && editingMarkerId.value !== null) {
+    e.preventDefault()
+    closeMarkerPopover()
+    return
+  }
+
+  // `M` 在播放头添加标记（若 50ms 内已有标记则打开快速编辑弹窗）
+  if ((lowerKey === 'm' || e.code === 'KeyM') && !isCtrl && !isAlt && !isShift) {
+    e.preventDefault()
+    const currentMs = Math.max(0, Math.round(Number.isFinite(store.currentTime) ? store.currentTime : 0))
+    const nearby = findMarkerNearTime(store.timelineMarkers, currentMs, MARKER_NEAR_TOLERANCE_MS)
+    if (nearby) {
+      openMarkerPopover(nearby, true)
+    } else {
+      const created = store.addTimelineMarker(currentMs)
+      closeMarkerPopover()
+      notice.log(`[时间轴] 已添加标记 ${created.label} (${formatTimelineMs(created.time)})`, 'info')
+    }
+    return
+  }
+
+  // `,` 跳转播放头到上一个标记
+  if ((e.key === ',' || e.code === 'Comma') && !isCtrl && !isAlt && !isShift) {
+    e.preventDefault()
+    const prev = store.jumpToPrevMarker()
+    if (prev) {
+      ensurePlayheadVisible(prev.time)
+    }
+    return
+  }
+
+  // `.` 跳转播放头到下一个标记
+  if ((e.key === '.' || e.code === 'Period') && !isCtrl && !isAlt && !isShift) {
+    e.preventDefault()
+    const next = store.jumpToNextMarker()
+    if (next) {
+      ensurePlayheadVisible(next.time)
+    }
+    return
+  }
+
+  // `G` 切换 BPM 节拍网格显示
+  if ((lowerKey === 'g' || e.code === 'KeyG') && !isCtrl && !isAlt && !isShift) {
+    e.preventDefault()
+    const enabled = store.toggleTimelineBpmGrid()
+    notice.log(`[时间轴] BPM 节拍网格已${enabled ? '开启' : '关闭'}`, 'info')
+    return
+  }
+
+  // `Shift + I` 将播放头设为 A-B 循环起点 A
+  if ((lowerKey === 'i' || e.code === 'KeyI') && isShift && !isCtrl && !isAlt) {
+    e.preventDefault()
+    const range = store.setTimelineLoopStart(Math.round(store.currentTime))
+    notice.log(`[时间轴] 已设置循环起点 A (${formatTimelineMs(range.startMs)} - ${formatTimelineMs(range.endMs)})`, 'info')
+    return
+  }
+
+  // `Shift + O` 将播放头设为 A-B 循环终点 B
+  if ((lowerKey === 'o' || e.code === 'KeyO') && isShift && !isCtrl && !isAlt) {
+    e.preventDefault()
+    const range = store.setTimelineLoopEnd(Math.round(store.currentTime))
+    notice.log(`[时间轴] 已设置循环终点 B (${formatTimelineMs(range.startMs)} - ${formatTimelineMs(range.endMs)})`, 'info')
+    return
+  }
+
+  // `L` 切换 A-B 循环播放
+  if ((lowerKey === 'l' || e.code === 'KeyL') && !isCtrl && !isAlt && !isShift) {
+    e.preventDefault()
+    const enabled = store.toggleTimelineLoop()
+    notice.log(`[时间轴] A-B 循环播放已${enabled ? '开启' : '关闭'}`, 'info')
+    return
+  }
+
   // ====== tracks样式操作 ======
   
   // `o` 切换tracks透明度
@@ -648,7 +898,21 @@ function onWindowBlur() {
   if (tracksHidden.value) {
     tracksHidden.value = false
   }
+  draggingMarkerId.value = null
+  markerDragMoved.value = false
+  draggingLoopHandle.value = null
+  snappedGuideTime.value = null
+  snappedGuideSource.value = null
   onMouseUp()
+}
+
+function onGlobalMouseDown(e: MouseEvent) {
+  if (editingMarkerId.value === null) return
+  const target = e.target instanceof Element ? e.target : null
+  if (target?.closest('.marker-popover') || target?.closest('.marker-flag')) {
+    return
+  }
+  closeMarkerPopover()
 }
 
 onMounted(() => {
@@ -659,6 +923,7 @@ onMounted(() => {
     ensurePlayheadVisible(timeMs)
     syncPlayheadPosition(timeMs)
   })
+  window.addEventListener('mousedown', onGlobalMouseDown)
   window.addEventListener('mousemove', onMouseMove)
   window.addEventListener('mouseup', onMouseUp)
   window.addEventListener('blur', onWindowBlur)
@@ -690,6 +955,7 @@ onMounted(() => {
 onUnmounted(() => {
   unsubscribePlaybackTick?.()
   unsubscribePlaybackTick = null
+  window.removeEventListener('mousedown', onGlobalMouseDown)
   window.removeEventListener('mousemove', onMouseMove)
   window.removeEventListener('mouseup', onMouseUp)
   window.removeEventListener('blur', onWindowBlur)
@@ -797,6 +1063,198 @@ const ticks = computed(() => {
 
   return list
 })
+
+// ===== BPM 节拍网格、标记与 A-B 循环可视化 =====
+const visibleBeatGridLines = computed(() => {
+  const currentScale = scale.value
+  if (!store.timelineBpm.enabled || !Number.isFinite(currentScale) || currentScale <= 0 || containerWidth.value <= 0) {
+    return []
+  }
+  const viewStart = offset.value
+  const viewEnd = viewStart + containerWidth.value / currentScale
+  return generateVisibleBeatGridLines(store.timelineBpm, viewStart, viewEnd, currentScale)
+})
+
+const visibleBarLines = computed(() => visibleBeatGridLines.value.filter((line) => line.kind === 'bar'))
+
+const showBeatBarLabels = computed(() => {
+  const bars = visibleBarLines.value
+  if (bars.length === 0) return false
+  if (bars.length === 1) return true
+  const spacingPx = (bars[1].timeMs - bars[0].timeMs) * scale.value
+  return spacingPx >= 36
+})
+
+const visibleMarkers = computed(() => {
+  const currentScale = scale.value
+  if (!Number.isFinite(currentScale) || currentScale <= 0 || containerWidth.value <= 0) {
+    return []
+  }
+  const marginMs = 140 / currentScale
+  const minTime = offset.value - marginMs
+  const maxTime = offset.value + containerWidth.value / currentScale + marginMs
+  return store.timelineMarkers.filter((m) => m.time >= minTime && m.time <= maxTime)
+})
+
+const loopGeometry = computed(() => {
+  const loop = store.timelineLoop
+  const currentScale = scale.value
+  const width = containerWidth.value
+  if (!loop || loop.endMs <= loop.startMs || !Number.isFinite(currentScale) || currentScale <= 0 || width <= 0) {
+    return null
+  }
+  const startX = (loop.startMs - offset.value) * currentScale
+  const endX = (loop.endMs - offset.value) * currentScale
+  const visible = endX >= -12 && startX <= width + 12
+  const clampedLeft = Math.max(0, startX)
+  const clampedRight = Math.min(width, endX)
+  const clampedWidth = Math.max(0, clampedRight - clampedLeft)
+  return {
+    startX,
+    endX,
+    clampedLeft,
+    clampedWidth,
+    visible,
+    showStartHandle: startX >= -16 && startX <= width + 16,
+    showEndHandle: endX >= -16 && endX <= width + 16
+  }
+})
+
+// ===== 标记快速编辑弹窗与拖动 =====
+const editingMarkerId = ref<string | null>(null)
+const markerLabelInputRef = ref<HTMLInputElement | null>(null)
+const markerLabelInput = ref('')
+const markerTimeInput = ref('0')
+const markerColorInput = ref('#FFB74D')
+
+const draggingMarkerId = ref<string | null>(null)
+const markerDragMoved = ref(false)
+const markerDragStartClientX = ref(0)
+
+const draggingLoopHandle = ref<'start' | 'end' | null>(null)
+
+const editingMarker = computed<TimelineMarker | null>(() => {
+  if (!editingMarkerId.value) return null
+  return store.timelineMarkers.find((m) => m.id === editingMarkerId.value) ?? null
+})
+
+watch(
+  editingMarker,
+  (marker) => {
+    if (!marker) {
+      if (editingMarkerId.value !== null) {
+        editingMarkerId.value = null
+      }
+      return
+    }
+    markerLabelInput.value = marker.label
+    markerTimeInput.value = String(marker.time)
+    markerColorInput.value = marker.color
+  },
+  { immediate: true }
+)
+
+const markerPopoverStyle = computed(() => {
+  const marker = editingMarker.value
+  const timelineEl = timelineRef.value
+  if (!marker || !timelineEl) return {}
+  void containerWidth.value
+  void tracksViewHeight.value
+  const rect = timelineEl.getBoundingClientRect()
+  const popoverWidth = 260
+  const popoverHeight = 186
+  const markerScreenX = rect.left + (marker.time - offset.value) * scale.value
+  const clampedLeft = Math.max(8, Math.min(window.innerWidth - popoverWidth - 8, markerScreenX - popoverWidth * 0.5))
+  const belowTop = rect.top + 32
+  const top = belowTop + popoverHeight <= window.innerHeight - 8
+    ? belowTop
+    : Math.max(8, rect.top - popoverHeight - 6)
+  return {
+    left: `${Math.round(clampedLeft)}px`,
+    top: `${Math.round(top)}px`
+  }
+})
+
+function openMarkerPopover(marker: TimelineMarker, focusLabel = false) {
+  editingMarkerId.value = marker.id
+  markerLabelInput.value = marker.label
+  markerTimeInput.value = String(marker.time)
+  markerColorInput.value = marker.color
+  if (focusLabel) {
+    nextTick(() => {
+      markerLabelInputRef.value?.focus()
+      markerLabelInputRef.value?.select()
+    })
+  }
+}
+
+function closeMarkerPopover() {
+  editingMarkerId.value = null
+}
+
+function commitMarkerLabel() {
+  if (!editingMarkerId.value) return
+  store.updateTimelineMarker(editingMarkerId.value, { label: markerLabelInput.value })
+}
+
+function commitMarkerTime() {
+  if (!editingMarkerId.value) return
+  const parsed = Number(markerTimeInput.value)
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    if (editingMarker.value) {
+      markerTimeInput.value = String(editingMarker.value.time)
+    }
+    return
+  }
+  const rounded = Math.max(0, Math.round(parsed))
+  store.updateTimelineMarker(editingMarkerId.value, { time: rounded })
+  markerTimeInput.value = String(rounded)
+}
+
+function selectMarkerColor(color: string) {
+  if (!editingMarkerId.value) return
+  const normalized = normalizeColor(color)
+  if (!normalized) return
+  markerColorInput.value = normalized
+  store.updateTimelineMarker(editingMarkerId.value, { color: normalized })
+}
+
+function onCustomMarkerColorInput(event: Event) {
+  const value = (event.target as HTMLInputElement).value
+  selectMarkerColor(value)
+}
+
+function jumpToEditingMarker() {
+  if (!editingMarker.value) return
+  store.setTime(editingMarker.value.time)
+  ensurePlayheadVisible(editingMarker.value.time)
+}
+
+function deleteEditingMarker() {
+  if (!editingMarkerId.value) return
+  const id = editingMarkerId.value
+  closeMarkerPopover()
+  store.removeTimelineMarker(id)
+}
+
+function onMarkerMouseDown(e: MouseEvent, marker: TimelineMarker) {
+  if (e.button !== 0) return
+  clearSuppressClick()
+  draggingMarkerId.value = marker.id
+  markerDragMoved.value = false
+  markerDragStartClientX.value = e.clientX
+  snappedGuideTime.value = null
+  snappedGuideSource.value = null
+}
+
+function onLoopHandleMouseDown(e: MouseEvent, side: 'start' | 'end') {
+  if (e.button !== 0) return
+  clearSuppressClick()
+  closeMarkerPopover()
+  draggingLoopHandle.value = side
+  snappedGuideTime.value = null
+  snappedGuideSource.value = null
+}
 
 // 无单位格式化：1000ms -> 1, 1500ms -> 1.5, 500ms -> 500
 function formatTime(ms: number) {
@@ -1029,6 +1487,12 @@ function onMouseDown(e: MouseEvent) {
   clearSuppressClick()
 
   const targetEl = e.target instanceof Element ? e.target : null
+  if (targetEl?.closest('.marker-popover')) {
+    return
+  }
+  if (editingMarkerId.value !== null) {
+    closeMarkerPopover()
+  }
   // 检测是否在空白处点击（用于框选和取消选择）
   const isOnBlock = targetEl?.closest('.block')
   const isOnHandle = targetEl?.closest('.handle')
@@ -1078,6 +1542,7 @@ const draggingBlock = ref<null | any>(null)
 const dragOffsetMs = ref(0)
 const dragInteractionChanged = ref(false)
 const snappedGuideTime = ref<number | null>(null)
+const snappedGuideSource = ref<SnapTargetSource | null>(null)
 
 // 记录拖动时所有选中弹幕的初始状态
 interface PendingPointerSnapshot {
@@ -1446,6 +1911,7 @@ function finishBlockInteraction() {
   cachedSnapTargets = new Float64Array(0)
   dragInteractionChanged.value = false
   snappedGuideTime.value = null
+  snappedGuideSource.value = null
   hasRecordedSnapshotDuringDrag = false
   hasRecordedSnapshotDuringResize = false
 }
@@ -1603,61 +2069,50 @@ function getSnapThresholdMs() {
   return SNAP_DISTANCE_PX / Math.max(MIN_SCALE, scale.value)
 }
 
-function findNearestSnapTarget(query: number): { target: number; dist: number } | null {
-  const targets = cachedSnapTargets
-  let bestTarget: number | null = null
-  let minDistance = Infinity
-
-  if (targets.length > 0) {
-    let lo = 0
-    let hi = targets.length - 1
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1
-      if (targets[mid] < query) {
-        lo = mid + 1
-      } else {
-        hi = mid
-      }
-    }
-    bestTarget = targets[lo]
-    minDistance = Math.abs(bestTarget - query)
-    if (lo > 0) {
-      const prev = targets[lo - 1]
-      const prevDist = Math.abs(prev - query)
-      if (prevDist < minDistance) {
-        bestTarget = prev
-        minDistance = prevDist
-      }
-    }
-  }
-
-  if (Number.isFinite(store.currentTime)) {
-    const playheadDist = Math.abs(store.currentTime - query)
-    if (playheadDist < minDistance) {
-      minDistance = playheadDist
-      bestTarget = store.currentTime
-    }
-  }
-
-  if (bestTarget === null) {
-    return null
-  }
-  return { target: bestTarget, dist: minDistance }
+function findNearestSnapTarget(query: number): { target: number; dist: number; source: SnapTargetSource } | null {
+  return findNearestCombinedSnapTarget(query, {
+    sortedTargets: cachedSnapTargets,
+    playheadMs: store.currentTime,
+    markers: store.timelineMarkers,
+    bpm: store.timelineBpm,
+    scalePxPerMs: scale.value
+  })
 }
 
-function snapTime(time: number): { time: number; guide: number | null } {
+function snapRulerControlTime(
+  rawTime: number,
+  options?: { excludeMarkerId?: string; includePlayhead?: boolean }
+): { time: number; guide: number | null; source: SnapTargetSource | null } {
+  const threshold = getSnapThresholdMs()
+  const markers = options?.excludeMarkerId
+    ? store.timelineMarkers.filter((m) => m.id !== options.excludeMarkerId)
+    : store.timelineMarkers
+  const nearest = findNearestCombinedSnapTarget(rawTime, {
+    playheadMs: options?.includePlayhead === false ? undefined : store.currentTime,
+    markers,
+    bpm: store.timelineBpm,
+    scalePxPerMs: scale.value
+  })
+  if (nearest && nearest.dist <= threshold) {
+    const snapped = roundTime(Math.max(0, nearest.target))
+    return { time: snapped, guide: snapped, source: nearest.source }
+  }
+  return { time: roundTime(Math.max(0, rawTime)), guide: null, source: null }
+}
+
+function snapTime(time: number): { time: number; guide: number | null; source: SnapTargetSource | null } {
   const threshold = getSnapThresholdMs()
   const nearest = findNearestSnapTarget(time)
 
   if (nearest && nearest.dist <= threshold) {
     const snapped = roundTime(nearest.target)
-    return { time: snapped, guide: snapped }
+    return { time: snapped, guide: snapped, source: nearest.source }
   }
 
-  return { time: roundTime(time), guide: null }
+  return { time: roundTime(time), guide: null, source: null }
 }
 
-function snapMoveStartTime(startTime: number, duration: number): { startTime: number; guide: number | null } {
+function snapMoveStartTime(startTime: number, duration: number): { startTime: number; guide: number | null; source: SnapTargetSource | null } {
   const threshold = getSnapThresholdMs()
   const endTime = startTime + duration
 
@@ -1667,29 +2122,34 @@ function snapMoveStartTime(startTime: number, duration: number): { startTime: nu
   let snappedStartTime = startTime
   let minDistance = Infinity
   let matchedGuide: number | null = null
+  let matchedSource: SnapTargetSource | null = null
 
   if (startNearest && startNearest.dist < minDistance) {
     minDistance = startNearest.dist
     snappedStartTime = startNearest.target
     matchedGuide = startNearest.target
+    matchedSource = startNearest.source
   }
 
   if (endNearest && endNearest.dist < minDistance) {
     minDistance = endNearest.dist
     snappedStartTime = endNearest.target - duration
     matchedGuide = endNearest.target
+    matchedSource = endNearest.source
   }
 
   if (minDistance <= threshold && matchedGuide !== null) {
     return {
       startTime: roundTime(Math.max(0, snappedStartTime)),
-      guide: roundTime(matchedGuide)
+      guide: roundTime(matchedGuide),
+      source: matchedSource
     }
   }
 
   return {
     startTime: roundTime(Math.max(0, startTime)),
-    guide: null
+    guide: null,
+    source: null
   }
 }
 
@@ -1743,6 +2203,7 @@ function applyBlockDragPointer(pointer: PendingPointerSnapshot) {
       const proposedDeltaTime = snapped.startTime - activeInitial.initialStartTime
       const deltaTime = Math.max(-dragMinInitialStartTime, proposedDeltaTime)
       snappedGuideTime.value = deltaTime === proposedDeltaTime ? snapped.guide : null
+      snappedGuideSource.value = deltaTime === proposedDeltaTime ? snapped.source : null
 
       const proposedDeltaLayer = layer - dragStartLayer.value
       const deltaLayer = Math.min(
@@ -1764,6 +2225,7 @@ function applyBlockDragPointer(pointer: PendingPointerSnapshot) {
       const newStartTime = Math.min(leftTime, end - MIN_BLOCK_DURATION)
       const deltaStartTime = newStartTime - activeInitial.initialStartTime
       snappedGuideTime.value = newStartTime === leftTime ? snapped.guide : null
+      snappedGuideSource.value = newStartTime === leftTime ? snapped.source : null
 
       publishDragPreview('resize-left', deltaStartTime, 0, 0)
     }
@@ -1777,7 +2239,9 @@ function applyBlockDragPointer(pointer: PendingPointerSnapshot) {
     if (activeInitial) {
       const activeEnd = activeInitial.initialStartTime + activeInitial.initialDuration
       const deltaDuration = rightTime - activeEnd
-      snappedGuideTime.value = activeInitial.initialDuration + deltaDuration >= MIN_BLOCK_DURATION ? snapped.guide : null
+      const canSnap = activeInitial.initialDuration + deltaDuration >= MIN_BLOCK_DURATION
+      snappedGuideTime.value = canSnap ? snapped.guide : null
+      snappedGuideSource.value = canSnap ? snapped.source : null
 
       publishDragPreview('resize-right', 0, 0, deltaDuration)
     }
@@ -1787,8 +2251,49 @@ function applyBlockDragPointer(pointer: PendingPointerSnapshot) {
 }
 
 function onMouseMove(e: MouseEvent) {
-  if ((isBoxSelectingMode.value || dragging.value || dragMode.value) && (e.buttons & 1) === 0) {
+  if (
+    (isBoxSelectingMode.value || dragging.value || dragMode.value || draggingMarkerId.value || draggingLoopHandle.value) &&
+    (e.buttons & 1) === 0
+  ) {
     onMouseUp(e)
+    return
+  }
+
+  // 拖动 A-B 循环手柄
+  if (draggingLoopHandle.value) {
+    const rect = timelineRef.value?.getBoundingClientRect()
+    if (!rect || !Number.isFinite(scale.value) || scale.value <= 0) return
+    const rawTime = Math.max(0, (e.clientX - rect.left) / scale.value + offset.value)
+    const snapped = snapRulerControlTime(rawTime)
+    snappedGuideTime.value = snapped.guide
+    snappedGuideSource.value = snapped.source
+
+    if (draggingLoopHandle.value === 'start') {
+      const maxStart = Math.max(0, store.timelineLoop.endMs - MIN_LOOP_SPAN_MS)
+      const nextStart = Math.min(maxStart, snapped.time)
+      store.setTimelineLoop({ startMs: nextStart })
+    } else {
+      const minEnd = store.timelineLoop.startMs + MIN_LOOP_SPAN_MS
+      const nextEnd = Math.max(minEnd, snapped.time)
+      store.setTimelineLoop({ endMs: nextEnd })
+    }
+    return
+  }
+
+  // 拖动时间轴标记
+  if (draggingMarkerId.value) {
+    const dx = Math.abs(e.clientX - markerDragStartClientX.value)
+    if (!markerDragMoved.value && dx <= DRAG_THRESHOLD_PX) {
+      return
+    }
+    markerDragMoved.value = true
+    const rect = timelineRef.value?.getBoundingClientRect()
+    if (!rect || !Number.isFinite(scale.value) || scale.value <= 0) return
+    const rawTime = Math.max(0, (e.clientX - rect.left) / scale.value + offset.value)
+    const snapped = snapRulerControlTime(rawTime, { excludeMarkerId: draggingMarkerId.value })
+    snappedGuideTime.value = snapped.guide
+    snappedGuideSource.value = snapped.source
+    store.updateTimelineMarker(draggingMarkerId.value, { time: snapped.time })
     return
   }
 
@@ -1829,6 +2334,31 @@ function onMouseMove(e: MouseEvent) {
 }
 
 function onMouseUp(e?: MouseEvent) {
+  if (draggingLoopHandle.value) {
+    draggingLoopHandle.value = null
+    snappedGuideTime.value = null
+    snappedGuideSource.value = null
+    return
+  }
+
+  if (draggingMarkerId.value) {
+    const markerId = draggingMarkerId.value
+    const didMove = markerDragMoved.value
+    draggingMarkerId.value = null
+    markerDragMoved.value = false
+    snappedGuideTime.value = null
+    snappedGuideSource.value = null
+
+    if (!didMove) {
+      const marker = store.timelineMarkers.find((m) => m.id === markerId)
+      if (marker) {
+        store.setTime(marker.time)
+        openMarkerPopover(marker, false)
+      }
+    }
+    return
+  }
+
   // 框选模式处理
   if (isBoxSelectingMode.value) {
     isBoxSelectingMode.value = false
@@ -1886,6 +2416,7 @@ function onMouseUp(e?: MouseEvent) {
 
 <style scoped>
 .timeline {
+  --timeline-ruler-height: 26px;
   position: relative;
   width: 100%;
   height: 100%;
@@ -1899,11 +2430,335 @@ function onMouseUp(e?: MouseEvent) {
 /* 刻度 */
 .ruler {
   position: relative;
-  height: 20px;
+  height: var(--timeline-ruler-height);
   background: #333;
   border-bottom: 1px solid #444;
   overflow: hidden;
   flex-shrink: 0;
+  z-index: 4;
+}
+
+/* A-B 循环标尺区域 */
+.loop-region {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(100, 181, 246, 0.18);
+  border-top: 2px solid #64b5f6;
+  z-index: 1;
+  cursor: pointer;
+}
+
+.loop-region.active {
+  background: rgba(76, 175, 80, 0.28);
+  border-top-color: #4caf50;
+}
+
+.loop-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  z-index: 6;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+.loop-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: #64b5f6;
+}
+
+.loop-handle.active::after {
+  background: #4caf50;
+}
+
+.loop-handle-tag {
+  position: relative;
+  z-index: 1;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 12px;
+  padding: 0 3px;
+  border-radius: 0 0 2px 2px;
+  background: #64b5f6;
+  color: #111;
+  pointer-events: none;
+}
+
+.loop-handle.active .loop-handle-tag {
+  background: #4caf50;
+  color: #fff;
+}
+
+.loop-track-overlay {
+  position: absolute;
+  top: var(--timeline-ruler-height);
+  bottom: 0;
+  background: rgba(76, 175, 80, 0.06);
+  border-left: 1px dashed rgba(76, 175, 80, 0.5);
+  border-right: 1px dashed rgba(76, 175, 80, 0.5);
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* BPM 节拍网格 */
+.bpm-bar-label {
+  position: absolute;
+  bottom: 2px;
+  color: rgba(100, 181, 246, 0.72);
+  font-size: 9px;
+  font-family: monospace;
+  line-height: 1;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.beat-grid-layer {
+  position: absolute;
+  top: var(--timeline-ruler-height);
+  bottom: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  z-index: 1;
+  overflow: hidden;
+}
+
+.beat-grid-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+.beat-grid-line.beat-bar {
+  background: rgba(100, 181, 246, 0.28);
+}
+
+.beat-grid-line.beat-beat {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.beat-grid-line.beat-sub {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+/* 时间轴标记 */
+.marker-flag {
+  position: absolute;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  transform: translateX(-5px);
+  cursor: grab;
+  z-index: 7;
+  height: 15px;
+}
+
+.marker-flag:active {
+  cursor: grabbing;
+}
+
+.marker-pin {
+  width: 10px;
+  height: 12px;
+  background: var(--marker-color, #ffb74d);
+  clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%);
+  flex-shrink: 0;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+
+.marker-flag.editing .marker-pin {
+  filter: brightness(1.2);
+  outline: 1px solid #fff;
+}
+
+.marker-label {
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 13px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(26, 26, 26, 0.85);
+  color: #f0f0f0;
+  border: 1px solid var(--marker-color, #ffb74d);
+  pointer-events: none;
+}
+
+.marker-guide-layer {
+  position: absolute;
+  top: var(--timeline-ruler-height);
+  bottom: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  z-index: 1;
+  overflow: hidden;
+}
+
+.marker-guide-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed #ffb74d;
+  opacity: 0.4;
+}
+
+/* 标记快速编辑弹窗 */
+.marker-popover {
+  position: fixed;
+  width: 260px;
+  background: #252525;
+  border: 1px solid #444;
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  padding: 10px;
+  z-index: 1200;
+  color: #e0e0e0;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.marker-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-weight: 600;
+  color: #f0f0f0;
+}
+
+.marker-popover-close {
+  background: transparent;
+  border: none;
+  color: #aaa;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 4px;
+}
+
+.marker-popover-close:hover {
+  color: #fff;
+}
+
+.marker-popover-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.marker-popover-row label {
+  width: 52px;
+  flex-shrink: 0;
+  color: #b0b0b0;
+  font-size: 11px;
+}
+
+.marker-popover-input {
+  flex: 1;
+  min-width: 0;
+  background: #1a1a1a;
+  color: #fff;
+  border: 1px solid #444;
+  border-radius: 3px;
+  padding: 4px 6px;
+  font-size: 12px;
+  outline: none;
+}
+
+.marker-popover-input:focus {
+  border-color: #64b5f6;
+}
+
+.marker-color-presets {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.marker-color-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.marker-color-dot.active {
+  border-color: #fff;
+}
+
+.marker-color-custom {
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid #444;
+  border-radius: 3px;
+  background: #1a1a1a;
+  cursor: pointer;
+}
+
+.marker-popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.marker-btn {
+  padding: 4px 8px;
+  background: #333;
+  color: #e0e0e0;
+  border: 1px solid #4a4a4a;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.marker-btn:hover {
+  background: #404040;
+  color: #fff;
+}
+
+.marker-btn-primary {
+  background: #2e7d32;
+  border-color: #4caf50;
+  color: #fff;
+}
+
+.marker-btn-primary:hover {
+  background: #388e3c;
+}
+
+.marker-btn-danger {
+  background: #5c2018;
+  border-color: #8a2e24;
+  color: #ffb3b3;
+}
+
+.marker-btn-danger:hover {
+  background: #7a2820;
+  color: #fff;
 }
 
 /* 基础刻度线（子刻度） */
@@ -1917,14 +2772,14 @@ function onMouseUp(e?: MouseEvent) {
 
 /* 主刻度线 */
 .tick.major {
-  height: 12px;
+  height: 14px;
   background: #888;
 }
 
 /* 刻度数字 */
 .tick-label {
   position: absolute;
-  top: -2px;
+  top: -10px;
   left: 4px;
   color: #aaa;
   font-size: 10px;
@@ -1954,6 +2809,14 @@ function onMouseUp(e?: MouseEvent) {
   border-left: 1px dashed #4fc3f7;
   z-index: 10;
   pointer-events: none;
+}
+
+.snap-guide.snap-source-marker {
+  border-left-color: #ffb74d;
+}
+
+.snap-guide.snap-source-bpm {
+  border-left-color: #4caf50;
 }
 
 /* 轨道 */

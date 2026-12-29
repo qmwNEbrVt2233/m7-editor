@@ -36,6 +36,27 @@ import type { ExportQuality } from '@/core/videoExport/quality'
 import { formatDuration } from '@/utils/time'
 import { normalizeColor } from '@/utils/validation'
 import {
+  DEFAULT_LOOP_SPAN_MS,
+  DEFAULT_MARKER_COLOR,
+  DEFAULT_WAVEFORM_COLOR,
+  createDefaultTimelineBpm,
+  createDefaultTimelineLoop,
+  findNextMarker,
+  findPreviousMarker,
+  normalizeLoopRangeOnSetA,
+  normalizeLoopRangeOnSetB,
+  sanitizeMarkerColor,
+  sanitizeMarkerLabel,
+  sanitizeTimelineBpm,
+  sanitizeTimelineLoop,
+  sanitizeTimelineMarkers,
+  sanitizeWaveformColor,
+  sortTimelineMarkers,
+  type TimelineBpmConfig,
+  type TimelineLoopRange,
+  type TimelineMarker
+} from '@/utils/timelineRhythm'
+import {
   backupFolderProject,
   checkFolderProjectPath,
   convertMediaPathToUrl,
@@ -165,6 +186,7 @@ let nextVideoExportSequence = 0
 let playbackRafId: number | null = null
 let playbackAnchorTimeMs = 0
 let playbackAnchorPerfMs = 0
+let lastLoopSeekPerfMs = -Infinity
 let playheadMoveTimer: ReturnType<typeof setTimeout> | null = null
 let creationPresetsLoadPromise: Promise<void> | null = null
 const deferredRevokeBlobUrls = new Set<string>()
@@ -920,6 +942,11 @@ export const useEditorStore = defineStore('editor', {
       spectrogramColorScheme: 'default',
       spectrogramCustomColor: '#00bbff',
       danmakuColorForBlock: false,
+      timelineMarkers: [] as TimelineMarker[],
+      timelineBpm: createDefaultTimelineBpm() as TimelineBpmConfig,
+      timelineLoop: createDefaultTimelineLoop() as TimelineLoopRange,
+      showWaveform: false,
+      waveformColor: DEFAULT_WAVEFORM_COLOR,
       // 导入完成时间戳：用于触发缓冲池重构
       importTimestamp: 0,
       // 时间轴拖动/缩放期间的轻量实时预览覆盖层（markRaw，避免触发 danmakus 深度响应式）
@@ -2464,10 +2491,21 @@ export const useEditorStore = defineStore('editor', {
         playbackRafId = null
       }
       this.playing = true
-      const baseTime = Number.isFinite(this.currentTime) ? Math.max(0, this.currentTime) : 0
+      let baseTime = Number.isFinite(this.currentTime) ? Math.max(0, this.currentTime) : 0
+      const hasValidLoop = this.timelineLoop.enabled && this.timelineLoop.endMs > this.timelineLoop.startMs
+      let wrappedOnStart = false
+      if (hasValidLoop && baseTime >= this.timelineLoop.endMs) {
+        baseTime = this.timelineLoop.startMs
+        this.seekVersion += 1
+        lastLoopSeekPerfMs = performance.now()
+        wrappedOnStart = true
+      }
       this.currentTime = baseTime
       playbackAnchorTimeMs = baseTime
       playbackAnchorPerfMs = performance.now()
+      if (wrappedOnStart) {
+        notifyPlaybackTick(baseTime, true)
+      }
 
       const loop = () => {
         if (!this.playing) {
@@ -2489,7 +2527,9 @@ export const useEditorStore = defineStore('editor', {
           ? this.playbackRate
           : 1
         let nextTime = playbackAnchorTimeMs + (now - playbackAnchorPerfMs) * rate
-        if (mediaPlaying && media) {
+        const loopActive = this.timelineLoop.enabled && this.timelineLoop.endMs > this.timelineLoop.startMs
+        const inLoopSeekCooldown = now - lastLoopSeekPerfMs < 140
+        if (mediaPlaying && media && !inLoopSeekCooldown) {
           const mediaTimeMs = media.currentTime * 1000
           const drift = mediaTimeMs - nextTime
           const minDriftMs = Math.max(25, 40 * rate)
@@ -2500,9 +2540,19 @@ export const useEditorStore = defineStore('editor', {
             nextTime = mediaTimeMs
           }
         }
-        const clampedTime = Math.max(0, nextTime)
+        let clampedTime = Math.max(0, nextTime)
+        let looped = false
+        if (loopActive && clampedTime >= this.timelineLoop.endMs) {
+          const loopStart = Math.max(0, this.timelineLoop.startMs)
+          clampedTime = loopStart
+          playbackAnchorTimeMs = loopStart
+          playbackAnchorPerfMs = now
+          lastLoopSeekPerfMs = now
+          this.seekVersion += 1
+          looped = true
+        }
         this.currentTime = clampedTime
-        notifyPlaybackTick(clampedTime, false)
+        notifyPlaybackTick(clampedTime, looped)
         playbackRafId = requestAnimationFrame(loop)
       }
       playbackRafId = requestAnimationFrame(loop)
@@ -2535,6 +2585,11 @@ export const useEditorStore = defineStore('editor', {
         spectrogramColorScheme: this.spectrogramColorScheme,
         spectrogramCustomColor: this.spectrogramCustomColor,
         danmakuColorForBlock: this.danmakuColorForBlock,
+        timelineMarkers: this.timelineMarkers,
+        timelineBpm: this.timelineBpm,
+        timelineLoop: this.timelineLoop,
+        showWaveform: this.showWaveform,
+        waveformColor: this.waveformColor,
         historySignature: historyManager.getHistorySignature()
       })
     },
@@ -2563,6 +2618,11 @@ export const useEditorStore = defineStore('editor', {
         spectrogramColorScheme: this.spectrogramColorScheme,
         spectrogramCustomColor: this.spectrogramCustomColor,
         danmakuColorForBlock: this.danmakuColorForBlock,
+        timelineMarkers: this.timelineMarkers,
+        timelineBpm: this.timelineBpm,
+        timelineLoop: this.timelineLoop,
+        showWaveform: this.showWaveform,
+        waveformColor: this.waveformColor,
         historySignature: historyManager.getHistorySignature()
       }, savedWorkspaceBaseline)
     },
@@ -3133,6 +3193,31 @@ export const useEditorStore = defineStore('editor', {
       if (typeof project?.timeline?.danmakuColorForBlock === 'boolean') {
         this.danmakuColorForBlock = project.timeline.danmakuColorForBlock
       }
+      if (project?.timeline?.markers !== undefined) {
+        this.timelineMarkers = sanitizeTimelineMarkers(project.timeline.markers)
+      } else {
+        this.timelineMarkers = []
+      }
+      if (project?.timeline?.bpm !== undefined) {
+        this.timelineBpm = sanitizeTimelineBpm(project.timeline.bpm)
+      } else {
+        this.timelineBpm = createDefaultTimelineBpm()
+      }
+      if (project?.timeline?.loopRange !== undefined) {
+        this.timelineLoop = sanitizeTimelineLoop(project.timeline.loopRange)
+      } else {
+        this.timelineLoop = createDefaultTimelineLoop()
+      }
+      if (typeof project?.timeline?.showWaveform === 'boolean') {
+        this.showWaveform = project.timeline.showWaveform
+      } else {
+        this.showWaveform = false
+      }
+      if (typeof project?.timeline?.waveformColor === 'string') {
+        this.waveformColor = sanitizeWaveformColor(project.timeline.waveformColor, DEFAULT_WAVEFORM_COLOR)
+      } else {
+        this.waveformColor = DEFAULT_WAVEFORM_COLOR
+      }
 
       this.setTime(
         typeof project?.timeline?.currentTime === 'number' && Number.isFinite(project.timeline.currentTime)
@@ -3164,7 +3249,28 @@ export const useEditorStore = defineStore('editor', {
           showSpectrogram: this.showSpectrogram,
           spectrogramColorScheme: this.spectrogramColorScheme,
           spectrogramCustomColor: this.spectrogramCustomColor,
-          danmakuColorForBlock: this.danmakuColorForBlock
+          danmakuColorForBlock: this.danmakuColorForBlock,
+          markers: this.timelineMarkers.map((marker) => ({
+            id: marker.id,
+            time: marker.time,
+            label: marker.label,
+            color: marker.color
+          })),
+          bpm: {
+            enabled: this.timelineBpm.enabled,
+            bpm: this.timelineBpm.bpm,
+            offsetMs: this.timelineBpm.offsetMs,
+            beatsPerBar: this.timelineBpm.beatsPerBar,
+            subdivisions: this.timelineBpm.subdivisions,
+            snapEnabled: this.timelineBpm.snapEnabled
+          },
+          loopRange: {
+            enabled: this.timelineLoop.enabled,
+            startMs: this.timelineLoop.startMs,
+            endMs: this.timelineLoop.endMs
+          },
+          showWaveform: this.showWaveform,
+          waveformColor: this.waveformColor
         },
         media: {
           path: this.mediaFilePath,
@@ -3257,6 +3363,187 @@ export const useEditorStore = defineStore('editor', {
 
     setdanmakuColorForBlock(enabled: boolean) {
       this.danmakuColorForBlock = enabled
+    },
+
+    setShowWaveform(enabled: boolean) {
+      this.showWaveform = Boolean(enabled)
+    },
+
+    setWaveformColor(color: string) {
+      const normalized = normalizeColor(color)
+      if (!normalized) return
+      this.waveformColor = normalized
+    },
+
+    generateNewMarkerId(): string {
+      const used = new Set(this.timelineMarkers.map((m) => m.id))
+      let seq = this.timelineMarkers.length + 1
+      while (used.has(`marker_${seq}`)) {
+        seq += 1
+      }
+      return `marker_${seq}`
+    },
+
+    addTimelineMarker(time?: number, label?: string, color?: string): TimelineMarker {
+      const safeTime = typeof time === 'number' && Number.isFinite(time)
+        ? Math.max(0, Math.round(time))
+        : Math.max(0, Math.round(Number.isFinite(this.currentTime) ? this.currentTime : 0))
+      const id = this.generateNewMarkerId()
+      const defaultLabel = `M${this.timelineMarkers.length + 1}`
+      const marker: TimelineMarker = {
+        id,
+        time: safeTime,
+        label: label === undefined ? defaultLabel : sanitizeMarkerLabel(label),
+        color: sanitizeMarkerColor(color, DEFAULT_MARKER_COLOR)
+      }
+      this.timelineMarkers = sortTimelineMarkers([...this.timelineMarkers, marker])
+      return marker
+    },
+
+    updateTimelineMarker(
+      id: string,
+      patch: Partial<Pick<TimelineMarker, 'time' | 'label' | 'color'>>
+    ): TimelineMarker | null {
+      const index = this.timelineMarkers.findIndex((m) => m.id === id)
+      if (index === -1) return null
+      const current = this.timelineMarkers[index]
+      const updated: TimelineMarker = {
+        id: current.id,
+        time: typeof patch.time === 'number' && Number.isFinite(patch.time)
+          ? Math.max(0, Math.round(patch.time))
+          : current.time,
+        label: patch.label !== undefined ? sanitizeMarkerLabel(patch.label) : current.label,
+        color: patch.color !== undefined ? sanitizeMarkerColor(patch.color, current.color) : current.color
+      }
+      const next = [...this.timelineMarkers]
+      next[index] = updated
+      this.timelineMarkers = sortTimelineMarkers(next)
+      return updated
+    },
+
+    removeTimelineMarker(id: string): boolean {
+      const prevLen = this.timelineMarkers.length
+      this.timelineMarkers = this.timelineMarkers.filter((m) => m.id !== id)
+      return this.timelineMarkers.length !== prevLen
+    },
+
+    clearTimelineMarkers() {
+      this.timelineMarkers = []
+    },
+
+    jumpToPrevMarker(): TimelineMarker | null {
+      const epsilon = this.playing ? 250 : 1
+      const target = findPreviousMarker(this.timelineMarkers, this.currentTime, epsilon)
+      if (!target) return null
+      this.setTime(target.time)
+      return target
+    },
+
+    jumpToNextMarker(): TimelineMarker | null {
+      const target = findNextMarker(this.timelineMarkers, this.currentTime, 1)
+      if (!target) return null
+      this.setTime(target.time)
+      return target
+    },
+
+    setTimelineBpm(patch: Partial<TimelineBpmConfig>) {
+      this.timelineBpm = sanitizeTimelineBpm({
+        ...this.timelineBpm,
+        ...patch
+      })
+    },
+
+    toggleTimelineBpmGrid(): boolean {
+      this.timelineBpm = {
+        ...this.timelineBpm,
+        enabled: !this.timelineBpm.enabled
+      }
+      return this.timelineBpm.enabled
+    },
+
+    setTimelineBpmSnap(enabled: boolean) {
+      this.timelineBpm = {
+        ...this.timelineBpm,
+        snapEnabled: Boolean(enabled)
+      }
+    },
+
+    getLoopFallbackDurationMs(): number {
+      const mediaDuration = this.getCachedMediaDurationMs()
+      if (mediaDuration > 0) return mediaDuration
+      return this.getDefaultVideoExportEndMs(0)
+    },
+
+    setTimelineLoop(patch: Partial<TimelineLoopRange>) {
+      const merged = {
+        ...this.timelineLoop,
+        ...patch
+      }
+      const next = sanitizeTimelineLoop(merged)
+      this.timelineLoop = next
+      if (this.playing && next.enabled && next.endMs > next.startMs && this.currentTime >= next.endMs) {
+        lastLoopSeekPerfMs = performance.now()
+        this.setTime(next.startMs)
+      }
+    },
+
+    setTimelineLoopStart(timeMs?: number): TimelineLoopRange {
+      const safeTime = typeof timeMs === 'number' && Number.isFinite(timeMs)
+        ? Math.max(0, Math.round(timeMs))
+        : Math.max(0, Math.round(Number.isFinite(this.currentTime) ? this.currentTime : 0))
+      const next = normalizeLoopRangeOnSetA(this.timelineLoop, safeTime, this.getLoopFallbackDurationMs())
+      this.timelineLoop = next
+      if (this.playing && next.enabled && next.endMs > next.startMs && this.currentTime >= next.endMs) {
+        lastLoopSeekPerfMs = performance.now()
+        this.setTime(next.startMs)
+      }
+      return next
+    },
+
+    setTimelineLoopEnd(timeMs?: number): TimelineLoopRange {
+      const safeTime = typeof timeMs === 'number' && Number.isFinite(timeMs)
+        ? Math.max(0, Math.round(timeMs))
+        : Math.max(0, Math.round(Number.isFinite(this.currentTime) ? this.currentTime : 0))
+      const next = normalizeLoopRangeOnSetB(this.timelineLoop, safeTime, this.getLoopFallbackDurationMs())
+      this.timelineLoop = next
+      if (this.playing && next.enabled && next.endMs > next.startMs && this.currentTime >= next.endMs) {
+        lastLoopSeekPerfMs = performance.now()
+        this.setTime(next.startMs)
+      }
+      return next
+    },
+
+    toggleTimelineLoop(): boolean {
+      if (this.timelineLoop.enabled) {
+        this.timelineLoop = {
+          ...this.timelineLoop,
+          enabled: false
+        }
+        return false
+      }
+      let { startMs, endMs } = this.timelineLoop
+      if (endMs <= startMs) {
+        const base = Math.max(0, Math.round(Number.isFinite(this.currentTime) ? this.currentTime : 0))
+        const fallbackEnd = this.getLoopFallbackDurationMs()
+        startMs = base
+        endMs = fallbackEnd > base + 50
+          ? Math.min(Math.round(fallbackEnd), base + DEFAULT_LOOP_SPAN_MS)
+          : base + DEFAULT_LOOP_SPAN_MS
+      }
+      this.timelineLoop = {
+        enabled: true,
+        startMs,
+        endMs
+      }
+      if (this.playing && this.currentTime >= endMs) {
+        lastLoopSeekPerfMs = performance.now()
+        this.setTime(startMs)
+      }
+      return true
+    },
+
+    clearTimelineLoop() {
+      this.timelineLoop = createDefaultTimelineLoop()
     },
 
     /**

@@ -93,6 +93,13 @@
                 <tr><td>I</td><td>切换选中弹幕时是否高亮弹幕块背景</td></tr>
                 <tr><td>O</td><td>切换时间轴轨道透明度</td></tr>
                 <tr><td>P</td><td>按下时隐藏轨道</td></tr>
+                <tr><td>M</td><td>在播放头添加标记（50ms 内已有标记则打开快速编辑）</td></tr>
+                <tr><td>,</td><td>跳转播放头到上一个标记</td></tr>
+                <tr><td>.</td><td>跳转播放头到下一个标记</td></tr>
+                <tr><td>G</td><td>开启 / 关闭 BPM 节拍网格</td></tr>
+                <tr><td>Shift + I</td><td>将当前播放头设为 A-B 循环起点 A</td></tr>
+                <tr><td>Shift + O</td><td>将当前播放头设为 A-B 循环终点 B</td></tr>
+                <tr><td>L</td><td>开启 / 关闭 A-B 循环播放</td></tr>
               </tbody>
             </table>
           </div>
@@ -357,6 +364,373 @@
           class="dark-input"
         />
       </div>
+
+      <div class="divider"></div>
+
+      <label class="config-group checkbox-group">
+        <input
+          type="checkbox"
+          v-model="showWaveform"
+          @change="onWaveformVisibilityChange"
+        />
+        <span>显示音频波形</span>
+      </label>
+
+      <div v-if="showWaveform" class="config-group">
+        <input
+          type="color"
+          :value="waveformColorPickerValue"
+          @input="onWaveformColorPickerInput"
+          @change="onWaveformColorChange"
+          class="color-picker"
+          title="选择音频波形颜色"
+          style="padding: 8px 10px"
+        />
+        <input
+          type="text"
+          v-model.lazy="waveformColorInput"
+          @change="onWaveformColorChange"
+          placeholder="#64B5F6"
+          class="dark-input"
+        />
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- BPM 节拍控制 -->
+      <div class="popover-anchor">
+        <button
+          type="button"
+          class="btn btn-compact"
+          :class="{ 'btn-active': store.timelineBpm.enabled, 'btn-open': activeAssistantPopover === 'bpm' }"
+          title="配置 BPM 节拍网格、偏移、细分与 Tap Tempo (G)"
+          @click="toggleAssistantPopover('bpm', $event)"
+        >
+          <span class="status-dot" :class="{ on: store.timelineBpm.enabled }" />
+          BPM {{ store.timelineBpm.bpm }}
+        </button>
+
+        <div
+          v-if="activeAssistantPopover === 'bpm'"
+          class="assistant-popover"
+          @mousedown.stop
+          @click.stop
+        >
+          <div class="popover-title">
+            <span>BPM 节拍网格</span>
+            <button type="button" class="popover-close" @click="closeAssistantPopover">×</button>
+          </div>
+
+          <div class="popover-check-row">
+            <label class="checkbox-group">
+              <input
+                type="checkbox"
+                :checked="store.timelineBpm.enabled"
+                @change="onBpmEnabledToggle"
+              />
+              <span>显示节拍网格 (G)</span>
+            </label>
+            <label class="checkbox-group">
+              <input
+                type="checkbox"
+                :checked="store.timelineBpm.snapEnabled"
+                @change="onBpmSnapToggle"
+              />
+              <span>吸附节拍线</span>
+            </label>
+          </div>
+
+          <div class="popover-field">
+            <label>BPM (20~400)</label>
+            <div class="popover-field-inline">
+              <input
+                type="number"
+                v-model="bpmInput"
+                min="20"
+                max="400"
+                step="0.5"
+                class="popover-input"
+                @change="onBpmValueChange"
+              />
+              <button
+                type="button"
+                class="btn btn-mini btn-accent"
+                title="按音乐节奏连续点击以自动测算 BPM"
+                @click="onTapTempoClick"
+              >
+                Tap 测速
+              </button>
+            </div>
+          </div>
+          <div v-if="tapTempoHint" class="popover-hint">{{ tapTempoHint }}</div>
+
+          <div class="popover-field">
+            <label>偏移 (ms)</label>
+            <div class="popover-field-inline">
+              <input
+                type="number"
+                v-model="bpmOffsetInput"
+                step="1"
+                class="popover-input"
+                @change="onBpmOffsetChange"
+              />
+              <button
+                type="button"
+                class="btn btn-mini"
+                title="将当前播放头时间设为第 1 小节起点"
+                @click="setBpmOffsetToPlayhead"
+              >
+                对齐播放头
+              </button>
+            </div>
+          </div>
+
+          <div class="popover-field">
+            <label>每小节拍数</label>
+            <input
+              type="number"
+              v-model="bpmBeatsPerBarInput"
+              min="2"
+              max="12"
+              step="1"
+              class="popover-input"
+              @change="onBpmBeatsPerBarChange"
+            />
+          </div>
+
+          <div class="popover-field">
+            <label>拍内细分</label>
+            <select
+              v-model="bpmSubdivisionsInput"
+              class="popover-select"
+              @change="onBpmSubdivisionsChange"
+            >
+              <option value="1">1（整拍）</option>
+              <option value="2">2（1/2 拍）</option>
+              <option value="4">4（1/4 拍）</option>
+              <option value="8">8（1/8 拍）</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- 时间轴标记管理器 -->
+      <div class="popover-anchor">
+        <button
+          type="button"
+          class="btn btn-compact"
+          :class="{ 'btn-active-blue': store.timelineMarkers.length > 0, 'btn-open': activeAssistantPopover === 'markers' }"
+          title="管理时间轴标记 (M / , / .)"
+          @click="toggleAssistantPopover('markers', $event)"
+        >
+          标记 ({{ store.timelineMarkers.length }})
+        </button>
+
+        <div
+          v-if="activeAssistantPopover === 'markers'"
+          class="assistant-popover assistant-popover-wide"
+          @mousedown.stop
+          @click.stop
+        >
+          <div class="popover-title">
+            <span>时间轴标记</span>
+            <button type="button" class="popover-close" @click="closeAssistantPopover">×</button>
+          </div>
+
+          <div class="popover-toolbar">
+            <button type="button" class="btn btn-mini btn-accent" @click="addMarkerAtPlayhead">+ 添加 (M)</button>
+            <button
+              type="button"
+              class="btn btn-mini"
+              :disabled="store.timelineMarkers.length === 0"
+              title="跳转到上一个标记 (,)"
+              @click="store.jumpToPrevMarker()"
+            >
+              ‹ 上一个
+            </button>
+            <button
+              type="button"
+              class="btn btn-mini"
+              :disabled="store.timelineMarkers.length === 0"
+              title="跳转到下一个标记 (.)"
+              @click="store.jumpToNextMarker()"
+            >
+              下一个 ›
+            </button>
+            <button
+              v-if="store.timelineMarkers.length > 0"
+              type="button"
+              class="btn btn-mini btn-danger"
+              @click="clearAllMarkers"
+            >
+              清空
+            </button>
+          </div>
+
+          <div v-if="store.timelineMarkers.length === 0" class="popover-empty">
+            暂无标记。按 <code>M</code> 键或点击上方按钮可在当前播放头添加标记。
+          </div>
+
+          <div v-else class="marker-manager-list have-scrollbar">
+            <div
+              v-for="marker in store.timelineMarkers"
+              :key="marker.id"
+              class="marker-manager-item"
+            >
+              <input
+                type="color"
+                class="marker-item-color"
+                :value="marker.color"
+                title="修改标记颜色"
+                @input="onMarkerItemColorChange(marker.id, $event)"
+              />
+              <button
+                type="button"
+                class="marker-item-jump"
+                :title="`跳转到 ${formatTimelineTime(marker.time)}`"
+                @click="store.setTime(marker.time)"
+              >
+                {{ formatTimelineTime(marker.time) }}
+              </button>
+              <input
+                type="text"
+                class="popover-input marker-item-label"
+                :value="marker.label"
+                placeholder="标签"
+                maxlength="120"
+                @change="onMarkerItemLabelChange(marker.id, $event)"
+              />
+              <input
+                type="number"
+                class="popover-input marker-item-ms"
+                :value="marker.time"
+                min="0"
+                step="1"
+                title="精确时间 (ms)"
+                @change="onMarkerItemTimeChange(marker.id, $event)"
+              />
+              <button
+                type="button"
+                class="marker-item-del"
+                title="删除标记"
+                @click="store.removeTimelineMarker(marker.id)"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- A-B 循环播放控制 -->
+      <div class="popover-anchor">
+        <button
+          type="button"
+          class="btn btn-compact"
+          :class="{ 'btn-active': store.timelineLoop.enabled, 'btn-open': activeAssistantPopover === 'loop' }"
+          title="配置 A-B 循环播放区间 (Shift+I / Shift+O / L)"
+          @click="toggleAssistantPopover('loop', $event)"
+        >
+          <span class="status-dot" :class="{ on: store.timelineLoop.enabled }" />
+          A-B 循环
+        </button>
+
+        <div
+          v-if="activeAssistantPopover === 'loop'"
+          class="assistant-popover"
+          @mousedown.stop
+          @click.stop
+        >
+          <div class="popover-title">
+            <span>A-B 循环播放</span>
+            <button type="button" class="popover-close" @click="closeAssistantPopover">×</button>
+          </div>
+
+          <div class="popover-check-row">
+            <label class="checkbox-group">
+              <input
+                type="checkbox"
+                :checked="store.timelineLoop.enabled"
+                @change="onLoopEnabledToggle"
+              />
+              <span>启用 A-B 循环播放 (L)</span>
+            </label>
+          </div>
+
+          <div class="popover-field">
+            <label>起点 A (ms)</label>
+            <div class="popover-field-inline">
+              <input
+                type="number"
+                v-model="loopStartInput"
+                min="0"
+                step="1"
+                class="popover-input"
+                @change="onLoopStartChange"
+              />
+              <button
+                type="button"
+                class="btn btn-mini"
+                title="设为当前播放头 (Shift+I)"
+                @click="setLoopStartNow"
+              >
+                设为当前
+              </button>
+            </div>
+          </div>
+
+          <div class="popover-field">
+            <label>终点 B (ms)</label>
+            <div class="popover-field-inline">
+              <input
+                type="number"
+                v-model="loopEndInput"
+                min="0"
+                step="1"
+                class="popover-input"
+                @change="onLoopEndChange"
+              />
+              <button
+                type="button"
+                class="btn btn-mini"
+                title="设为当前播放头 (Shift+O)"
+                @click="setLoopEndNow"
+              >
+                设为当前
+              </button>
+            </div>
+          </div>
+
+          <div class="popover-hint">
+            <template v-if="store.timelineLoop.endMs > store.timelineLoop.startMs">
+              区间：{{ formatTimelineTime(store.timelineLoop.startMs) }} ~ {{ formatTimelineTime(store.timelineLoop.endMs) }}
+              （{{ ((store.timelineLoop.endMs - store.timelineLoop.startMs) / 1000).toFixed(2) }}s）
+            </template>
+            <template v-else>
+              未设置有效循环区间（可用 Shift+I / Shift+O 快速设定）
+            </template>
+          </div>
+
+          <div class="popover-toolbar">
+            <button
+              type="button"
+              class="btn btn-mini"
+              :disabled="store.timelineLoop.endMs <= store.timelineLoop.startMs"
+              @click="store.setTime(store.timelineLoop.startMs)"
+            >
+              跳到起点 A
+            </button>
+            <button
+              type="button"
+              class="btn btn-mini btn-danger"
+              :disabled="store.timelineLoop.endMs <= store.timelineLoop.startMs"
+              @click="store.clearTimelineLoop()"
+            >
+              清除区间
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
     
     <input
@@ -388,8 +762,17 @@ import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import { useHelpStore } from '@/store/help'
 import { loadProject } from '@/localStorage/projectStorage'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { normalizeColor } from '@/utils/validation'
+import { formatTime as formatTimelineTime } from '@/utils/time'
+import {
+  DEFAULT_WAVEFORM_COLOR,
+  clampBeatsPerBar,
+  clampBpmOffsetMs,
+  clampBpmValue,
+  normalizeBeatSubdivision,
+  recordTapTempo
+} from '@/utils/timelineRhythm'
 import {
   getFileInputPath,
   isTauriRuntime,
@@ -436,10 +819,29 @@ const showSpectrogram = ref(store.showSpectrogram)
 const spectrogramColorScheme = ref<'default' | 'customize'>(store.spectrogramColorScheme === 'default' ? 'default' : 'customize')
 const spectrogramCustomColor = ref(store.spectrogramCustomColor)
 const danmakuColorForBlock = ref(store.danmakuColorForBlock)
+const showWaveform = ref(store.showWaveform)
+const waveformColorInput = ref(store.waveformColor)
+
+const activeAssistantPopover = ref<'bpm' | 'markers' | 'loop' | null>(null)
+const bpmInput = ref(String(store.timelineBpm.bpm))
+const bpmOffsetInput = ref(String(store.timelineBpm.offsetMs))
+const bpmBeatsPerBarInput = ref(String(store.timelineBpm.beatsPerBar))
+const bpmSubdivisionsInput = ref(String(store.timelineBpm.subdivisions))
+const tapTimestamps = ref<number[]>([])
+const tapTempoHint = ref('')
+let tapHintTimer: ReturnType<typeof setTimeout> | null = null
+
+const loopStartInput = ref(String(store.timelineLoop.startMs))
+const loopEndInput = ref(String(store.timelineLoop.endMs))
 
 const spectrogramColorPickerValue = computed(() => {
   const normalized = normalizeColor(spectrogramCustomColor.value)
   return (normalized || '#00BBFF').toLowerCase()
+})
+
+const waveformColorPickerValue = computed(() => {
+  const normalized = normalizeColor(waveformColorInput.value)
+  return (normalized || DEFAULT_WAVEFORM_COLOR).toLowerCase()
 })
 
 function revokePreviousMediaBlobUrl() {
@@ -636,6 +1038,197 @@ function onSpectrogramColorChange() {
 
 function onDanmakuColorForBlockChange() {
   store.setdanmakuColorForBlock(danmakuColorForBlock.value)
+}
+
+function onWaveformVisibilityChange() {
+  store.setShowWaveform(showWaveform.value)
+}
+
+function onWaveformColorPickerInput(event: Event) {
+  const next = (event.target as HTMLInputElement).value.toUpperCase()
+  waveformColorInput.value = next
+  store.setWaveformColor(next)
+}
+
+function onWaveformColorChange() {
+  const normalized = normalizeColor(waveformColorInput.value)
+  if (!normalized) {
+    notice.alert('音频波形颜色格式无效，请输入 #RRGGBB 或 rgb(...)', 'warn')
+    waveformColorInput.value = store.waveformColor
+    return
+  }
+  waveformColorInput.value = normalized
+  store.setWaveformColor(normalized)
+}
+
+function toggleAssistantPopover(kind: 'bpm' | 'markers' | 'loop', event?: MouseEvent) {
+  activeAssistantPopover.value = activeAssistantPopover.value === kind ? null : kind
+  ;(event?.currentTarget as HTMLElement | null)?.blur()
+}
+
+function closeAssistantPopover() {
+  activeAssistantPopover.value = null
+}
+
+function onBpmEnabledToggle(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  store.setTimelineBpm({ enabled: checked })
+}
+
+function onBpmSnapToggle(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  store.setTimelineBpmSnap(checked)
+}
+
+function onBpmValueChange() {
+  const raw = Number(bpmInput.value)
+  if (!Number.isFinite(raw)) {
+    bpmInput.value = String(store.timelineBpm.bpm)
+    return
+  }
+  const clamped = clampBpmValue(raw)
+  store.setTimelineBpm({ bpm: clamped })
+  bpmInput.value = String(store.timelineBpm.bpm)
+}
+
+function onBpmOffsetChange() {
+  const raw = Number(bpmOffsetInput.value)
+  if (!Number.isFinite(raw)) {
+    bpmOffsetInput.value = String(store.timelineBpm.offsetMs)
+    return
+  }
+  const clamped = clampBpmOffsetMs(raw)
+  store.setTimelineBpm({ offsetMs: clamped })
+  bpmOffsetInput.value = String(store.timelineBpm.offsetMs)
+}
+
+function setBpmOffsetToPlayhead() {
+  const currentMs = Math.max(0, Math.round(Number.isFinite(store.currentTime) ? store.currentTime : 0))
+  store.setTimelineBpm({ offsetMs: currentMs })
+}
+
+function onBpmBeatsPerBarChange() {
+  const raw = Number(bpmBeatsPerBarInput.value)
+  if (!Number.isFinite(raw)) {
+    bpmBeatsPerBarInput.value = String(store.timelineBpm.beatsPerBar)
+    return
+  }
+  const clamped = clampBeatsPerBar(raw)
+  store.setTimelineBpm({ beatsPerBar: clamped })
+  bpmBeatsPerBarInput.value = String(store.timelineBpm.beatsPerBar)
+}
+
+function onBpmSubdivisionsChange() {
+  const normalized = normalizeBeatSubdivision(Number(bpmSubdivisionsInput.value))
+  store.setTimelineBpm({ subdivisions: normalized })
+  bpmSubdivisionsInput.value = String(store.timelineBpm.subdivisions)
+}
+
+function onTapTempoClick() {
+  const now = performance.now()
+  const result = recordTapTempo(tapTimestamps.value, now)
+  tapTimestamps.value = result.taps
+  if (result.bpm !== null) {
+    store.setTimelineBpm({ bpm: result.bpm })
+    tapTempoHint.value = `已采样 ${result.taps.length} 次点击 → ${result.bpm} BPM`
+  } else {
+    tapTempoHint.value = '请继续按节拍点击…'
+  }
+  if (tapHintTimer) {
+    clearTimeout(tapHintTimer)
+  }
+  tapHintTimer = setTimeout(() => {
+    tapHintTimer = null
+    tapTempoHint.value = ''
+  }, 3500)
+}
+
+function addMarkerAtPlayhead() {
+  const created = store.addTimelineMarker(Math.round(store.currentTime))
+  notice.log(`[时间轴] 已添加标记 ${created.label} (${formatTimelineTime(created.time)})`, 'info')
+}
+
+async function clearAllMarkers() {
+  if (store.timelineMarkers.length === 0) return
+  const confirmed = await notice.confirm(`确定要清空全部 ${store.timelineMarkers.length} 个时间轴标记吗？`)
+  if (confirmed) {
+    store.clearTimelineMarkers()
+  }
+}
+
+function onMarkerItemColorChange(id: string, event: Event) {
+  const value = (event.target as HTMLInputElement).value
+  store.updateTimelineMarker(id, { color: value })
+}
+
+function onMarkerItemLabelChange(id: string, event: Event) {
+  const value = (event.target as HTMLInputElement).value
+  store.updateTimelineMarker(id, { label: value })
+}
+
+function onMarkerItemTimeChange(id: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  const parsed = Number(input.value)
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    const existing = store.timelineMarkers.find((m) => m.id === id)
+    if (existing) input.value = String(existing.time)
+    return
+  }
+  const rounded = Math.max(0, Math.round(parsed))
+  store.updateTimelineMarker(id, { time: rounded })
+  input.value = String(rounded)
+}
+
+function onLoopEnabledToggle(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  if (checked !== store.timelineLoop.enabled) {
+    store.toggleTimelineLoop()
+  }
+}
+
+function onLoopStartChange() {
+  const parsed = Number(loopStartInput.value)
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    loopStartInput.value = String(store.timelineLoop.startMs)
+    return
+  }
+  store.setTimelineLoopStart(Math.round(parsed))
+  loopStartInput.value = String(store.timelineLoop.startMs)
+  loopEndInput.value = String(store.timelineLoop.endMs)
+}
+
+function onLoopEndChange() {
+  const parsed = Number(loopEndInput.value)
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    loopEndInput.value = String(store.timelineLoop.endMs)
+    return
+  }
+  store.setTimelineLoopEnd(Math.round(parsed))
+  loopStartInput.value = String(store.timelineLoop.startMs)
+  loopEndInput.value = String(store.timelineLoop.endMs)
+}
+
+function setLoopStartNow() {
+  store.setTimelineLoopStart(Math.round(store.currentTime))
+}
+
+function setLoopEndNow() {
+  store.setTimelineLoopEnd(Math.round(store.currentTime))
+}
+
+function onDocumentMouseDownForPopovers(event: MouseEvent) {
+  if (!activeAssistantPopover.value) return
+  const target = event.target instanceof Element ? event.target : null
+  if (target?.closest('.popover-anchor')) {
+    return
+  }
+  closeAssistantPopover()
+}
+
+function onDocumentKeyDownForPopovers(event: KeyboardEvent) {
+  if (event.key === 'Escape' && activeAssistantPopover.value) {
+    closeAssistantPopover()
+  }
 }
 
 function hideShortcutsWithDelay() {
@@ -887,10 +1480,59 @@ watch(
   }
 )
 
+watch(
+  () => store.showWaveform,
+  (enabled) => {
+    showWaveform.value = enabled
+  }
+)
+
+watch(
+  () => store.waveformColor,
+  (color) => {
+    waveformColorInput.value = color
+  }
+)
+
+watch(
+  () => store.timelineBpm,
+  (bpm) => {
+    bpmInput.value = String(bpm.bpm)
+    bpmOffsetInput.value = String(bpm.offsetMs)
+    bpmBeatsPerBarInput.value = String(bpm.beatsPerBar)
+    bpmSubdivisionsInput.value = String(bpm.subdivisions)
+  },
+  { deep: true }
+)
+
+watch(
+  () => store.timelineLoop,
+  (loop) => {
+    loopStartInput.value = String(loop.startMs)
+    loopEndInput.value = String(loop.endMs)
+  },
+  { deep: true }
+)
+
+watch(activeMenu, () => {
+  closeAssistantPopover()
+})
+
+onMounted(() => {
+  window.addEventListener('mousedown', onDocumentMouseDownForPopovers)
+  window.addEventListener('keydown', onDocumentKeyDownForPopovers)
+})
+
 onBeforeUnmount(() => {
+  window.removeEventListener('mousedown', onDocumentMouseDownForPopovers)
+  window.removeEventListener('keydown', onDocumentKeyDownForPopovers)
   if (shortcutsHideTimer) {
     clearTimeout(shortcutsHideTimer)
     shortcutsHideTimer = null
+  }
+  if (tapHintTimer) {
+    clearTimeout(tapHintTimer)
+    tapHintTimer = null
   }
 })
 </script>
@@ -1115,5 +1757,289 @@ onBeforeUnmount(() => {
   height: 20px;
   background-color: #444;
   margin: 0 4px;
+}
+
+.popover-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.btn-compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 11px;
+  font-size: 12px;
+}
+
+.btn-active {
+  border-color: #4caf50;
+  color: #c8f7c5;
+  background: rgba(76, 175, 80, 0.16);
+}
+
+.btn-active-blue {
+  border-color: #64b5f6;
+  color: #d6ecff;
+}
+
+.btn-open {
+  border-color: #64b5f6;
+  background: #333;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #666;
+  flex-shrink: 0;
+}
+
+.status-dot.on {
+  background: #4caf50;
+  box-shadow: 0 0 6px rgba(76, 175, 80, 0.8);
+}
+
+.assistant-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  width: 276px;
+  background: #252525;
+  border: 1px solid #444;
+  border-radius: 6px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+  padding: 12px;
+  z-index: 60;
+  color: #e0e0e0;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.assistant-popover-wide {
+  width: 360px;
+  max-width: calc(100vw - 32px);
+}
+
+.popover-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f0f0f0;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid #383838;
+}
+
+.popover-close {
+  background: transparent;
+  border: none;
+  color: #aaa;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 4px;
+}
+
+.popover-close:hover {
+  color: #fff;
+}
+
+.popover-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.popover-check-row .checkbox-group {
+  display: inline-flex;
+  align-items: center;
+  color: #d0d0d0;
+  font-size: 12px;
+}
+
+.popover-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.popover-field > label {
+  color: #b0b0b0;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.popover-field-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  justify-content: flex-end;
+}
+
+.popover-input {
+  width: 88px;
+  background: #1a1a1a;
+  color: #fff;
+  border: 1px solid #444;
+  border-radius: 3px;
+  padding: 5px 7px;
+  font-size: 12px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.popover-input:focus {
+  border-color: #64b5f6;
+}
+
+.popover-select {
+  width: 130px;
+  background: #1a1a1a;
+  color: #e0e0e0;
+  border: 1px solid #444;
+  border-radius: 3px;
+  padding: 5px 7px;
+  font-size: 12px;
+  outline: none;
+}
+
+.popover-select:focus {
+  border-color: #64b5f6;
+}
+
+.popover-hint {
+  color: #9e9e9e;
+  font-size: 11px;
+  margin: -2px 0 8px 0;
+  line-height: 1.4;
+}
+
+.popover-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.btn-mini {
+  padding: 5px 8px;
+  font-size: 11px;
+}
+
+.btn-mini:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-accent {
+  background: #2e7d32;
+  border-color: #4caf50;
+  color: #fff;
+}
+
+.btn-accent:hover {
+  background: #388e3c;
+  border-color: #66bb6a;
+}
+
+.popover-empty {
+  color: #8f8f8f;
+  font-size: 12px;
+  padding: 12px 4px;
+  text-align: center;
+}
+
+.popover-empty code {
+  background: #333;
+  padding: 1px 5px;
+  border-radius: 3px;
+  color: #64b5f6;
+}
+
+.marker-manager-list {
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+
+.marker-manager-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px;
+  border-radius: 4px;
+  background: #1e1e1e;
+  border: 1px solid #333;
+}
+
+.marker-item-color {
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #444;
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.marker-item-jump {
+  background: #2b2b2b;
+  color: #64b5f6;
+  border: 1px solid #3e3e3e;
+  border-radius: 3px;
+  padding: 3px 5px;
+  font-family: monospace;
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.marker-item-jump:hover {
+  background: #383838;
+  color: #90caf9;
+}
+
+.marker-item-label {
+  flex: 1;
+  min-width: 60px;
+  width: auto;
+  padding: 3px 6px;
+}
+
+.marker-item-ms {
+  width: 68px;
+  padding: 3px 5px;
+}
+
+.marker-item-del {
+  background: transparent;
+  border: none;
+  color: #999;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 3px;
+}
+
+.marker-item-del:hover {
+  background: #5c2018;
+  color: #ffb3b3;
 }
 </style>
