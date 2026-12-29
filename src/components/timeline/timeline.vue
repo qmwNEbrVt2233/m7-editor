@@ -286,6 +286,8 @@ function isTimelineModalOpen(): boolean {
     store.showCreationTools ||
     store.showCharArtGenerator ||
     store.showTemplateManager ||
+    store.showSubtitleImporter ||
+    store.showPreflightDialog ||
     store.screenRecordingMode ||
     notice.isVisible ||
     help.isVisible ||
