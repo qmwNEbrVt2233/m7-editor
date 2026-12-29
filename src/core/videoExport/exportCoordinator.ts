@@ -41,6 +41,25 @@ export type ExportRenderStage = {
   endRenderSession: () => Promise<void>
 }
 
+export type FrameCaptureSpec = {
+  timeMs?: number
+  timesMs?: number[]
+  columns?: number
+  showTimestamp?: boolean
+  maxDimension?: number
+}
+
+export type CapturedFrameTile = {
+  index: number
+  timeMs: number
+  row: number
+  col: number
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export type ExportJob = {
   startMs: number
   endMs: number
@@ -57,7 +76,7 @@ export type ExportJob = {
   outputPath?: string
   defaultOutputFilename?: string
   useWebgl?: boolean
-  frameCapture?: { timeMs: number }
+  frameCapture?: FrameCaptureSpec
 }
 
 export type CapturedVideoFrame = {
@@ -65,7 +84,11 @@ export type CapturedVideoFrame = {
   mimeType: 'image/jpeg'
   width: number
   height: number
-  timeMs: number
+  timeMs?: number
+  timesMs?: number[]
+  columns?: number
+  rows?: number
+  frames?: CapturedFrameTile[]
 }
 
 export const VIDEO_EXPORT_RENDER_LABEL = 'video-export-render'
@@ -310,53 +333,288 @@ async function hasVideoExportRenderJob(jobId: string) {
   }
 }
 
+export type ContactSheetGridLayout = {
+  columns: number
+  rows: number
+  cellWidth: number
+  cellHeight: number
+  gap: number
+  sheetWidth: number
+  sheetHeight: number
+}
+
+export function computeContactSheetGrid(
+  frameCount: number,
+  screenWidth: number,
+  screenHeight: number,
+  maxDimension: number,
+  requestedColumns?: number
+): ContactSheetGridLayout {
+  const safeCount = Math.max(1, Math.trunc(frameCount))
+  const safeW = Math.max(16, screenWidth)
+  const safeH = Math.max(16, screenHeight)
+  const safeMax = Math.max(64, Math.min(1920, Math.trunc(maxDimension)))
+  const gap = safeCount > 1 ? 4 : 0
+
+  const evaluateCols = (cols: number): ContactSheetGridLayout => {
+    const rows = Math.ceil(safeCount / cols)
+    const availW = Math.max(16 * cols, safeMax - (cols - 1) * gap)
+    const availH = Math.max(16 * rows, safeMax - (rows - 1) * gap)
+    const scale = Math.min(1, availW / (cols * safeW), availH / (rows * safeH))
+    const cellWidth = Math.max(16, Math.floor((safeW * scale) / 2) * 2)
+    const cellHeight = Math.max(16, Math.floor((safeH * scale) / 2) * 2)
+    return {
+      columns: cols,
+      rows,
+      cellWidth,
+      cellHeight,
+      gap,
+      sheetWidth: cols * cellWidth + (cols - 1) * gap,
+      sheetHeight: rows * cellHeight + (rows - 1) * gap
+    }
+  }
+
+  if (typeof requestedColumns === 'number' && Number.isFinite(requestedColumns)) {
+    const cols = Math.max(1, Math.min(safeCount, Math.trunc(requestedColumns)))
+    return evaluateCols(cols)
+  }
+
+  let best = evaluateCols(1)
+  let bestArea = best.cellWidth * best.cellHeight
+  for (let cols = 2; cols <= safeCount; cols += 1) {
+    const candidate = evaluateCols(cols)
+    const area = candidate.cellWidth * candidate.cellHeight
+    const bestUnused = best.columns * best.rows - safeCount
+    const candUnused = candidate.columns * candidate.rows - safeCount
+    if (
+      area > bestArea ||
+      (area === bestArea && (
+        candUnused < bestUnused ||
+        (candUnused === bestUnused && Math.abs(candidate.sheetWidth / candidate.sheetHeight - 16 / 9) < Math.abs(best.sheetWidth / best.sheetHeight - 16 / 9))
+      ))
+    ) {
+      best = candidate
+      bestArea = area
+    }
+  }
+  return best
+}
+
+function resolveFrameCaptureTimes(spec: FrameCaptureSpec | number): number[] {
+  if (typeof spec === 'number') {
+    if (!Number.isFinite(spec) || spec < 0) throw new Error('截图时间必须是非负有限数字')
+    return [spec]
+  }
+  if (Array.isArray(spec.timesMs) && spec.timesMs.length > 0) {
+    if (spec.timesMs.length > 25) throw new Error('单次网格截图最多支持 25 帧')
+    for (const t of spec.timesMs) {
+      if (typeof t !== 'number' || !Number.isFinite(t) || t < 0) {
+        throw new Error('截图时间必须是非负有限数字')
+      }
+    }
+    return [...spec.timesMs]
+  }
+  if (typeof spec.timeMs === 'number' && Number.isFinite(spec.timeMs) && spec.timeMs >= 0) {
+    return [spec.timeMs]
+  }
+  throw new Error('截图时间必须是非负有限数字')
+}
+
+function drawTileTimestampBadge(
+  context: OffscreenCanvasRenderingContext2D,
+  tileX: number,
+  tileY: number,
+  cellWidth: number,
+  cellHeight: number,
+  label: string
+) {
+  const fontSize = Math.max(10, Math.min(18, Math.round(cellHeight * 0.075)))
+  const padX = Math.max(4, Math.round(fontSize * 0.45))
+  const padY = Math.max(2, Math.round(fontSize * 0.25))
+  const margin = Math.max(3, Math.round(fontSize * 0.35))
+  context.save()
+  context.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`
+  context.textBaseline = 'top'
+  const textWidth = context.measureText(label).width
+  const boxW = Math.min(cellWidth - margin * 2, Math.ceil(textWidth + padX * 2))
+  const boxH = Math.min(cellHeight - margin * 2, Math.ceil(fontSize + padY * 2))
+  if (boxW > 8 && boxH > 8) {
+    const bx = tileX + margin
+    const by = tileY + margin
+    context.fillStyle = 'rgba(0, 0, 0, 0.72)'
+    context.fillRect(bx, by, boxW, boxH)
+    context.strokeStyle = 'rgba(255, 255, 255, 0.24)'
+    context.lineWidth = 1
+    context.strokeRect(bx + 0.5, by + 0.5, boxW - 1, boxH - 1)
+    context.fillStyle = '#FFFFFF'
+    context.fillText(label, bx + padX, by + padY, Math.max(4, boxW - padX * 2))
+  }
+  context.restore()
+}
+
 export async function captureVideoExportFrame(
   job: ExportJob,
   stage: ExportRenderStage,
-  timeMs: number
+  captureSpec: FrameCaptureSpec | number
 ): Promise<CapturedVideoFrame> {
-  if (!Number.isFinite(timeMs) || timeMs < 0) throw new Error('截图时间必须是非负有限数字')
   if (!isTauriRuntime()) throw new Error('帧截图需要 Tauri 桌面运行环境')
+  const timesMs = resolveFrameCaptureTimes(captureSpec)
+  const specObj: FrameCaptureSpec = typeof captureSpec === 'number'
+    ? { timeMs: captureSpec }
+    : captureSpec
 
-  let bitmap: ImageBitmap | null = null
-  let canvas: OffscreenCanvas | null = null
+  if (timesMs.length === 1) {
+    const timeMs = timesMs[0]
+    let bitmap: ImageBitmap | null = null
+    let canvas: OffscreenCanvas | null = null
+    try {
+      const bounds = await stage.renderAt(timeMs, clonePlainDanmakus(job.danmakus))
+      const png = await captureWebviewSnapshot()
+      bitmap = await cropExportFrame(png, bounds, job.width, job.height)
+      canvas = new OffscreenCanvas(job.width, job.height)
+      const context = canvas.getContext('2d', { alpha: false })
+      if (!context) throw new Error('无法创建帧图像画布')
+
+      let width = job.width
+      let height = job.height
+      const qualities = [0.84, 0.74, 0.64, 0.54, 0.48]
+      const maxBytes = 650 * 1024
+      for (let attempt = 0; attempt < qualities.length; attempt += 1) {
+        canvas.width = width
+        canvas.height = height
+        context.drawImage(bitmap, 0, 0, width, height)
+        const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: qualities[attempt] })
+        if (blob.size <= maxBytes) {
+          return {
+            dataBase64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())),
+            mimeType: 'image/jpeg',
+            width,
+            height,
+            timeMs
+          }
+        }
+
+        width = Math.max(16, Math.round(width * 0.75 / 2) * 2)
+        height = Math.max(16, Math.round(height * 0.75 / 2) * 2)
+      }
+      throw new Error('帧图像过大，无法安全回传给 MCP；请降低 maxDimension 后重试')
+    } finally {
+      if (canvas) {
+        canvas.width = 0
+        canvas.height = 0
+      }
+      bitmap?.close()
+      await stage.endRenderSession().catch(() => undefined)
+    }
+  }
+
+  const maxDimension = specObj.maxDimension ?? 1600
+  const showTimestamp = specObj.showTimestamp !== false
+  const grid = computeContactSheetGrid(
+    timesMs.length,
+    job.screenWidth,
+    job.screenHeight,
+    maxDimension,
+    specObj.columns
+  )
+  const snapshotDanmakus = clonePlainDanmakus(job.danmakus)
+  let sheetCanvas: OffscreenCanvas | null = null
+  let encodeCanvas: OffscreenCanvas | null = null
   try {
-    const bounds = await stage.renderAt(timeMs, clonePlainDanmakus(job.danmakus))
-    const png = await captureWebviewSnapshot()
-    bitmap = await cropExportFrame(png, bounds, job.width, job.height)
-    canvas = new OffscreenCanvas(job.width, job.height)
-    const context = canvas.getContext('2d', { alpha: false })
-    if (!context) throw new Error('无法创建帧图像画布')
+    sheetCanvas = new OffscreenCanvas(grid.sheetWidth, grid.sheetHeight)
+    const sheetContext = sheetCanvas.getContext('2d', { alpha: false })
+    if (!sheetContext) throw new Error('无法创建网格帧图像画布')
+    sheetContext.fillStyle = '#111318'
+    sheetContext.fillRect(0, 0, grid.sheetWidth, grid.sheetHeight)
 
-    let width = job.width
-    let height = job.height
-    const qualities = [0.84, 0.74, 0.64, 0.54, 0.48]
+    const tiles: CapturedFrameTile[] = []
+    for (let index = 0; index < timesMs.length; index += 1) {
+      const timeMs = timesMs[index]
+      const col = index % grid.columns
+      const row = Math.floor(index / grid.columns)
+      const x = col * (grid.cellWidth + grid.gap)
+      const y = row * (grid.cellHeight + grid.gap)
+
+      const bounds = await stage.renderAt(timeMs, snapshotDanmakus)
+      const png = await captureWebviewSnapshot()
+      const bitmap = await cropExportFrame(png, bounds, grid.cellWidth, grid.cellHeight)
+      try {
+        sheetContext.drawImage(bitmap, x, y, grid.cellWidth, grid.cellHeight)
+      } finally {
+        bitmap.close()
+      }
+
+      if (showTimestamp) {
+        drawTileTimestampBadge(
+          sheetContext,
+          x,
+          y,
+          grid.cellWidth,
+          grid.cellHeight,
+          `#${index + 1} ${Math.round(timeMs)}ms`
+        )
+      }
+
+      tiles.push({
+        index,
+        timeMs,
+        row,
+        col,
+        x,
+        y,
+        width: grid.cellWidth,
+        height: grid.cellHeight
+      })
+    }
+
+    encodeCanvas = new OffscreenCanvas(grid.sheetWidth, grid.sheetHeight)
+    const encodeContext = encodeCanvas.getContext('2d', { alpha: false })
+    if (!encodeContext) throw new Error('无法创建网格图像编码画布')
+
+    let width = grid.sheetWidth
+    let height = grid.sheetHeight
+    const qualities = [0.84, 0.74, 0.64, 0.54, 0.46]
     const maxBytes = 650 * 1024
     for (let attempt = 0; attempt < qualities.length; attempt += 1) {
-      canvas.width = width
-      canvas.height = height
-      context.drawImage(bitmap, 0, 0, width, height)
-      const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: qualities[attempt] })
+      encodeCanvas.width = width
+      encodeCanvas.height = height
+      encodeContext.drawImage(sheetCanvas, 0, 0, width, height)
+      const blob = await encodeCanvas.convertToBlob({ type: 'image/jpeg', quality: qualities[attempt] })
       if (blob.size <= maxBytes) {
+        const scaleX = width / grid.sheetWidth
+        const scaleY = height / grid.sheetHeight
+        const scaledTiles = tiles.map((tile) => ({
+          ...tile,
+          x: Math.round(tile.x * scaleX),
+          y: Math.round(tile.y * scaleY),
+          width: Math.max(1, Math.round(tile.width * scaleX)),
+          height: Math.max(1, Math.round(tile.height * scaleY))
+        }))
         return {
           dataBase64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())),
           mimeType: 'image/jpeg',
           width,
           height,
-          timeMs
+          timesMs,
+          columns: grid.columns,
+          rows: grid.rows,
+          frames: scaledTiles
         }
       }
 
-      width = Math.max(16, Math.round(width * 0.75 / 2) * 2)
-      height = Math.max(16, Math.round(height * 0.75 / 2) * 2)
+      width = Math.max(32, Math.round(width * 0.78 / 2) * 2)
+      height = Math.max(32, Math.round(height * 0.78 / 2) * 2)
     }
-    throw new Error('帧图像过大，无法安全回传给 MCP；请降低 maxDimension 后重试')
+    throw new Error('网格帧图像过大，无法安全回传给 MCP；请减少帧数或降低 maxDimension 后重试')
   } finally {
-    if (canvas) {
-      canvas.width = 0
-      canvas.height = 0
+    if (encodeCanvas) {
+      encodeCanvas.width = 0
+      encodeCanvas.height = 0
     }
-    bitmap?.close()
+    if (sheetCanvas) {
+      sheetCanvas.width = 0
+      sheetCanvas.height = 0
+    }
     await stage.endRenderSession().catch(() => undefined)
   }
 }
@@ -832,34 +1090,66 @@ let frameCaptureQueue: Promise<void> = Promise.resolve()
 
 export function runVideoFrameCaptureInRenderWindow(
   jobInput: Pick<ExportJob, 'screenWidth' | 'screenHeight' | 'mediaDuration' | 'mediaUrl' | 'mediaFilePath' | 'danmakus'>,
-  timeMs: number,
+  captureInput: FrameCaptureSpec | number,
   maxDimension = 1280
 ): Promise<CapturedVideoFrame> {
   const snapshot = { ...jobInput, danmakus: clonePlainDanmakus(jobInput.danmakus) }
-  const capture = frameCaptureQueue.then(() => captureVideoFrameInRenderWindow(snapshot, timeMs, maxDimension))
+  const spec: FrameCaptureSpec = typeof captureInput === 'number'
+    ? { timeMs: captureInput, maxDimension }
+    : { ...captureInput, maxDimension: captureInput.maxDimension ?? maxDimension }
+  const capture = frameCaptureQueue.then(() => captureVideoFrameInRenderWindow(snapshot, spec))
   frameCaptureQueue = capture.then(() => undefined, () => undefined)
   return capture
 }
 
 async function captureVideoFrameInRenderWindow(
   jobInput: Pick<ExportJob, 'screenWidth' | 'screenHeight' | 'mediaDuration' | 'mediaUrl' | 'mediaFilePath' | 'danmakus'>,
-  timeMs: number,
-  maxDimension: number
+  spec: FrameCaptureSpec
 ): Promise<CapturedVideoFrame> {
   if (!isTauriRuntime()) throw new Error('帧截图需要 Tauri 桌面运行环境')
-  if (!Number.isFinite(timeMs) || timeMs < 0) throw new Error('截图时间必须是非负有限数字')
+  const timesMs = resolveFrameCaptureTimes(spec)
+  const isMulti = timesMs.length > 1
+  const maxDimension = spec.maxDimension ?? (isMulti ? 1600 : 1280)
 
-  const { width, height } = fitVideoFrameSize(jobInput.screenWidth, jobInput.screenHeight, maxDimension)
+  let renderWidth: number
+  let renderHeight: number
+  if (isMulti) {
+    const grid = computeContactSheetGrid(
+      timesMs.length,
+      jobInput.screenWidth,
+      jobInput.screenHeight,
+      maxDimension,
+      spec.columns
+    )
+    const targetWindowMax = Math.min(
+      Math.max(jobInput.screenWidth, jobInput.screenHeight),
+      Math.max(grid.cellWidth, grid.cellHeight, 640)
+    )
+    const fitted = fitVideoFrameSize(jobInput.screenWidth, jobInput.screenHeight, targetWindowMax)
+    renderWidth = fitted.width
+    renderHeight = fitted.height
+  } else {
+    const fitted = fitVideoFrameSize(jobInput.screenWidth, jobInput.screenHeight, maxDimension)
+    renderWidth = fitted.width
+    renderHeight = fitted.height
+  }
+
+  const firstTimeMs = timesMs[0]
   const jobId = crypto.randomUUID()
   const renderJob: ExportJob = {
     ...jobInput,
-    startMs: timeMs,
-    endMs: timeMs + 1,
+    startMs: firstTimeMs,
+    endMs: firstTimeMs + 1,
     fps: 1,
     quality: 'high',
-    width,
-    height,
-    frameCapture: { timeMs }
+    width: renderWidth,
+    height: renderHeight,
+    frameCapture: {
+      timesMs,
+      ...(spec.columns !== undefined ? { columns: spec.columns } : {}),
+      ...(spec.showTimestamp !== undefined ? { showTimestamp: spec.showTimestamp } : {}),
+      maxDimension
+    }
   }
   let resolveReady!: () => void
   let finishedSettled = false
@@ -909,9 +1199,10 @@ async function captureVideoFrameInRenderWindow(
     if (readyTimeout !== undefined) window.clearTimeout(readyTimeout)
     readyTimeout = undefined
     if (!finishedSettled) {
+      const finishTimeoutMs = Math.min(110_000, FRAME_CAPTURE_FINISHED_TIMEOUT_MS + Math.max(0, timesMs.length - 1) * 4_000)
       finishedTimeout = window.setTimeout(() => {
         resolveFinished({ jobId, error: '等待帧截图完成超时' })
-      }, FRAME_CAPTURE_FINISHED_TIMEOUT_MS)
+      }, finishTimeoutMs)
     }
 
     const completion = await finished

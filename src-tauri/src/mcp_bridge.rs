@@ -16,7 +16,9 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
-    fs_utils::{now_millis, read_text_file_bounded, write_json},
+    fs_utils::{
+        now_millis, read_bytes_bounded, read_text_file_bounded, write_json, write_text_atomic,
+    },
     MAIN_WINDOW_LABEL,
 };
 
@@ -403,8 +405,8 @@ impl McpBridgeRuntime {
         }
 
         let response_timeout = match method {
-            "editor.captureFrame"
-            | "editor.exportVideo"
+            "editor.captureFrame" => Duration::from_secs(120),
+            "editor.exportVideo"
             | "editor.getVideoExportStatus"
             | "editor.cancelVideoExport" => Duration::from_secs(90),
             _ => Duration::from_secs(30),
@@ -544,7 +546,7 @@ fn read_mcp_json_file_inner(path: &Path) -> Result<Value, String> {
         .map_err(|error| format!("无法解析 MCP JSON 文件 {}: {error}", path.display()))
 }
 
-fn write_mcp_json_file_inner(path: &Path, value: &Value) -> Result<u64, String> {
+fn validate_mcp_output_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err("输出路径不能为空".to_string());
     }
@@ -560,8 +562,25 @@ fn write_mcp_json_file_inner(path: &Path, value: &Value) -> Result<u64, String> 
     if path.exists() && path.is_dir() {
         return Err("输出路径不能指向已存在的目录".to_string());
     }
+    Ok(())
+}
+
+fn write_mcp_json_file_inner(path: &Path, value: &Value) -> Result<u64, String> {
+    validate_mcp_output_path(path)?;
     write_json(path, value)?;
     Ok(fs::metadata(path).map(|meta| meta.len()).unwrap_or(0))
+}
+
+fn write_mcp_text_file_inner(path: &Path, content: &str) -> Result<u64, String> {
+    validate_mcp_output_path(path)?;
+    write_text_atomic(path, content)
+}
+
+fn read_mcp_file_bytes_inner(path: &Path) -> Result<Vec<u8>, String> {
+    if path.as_os_str().is_empty() {
+        return Err("文件路径不能为空".to_string());
+    }
+    read_bytes_bounded(path, MCP_MAX_JSON_FILE_BYTES, "MCP 文件")
 }
 
 #[tauri::command]
@@ -584,6 +603,28 @@ pub(crate) async fn write_mcp_json_file(path: String, value: Value) -> Result<u6
     tauri::async_runtime::spawn_blocking(move || write_mcp_json_file_inner(Path::new(&trimmed), &value))
         .await
         .map_err(|error| format!("写入 MCP JSON 文件失败: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn write_mcp_text_file(path: String, content: String) -> Result<u64, String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("输出路径不能为空".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || write_mcp_text_file_inner(Path::new(&trimmed), &content))
+        .await
+        .map_err(|error| format!("写入 MCP 文本文件失败: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn read_mcp_file_bytes(path: String) -> Result<Vec<u8>, String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("文件路径不能为空".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || read_mcp_file_bytes_inner(Path::new(&trimmed)))
+        .await
+        .map_err(|error| format!("读取 MCP 文件失败: {error}"))?
 }
 
 fn write_mcp_http_response(stream: &mut TcpStream, status: u16, reason: &str, payload: &Value) {
@@ -718,6 +759,15 @@ mod tests {
         // Relative or .. paths must be rejected for write
         assert!(write_mcp_json_file_inner(Path::new("relative.json"), &payload).is_err());
         assert!(write_mcp_json_file_inner(&root.join("..").join("escape.json"), &payload).is_err());
+
+        // Text file write & raw bytes read roundtrip
+        let text_out = root.join("nested").join("export.xml");
+        let xml_sample = "<?xml version=\"1.0\"?><i></i>";
+        let text_bytes = write_mcp_text_file_inner(&text_out, xml_sample).unwrap();
+        assert_eq!(text_bytes as usize, xml_sample.len());
+        let raw_bytes = read_mcp_file_bytes_inner(&text_out).unwrap();
+        assert_eq!(raw_bytes, xml_sample.as_bytes());
+        assert!(write_mcp_text_file_inner(Path::new("rel.xml"), xml_sample).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

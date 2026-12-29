@@ -425,14 +425,34 @@
             </div>
           </section>
 
-          <!-- BPM 节拍与 A-B 循环并排卡片 -->
-          <div class="settings-two-col">
-            <section class="settings-card">
-              <div class="card-title-row">
-                <h4 class="card-title">BPM 节拍网格</h4>
+          <!-- BPM 节拍网格与变速分段（Tempo Map） -->
+          <section class="settings-card">
+            <div class="card-title-row">
+              <div class="bpm-header-left">
+                <h4 class="card-title">BPM 节拍网格与变速分段（{{ store.timelineBpm.segments.length }} 段）</h4>
                 <span class="card-shortcut">快捷键 G</span>
               </div>
+              <div class="card-action-row">
+                <button
+                  type="button"
+                  class="btn-sm btn-accent"
+                  title="在当前播放头位置添加新的变速/变拍号分段"
+                  @click="addBpmSegmentAtPlayhead"
+                >
+                  + 在播放头添加变速段
+                </button>
+                <button
+                  type="button"
+                  class="btn-sm"
+                  title="跟随音乐节拍连续点击，自动测算并写入当前播放头所在分段的 BPM"
+                  @click="onTapTempoClick"
+                >
+                  Tap 测速 (#{{ activeBpmSpan.index + 1 }})
+                </button>
+              </div>
+            </div>
 
+            <div class="bpm-toolbar-row">
               <div class="inline-checks">
                 <label class="inline-check-label">
                   <input
@@ -440,7 +460,7 @@
                     :checked="store.timelineBpm.enabled"
                     @change="onBpmEnabledToggle"
                   />
-                  <span>显示节拍网格</span>
+                  <span>显示节拍网格 (G)</span>
                 </label>
                 <label class="inline-check-label">
                   <input
@@ -451,161 +471,198 @@
                   <span>吸附节拍线</span>
                 </label>
               </div>
+              <span class="bpm-active-badge">
+                当前播放头（{{ formatTimelineTime(store.currentTime) }}）生效：
+                <strong>#{{ activeBpmSpan.index + 1 }} · {{ activeBpmSpan.segment.bpm }} BPM · {{ activeBpmSpan.segment.beatsPerBar }}/4</strong>
+              </span>
+            </div>
 
-              <div class="compact-form-grid">
-                <div class="compact-field">
-                  <label>BPM (20~400)</label>
-                  <div class="field-with-btn">
-                    <input
-                      v-model="bpmInput"
-                      type="number"
-                      min="20"
-                      max="400"
-                      step="0.5"
-                      class="dark-input"
-                      @change="onBpmValueChange"
-                    />
-                    <button
-                      type="button"
-                      class="btn-sm btn-accent"
-                      title="跟随音乐节拍连续点击自动测算 BPM"
-                      @click="onTapTempoClick"
-                    >
-                      Tap 测速
-                    </button>
-                  </div>
-                  <span v-if="tapTempoHint" class="field-hint">{{ tapTempoHint }}</span>
-                </div>
+            <div v-if="tapTempoHint" class="field-hint bpm-tap-hint">{{ tapTempoHint }}</div>
 
-                <div class="compact-field">
-                  <label>起点偏移 (ms)</label>
-                  <div class="field-with-btn">
-                    <input
-                      v-model="bpmOffsetInput"
-                      type="number"
-                      step="1"
-                      class="dark-input"
-                      @change="onBpmOffsetChange"
-                    />
-                    <button
-                      type="button"
-                      class="btn-sm"
-                      title="将当前播放头设为第 1 小节起点"
-                      @click="setBpmOffsetToPlayhead"
-                    >
-                      对齐播放头
-                    </button>
-                  </div>
-                </div>
+            <div class="bpm-segment-head">
+              <span class="bpm-col-idx">段</span>
+              <span class="bpm-col-time">起点 / 偏移 (ms)</span>
+              <span class="bpm-col-bpm">BPM</span>
+              <span class="bpm-col-beats">拍数</span>
+              <span class="bpm-col-sub">细分</span>
+              <span class="bpm-col-label">段名（可选）</span>
+              <span class="bpm-col-ops">操作</span>
+            </div>
 
-                <div class="compact-field">
-                  <label>每小节拍数</label>
+            <div class="bpm-segment-list have-scrollbar">
+              <div
+                v-for="(seg, idx) in store.timelineBpm.segments"
+                :key="seg.id"
+                class="bpm-segment-row"
+                :class="{ active: activeBpmSpan.segment.id === seg.id }"
+              >
+                <button
+                  type="button"
+                  class="bpm-seg-jump"
+                  :title="`跳转到第 ${idx + 1} 段起点 (${formatTimelineTime(Math.max(0, seg.timeMs))})`"
+                  @click="store.setTime(Math.max(0, seg.timeMs))"
+                >
+                  #{{ idx + 1 }}
+                </button>
+
+                <div class="bpm-col-time field-with-btn">
                   <input
-                    v-model="bpmBeatsPerBarInput"
                     type="number"
-                    min="2"
-                    max="12"
+                    class="dark-input bpm-num-input"
+                    :value="seg.timeMs"
+                    :min="idx === 0 ? -600000 : 0"
+                    max="3600000"
+                    step="1"
+                    :title="idx === 0 ? '首段起点偏移（ms，支持负值用于提前起拍）' : '该变速段起点时间（ms，>= 0）'"
+                    @change="onBpmSegmentTimeChange(seg.id, idx, $event)"
+                  />
+                  <button
+                    type="button"
+                    class="btn-xs"
+                    title="将该段起点对齐到当前播放头"
+                    @click="alignBpmSegmentToPlayhead(seg.id)"
+                  >
+                    对齐
+                  </button>
+                </div>
+
+                <input
+                  type="number"
+                  class="dark-input bpm-col-bpm bpm-num-input"
+                  :value="seg.bpm"
+                  min="20"
+                  max="400"
+                  step="0.5"
+                  title="BPM (20~400)"
+                  @change="onBpmSegmentBpmChange(seg.id, $event)"
+                />
+
+                <input
+                  type="number"
+                  class="dark-input bpm-col-beats bpm-num-input"
+                  :value="seg.beatsPerBar"
+                  min="2"
+                  max="12"
+                  step="1"
+                  title="每小节拍数 (2~12)"
+                  @change="onBpmSegmentBeatsChange(seg.id, $event)"
+                />
+
+                <select
+                  class="dark-select bpm-col-sub"
+                  :value="String(seg.subdivisions)"
+                  title="拍内细分"
+                  @change="onBpmSegmentSubdivisionChange(seg.id, $event)"
+                >
+                  <option value="1">1</option>
+                  <option value="2">1/2</option>
+                  <option value="4">1/4</option>
+                  <option value="8">1/8</option>
+                </select>
+
+                <input
+                  type="text"
+                  class="dark-input bpm-col-label"
+                  :value="seg.label || ''"
+                  maxlength="64"
+                  placeholder="如 Intro / 副歌"
+                  @change="onBpmSegmentLabelChange(seg.id, $event)"
+                />
+
+                <div class="bpm-col-ops">
+                  <button
+                    type="button"
+                    class="marker-del-btn"
+                    :disabled="store.timelineBpm.segments.length <= 1"
+                    :title="store.timelineBpm.segments.length <= 1 ? '至少保留 1 个基础 BPM 分段' : '删除此变速段'"
+                    @click="store.removeTimelineBpmSegment(seg.id)"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- A-B 循环播放 -->
+          <section class="settings-card">
+            <div class="card-title-row">
+              <h4 class="card-title">A-B 循环播放</h4>
+              <span class="card-shortcut">Shift+I / Shift+O / L</span>
+            </div>
+
+            <div class="inline-checks">
+              <label class="inline-check-label">
+                <input
+                  type="checkbox"
+                  :checked="store.timelineLoop.enabled"
+                  @change="onLoopEnabledToggle"
+                />
+                <span>启用 A-B 循环播放 (L)</span>
+              </label>
+            </div>
+
+            <div class="compact-form-grid">
+              <div class="compact-field">
+                <label>起点 A (ms)</label>
+                <div class="field-with-btn">
+                  <input
+                    v-model="loopStartInput"
+                    type="number"
+                    min="0"
                     step="1"
                     class="dark-input"
-                    @change="onBpmBeatsPerBarChange"
+                    @change="onLoopStartChange"
                   />
-                </div>
-
-                <div class="compact-field">
-                  <label>拍内细分</label>
-                  <select
-                    v-model="bpmSubdivisionsInput"
-                    class="dark-select"
-                    @change="onBpmSubdivisionsChange"
-                  >
-                    <option value="1">1（整拍）</option>
-                    <option value="2">2（1/2 拍）</option>
-                    <option value="4">4（1/4 拍）</option>
-                    <option value="8">8（1/8 拍）</option>
-                  </select>
+                  <button type="button" class="btn-sm" @click="setLoopStartNow">设为当前</button>
                 </div>
               </div>
-            </section>
 
-            <section class="settings-card">
-              <div class="card-title-row">
-                <h4 class="card-title">A-B 循环播放</h4>
-                <span class="card-shortcut">Shift+I / Shift+O / L</span>
-              </div>
-
-              <div class="inline-checks">
-                <label class="inline-check-label">
+              <div class="compact-field">
+                <label>终点 B (ms)</label>
+                <div class="field-with-btn">
                   <input
-                    type="checkbox"
-                    :checked="store.timelineLoop.enabled"
-                    @change="onLoopEnabledToggle"
+                    v-model="loopEndInput"
+                    type="number"
+                    min="0"
+                    step="1"
+                    class="dark-input"
+                    @change="onLoopEndChange"
                   />
-                  <span>启用 A-B 循环播放 (L)</span>
-                </label>
-              </div>
-
-              <div class="compact-form-grid">
-                <div class="compact-field">
-                  <label>起点 A (ms)</label>
-                  <div class="field-with-btn">
-                    <input
-                      v-model="loopStartInput"
-                      type="number"
-                      min="0"
-                      step="1"
-                      class="dark-input"
-                      @change="onLoopStartChange"
-                    />
-                    <button type="button" class="btn-sm" @click="setLoopStartNow">设为当前</button>
-                  </div>
-                </div>
-
-                <div class="compact-field">
-                  <label>终点 B (ms)</label>
-                  <div class="field-with-btn">
-                    <input
-                      v-model="loopEndInput"
-                      type="number"
-                      min="0"
-                      step="1"
-                      class="dark-input"
-                      @change="onLoopEndChange"
-                    />
-                    <button type="button" class="btn-sm" @click="setLoopEndNow">设为当前</button>
-                  </div>
+                  <button type="button" class="btn-sm" @click="setLoopEndNow">设为当前</button>
                 </div>
               </div>
+            </div>
 
-              <div class="loop-summary">
-                <template v-if="store.timelineLoop.endMs > store.timelineLoop.startMs">
-                  当前区间：<strong>{{ formatTimelineTime(store.timelineLoop.startMs) }} ~ {{ formatTimelineTime(store.timelineLoop.endMs) }}</strong>
-                  （{{ ((store.timelineLoop.endMs - store.timelineLoop.startMs) / 1000).toFixed(2) }}s）
-                </template>
-                <template v-else>
-                  尚未设置有效循环区间
-                </template>
-              </div>
+            <div class="loop-summary">
+              <template v-if="store.timelineLoop.endMs > store.timelineLoop.startMs">
+                当前区间：<strong>{{ formatTimelineTime(store.timelineLoop.startMs) }} ~ {{ formatTimelineTime(store.timelineLoop.endMs) }}</strong>
+                （{{ ((store.timelineLoop.endMs - store.timelineLoop.startMs) / 1000).toFixed(2) }}s）
+              </template>
+              <template v-else>
+                尚未设置有效循环区间
+              </template>
+            </div>
 
-              <div class="card-action-row">
-                <button
-                  type="button"
-                  class="btn-sm"
-                  :disabled="store.timelineLoop.endMs <= store.timelineLoop.startMs"
-                  @click="store.setTime(store.timelineLoop.startMs)"
-                >
-                  跳到起点 A
-                </button>
-                <button
-                  type="button"
-                  class="btn-sm btn-danger-sm"
-                  :disabled="store.timelineLoop.endMs <= store.timelineLoop.startMs"
-                  @click="store.clearTimelineLoop()"
-                >
-                  清除区间
-                </button>
-              </div>
-            </section>
-          </div>
+            <div class="card-action-row">
+              <button
+                type="button"
+                class="btn-sm"
+                :disabled="store.timelineLoop.endMs <= store.timelineLoop.startMs"
+                @click="store.setTime(store.timelineLoop.startMs)"
+              >
+                跳到起点 A
+              </button>
+              <button
+                type="button"
+                class="btn-sm btn-danger-sm"
+                :disabled="store.timelineLoop.endMs <= store.timelineLoop.startMs"
+                @click="store.clearTimelineLoop()"
+              >
+                清除区间
+              </button>
+            </div>
+          </section>
 
           <!-- 时间轴标记列表管理 -->
           <section class="settings-card">
@@ -723,6 +780,7 @@ import {
   clampBeatsPerBar,
   clampBpmOffsetMs,
   clampBpmValue,
+  getBpmSegmentAtTime,
   normalizeBeatSubdivision,
   recordTapTempo
 } from '@/utils/timelineRhythm'
@@ -1017,13 +1075,11 @@ const spectrogramCustomColor = ref(store.spectrogramCustomColor)
 const showWaveform = ref(store.showWaveform)
 const waveformColorInput = ref(store.waveformColor)
 
-const bpmInput = ref(String(store.timelineBpm.bpm))
-const bpmOffsetInput = ref(String(store.timelineBpm.offsetMs))
-const bpmBeatsPerBarInput = ref(String(store.timelineBpm.beatsPerBar))
-const bpmSubdivisionsInput = ref(String(store.timelineBpm.subdivisions))
 const tapTimestamps = ref<number[]>([])
 const tapTempoHint = ref('')
 let tapHintTimer: ReturnType<typeof setTimeout> | null = null
+
+const activeBpmSpan = computed(() => getBpmSegmentAtTime(store.timelineBpm, store.currentTime))
 
 const loopStartInput = ref(String(store.timelineLoop.startMs))
 const loopEndInput = ref(String(store.timelineLoop.endMs))
@@ -1094,55 +1150,81 @@ function onBpmSnapToggle(event: Event) {
   store.setTimelineBpmSnap((event.target as HTMLInputElement).checked)
 }
 
-function onBpmValueChange() {
-  const raw = Number(bpmInput.value)
-  if (!Number.isFinite(raw)) {
-    bpmInput.value = String(store.timelineBpm.bpm)
-    return
-  }
-  store.setTimelineBpm({ bpm: clampBpmValue(raw) })
-  bpmInput.value = String(store.timelineBpm.bpm)
-}
-
-function onBpmOffsetChange() {
-  const raw = Number(bpmOffsetInput.value)
-  if (!Number.isFinite(raw)) {
-    bpmOffsetInput.value = String(store.timelineBpm.offsetMs)
-    return
-  }
-  store.setTimelineBpm({ offsetMs: clampBpmOffsetMs(raw) })
-  bpmOffsetInput.value = String(store.timelineBpm.offsetMs)
-}
-
-function setBpmOffsetToPlayhead() {
+function addBpmSegmentAtPlayhead() {
   const currentMs = Math.max(0, Math.round(Number.isFinite(store.currentTime) ? store.currentTime : 0))
-  store.setTimelineBpm({ offsetMs: currentMs })
-}
-
-function onBpmBeatsPerBarChange() {
-  const raw = Number(bpmBeatsPerBarInput.value)
-  if (!Number.isFinite(raw)) {
-    bpmBeatsPerBarInput.value = String(store.timelineBpm.beatsPerBar)
+  const existing = store.timelineBpm.segments.find((s) => s.timeMs === currentMs)
+  if (existing) {
+    notice.alert(`在 ${formatTimelineTime(currentMs)} 处已存在 BPM 分段，请移动播放头后重试`, 'info')
     return
   }
-  store.setTimelineBpm({ beatsPerBar: clampBeatsPerBar(raw) })
-  bpmBeatsPerBarInput.value = String(store.timelineBpm.beatsPerBar)
+  const seg = store.addTimelineBpmSegment({ timeMs: currentMs })
+  notice.log(`已在 ${formatTimelineTime(seg.timeMs)} 添加 BPM 变速段（${seg.bpm} BPM）`, 'success')
 }
 
-function onBpmSubdivisionsChange() {
-  store.setTimelineBpm({ subdivisions: normalizeBeatSubdivision(Number(bpmSubdivisionsInput.value)) })
-  bpmSubdivisionsInput.value = String(store.timelineBpm.subdivisions)
+function onBpmSegmentTimeChange(id: string, index: number, event: Event) {
+  const input = event.target as HTMLInputElement
+  const raw = Number(input.value)
+  const cur = store.timelineBpm.segments.find((s) => s.id === id)
+  if (!Number.isFinite(raw)) {
+    if (cur) input.value = String(cur.timeMs)
+    return
+  }
+  const clamped = index === 0 ? clampBpmOffsetMs(raw, 0) : Math.max(0, clampBpmOffsetMs(raw, 0))
+  store.updateTimelineBpmSegment(id, { timeMs: clamped })
+}
+
+function alignBpmSegmentToPlayhead(id: string) {
+  const currentMs = Math.max(0, Math.round(Number.isFinite(store.currentTime) ? store.currentTime : 0))
+  store.updateTimelineBpmSegment(id, { timeMs: currentMs })
+}
+
+function onBpmSegmentBpmChange(id: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  const raw = Number(input.value)
+  const cur = store.timelineBpm.segments.find((s) => s.id === id)
+  if (!Number.isFinite(raw)) {
+    if (cur) input.value = String(cur.bpm)
+    return
+  }
+  const clamped = clampBpmValue(raw)
+  store.updateTimelineBpmSegment(id, { bpm: clamped })
+  input.value = String(clamped)
+}
+
+function onBpmSegmentBeatsChange(id: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  const raw = Number(input.value)
+  const cur = store.timelineBpm.segments.find((s) => s.id === id)
+  if (!Number.isFinite(raw)) {
+    if (cur) input.value = String(cur.beatsPerBar)
+    return
+  }
+  const clamped = clampBeatsPerBar(raw)
+  store.updateTimelineBpmSegment(id, { beatsPerBar: clamped })
+  input.value = String(clamped)
+}
+
+function onBpmSegmentSubdivisionChange(id: string, event: Event) {
+  const select = event.target as HTMLSelectElement
+  const normalized = normalizeBeatSubdivision(Number(select.value))
+  store.updateTimelineBpmSegment(id, { subdivisions: normalized })
+}
+
+function onBpmSegmentLabelChange(id: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  store.updateTimelineBpmSegment(id, { label: input.value })
 }
 
 function onTapTempoClick() {
   const now = performance.now()
   const result = recordTapTempo(tapTimestamps.value, now)
   tapTimestamps.value = result.taps
+  const target = activeBpmSpan.value
   if (result.bpm !== null) {
-    store.setTimelineBpm({ bpm: result.bpm })
-    tapTempoHint.value = `已采样 ${result.taps.length} 次点击 → ${result.bpm} BPM`
+    store.updateTimelineBpmSegment(target.segment.id, { bpm: result.bpm })
+    tapTempoHint.value = `已采样 ${result.taps.length} 次点击 → 第 ${target.index + 1} 段已更新为 ${result.bpm} BPM`
   } else {
-    tapTempoHint.value = '请继续按节拍点击…'
+    tapTempoHint.value = `请继续按节拍点击（目标：第 ${target.index + 1} 段）…`
   }
   if (tapHintTimer) clearTimeout(tapHintTimer)
   tapHintTimer = setTimeout(() => {
@@ -1239,16 +1321,6 @@ watch(() => store.spectrogramColorScheme, (v) => { spectrogramColorScheme.value 
 watch(() => store.spectrogramCustomColor, (v) => { spectrogramCustomColor.value = v })
 watch(() => store.showWaveform, (v) => { showWaveform.value = v })
 watch(() => store.waveformColor, (v) => { waveformColorInput.value = v })
-watch(
-  () => store.timelineBpm,
-  (bpm) => {
-    bpmInput.value = String(bpm.bpm)
-    bpmOffsetInput.value = String(bpm.offsetMs)
-    bpmBeatsPerBarInput.value = String(bpm.beatsPerBar)
-    bpmSubdivisionsInput.value = String(bpm.subdivisions)
-  },
-  { deep: true }
-)
 watch(
   () => store.timelineLoop,
   (loop) => {
@@ -2071,6 +2143,136 @@ onBeforeUnmount(() => {
 .marker-del-btn:hover {
   background: #6c2822;
   border-color: #a03b31;
+  color: #fff;
+}
+
+.marker-del-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.bpm-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bpm-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.bpm-active-badge {
+  font-size: 11.5px;
+  color: #9bb4c8;
+  background: rgba(77, 208, 225, 0.08);
+  border: 1px solid rgba(77, 208, 225, 0.28);
+  border-radius: 5px;
+  padding: 3px 8px;
+}
+
+.bpm-active-badge strong {
+  color: #80deea;
+  font-family: 'Consolas', monospace;
+}
+
+.bpm-tap-hint {
+  margin-top: -2px;
+}
+
+.bpm-segment-head,
+.bpm-segment-row {
+  display: grid;
+  grid-template-columns: 40px 142px 74px 58px 66px minmax(90px, 1fr) 30px;
+  align-items: center;
+  gap: 6px;
+}
+
+.bpm-segment-head {
+  padding: 0 8px;
+  font-size: 11px;
+  color: #8f8f8f;
+}
+
+.bpm-segment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.bpm-segment-row {
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: #1b1b1b;
+  border: 1px solid #303030;
+}
+
+.bpm-segment-row.active {
+  border-color: rgba(77, 208, 225, 0.55);
+  background: rgba(77, 208, 225, 0.07);
+}
+
+.bpm-seg-jump {
+  padding: 4px 0;
+  border: 1px solid #3e3e3e;
+  border-radius: 4px;
+  background: #262626;
+  color: #80deea;
+  font-family: 'Consolas', monospace;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.bpm-seg-jump:hover {
+  background: #1f3b42;
+}
+
+.bpm-num-input {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  font-family: 'Consolas', monospace;
+  font-size: 12px;
+}
+
+.bpm-col-sub {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 4px;
+  font-size: 12px;
+}
+
+.bpm-col-label {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 7px;
+  font-size: 12px;
+}
+
+.bpm-col-ops {
+  display: flex;
+  justify-content: center;
+}
+
+.btn-xs {
+  padding: 4px 6px;
+  border: 1px solid #444;
+  border-radius: 4px;
+  background: #2a2a2a;
+  color: #d0d0d0;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.btn-xs:hover {
+  background: #353535;
   color: #fff;
 }
 

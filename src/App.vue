@@ -336,13 +336,13 @@ async function handleMcpCommand(payload: McpCommandPayload) {
       if (typeof params.outputPath === 'string' && params.outputPath.trim()) {
         result = await store.exportMcpDanmakusToFile({
           outputPath: params.outputPath,
+          select: typeof params.select === 'string' ? params.select : undefined,
           ids: Array.isArray(params.ids) ? params.ids as string[] : undefined,
-          selectedOnly: typeof params.selectedOnly === 'boolean' ? params.selectedOnly : undefined,
           offset: typeof params.offset === 'number' ? params.offset : undefined,
           limit: typeof params.limit === 'number' ? params.limit : undefined
         })
       } else {
-        result = store.getMcpDanmakus(params as { ids?: string[]; selectedOnly?: boolean; offset?: number; limit?: number; idsOnly?: boolean })
+        result = store.getMcpDanmakus(params as { select?: string; ids?: string[]; offset?: number; limit?: number; idsOnly?: boolean })
       }
     } else if (method === 'editor.getLogs') {
       result = store.getMcpLogs(params as { type?: string; offset?: number; limit?: number })
@@ -361,6 +361,45 @@ async function handleMcpCommand(payload: McpCommandPayload) {
       } else {
         result = store.getMcpHistorySnapshot(params.snapshotId, params as { offset?: number; limit?: number })
       }
+    } else if (method === 'editor.jumpToHistorySnapshot') {
+      if (!editorReady.value) throw new Error('编辑器尚未加载工程')
+      result = await store.jumpToHistorySnapshotForMcp(params as { snapshotId?: string; index?: number })
+    } else if (method === 'editor.runPreflightCheck') {
+      if (!editorReady.value) throw new Error('编辑器尚未加载工程')
+      result = await store.runPreflightForMcp(params as {
+        exportXmlAsRatio?: boolean
+        exportXmlDurationOffsetEnabled?: boolean
+        allowNegativeValues?: boolean
+        densityWarningThreshold?: number
+        outputPath?: string
+      })
+    } else if (method === 'editor.exportXml') {
+      if (!editorReady.value) throw new Error('编辑器尚未加载工程')
+      result = await store.exportXmlForMcp(params as {
+        outputPath: string
+        asRatio?: boolean
+        durationOffsetEnabled?: boolean
+        allowNegativeValues?: boolean
+        strict?: boolean
+      })
+    } else if (method === 'editor.exportBas') {
+      if (!editorReady.value) throw new Error('编辑器尚未加载工程')
+      result = await store.exportBasForMcp(params as any)
+    } else if (method === 'editor.importSubtitles') {
+      if (!editorReady.value) throw new Error('编辑器尚未加载工程')
+      result = await store.importSubtitlesForMcp(params as any)
+    } else if (method === 'editor.manageGroups') {
+      if (!editorReady.value) throw new Error('编辑器尚未加载工程')
+      result = await store.manageGroupsForMcp(params as any)
+    } else if (method === 'editor.manageTracks') {
+      if (!editorReady.value) throw new Error('编辑器尚未加载工程')
+      result = await store.manageTracksForMcp(params as any)
+    } else if (method === 'editor.manageMarkers') {
+      if (!editorReady.value) throw new Error('编辑器尚未加载工程')
+      result = await store.manageMarkersForMcp(params as any)
+    } else if (method === 'editor.manageBpm') {
+      if (!editorReady.value) throw new Error('编辑器尚未加载工程')
+      result = await store.manageBpmForMcp(params as any)
     } else if (method === 'editor.createDanmakusFromFile') {
       if (!editorReady.value) throw new Error('编辑器尚未加载工程，暂不能创建弹幕')
       if (typeof params.jsonPath !== 'string' || !params.jsonPath.trim()) {
@@ -402,15 +441,36 @@ async function handleMcpCommand(payload: McpCommandPayload) {
       reportMcpEditResult('@danmaku.create', response)
     } else if (method === 'editor.captureFrame') {
       if (!editorReady.value) throw new Error('编辑器尚未加载工程，暂不能获取画面')
-      const timeMs = params.timeMs
-      const maxDimension = params.maxDimension ?? 1280
-      if (typeof timeMs !== 'number' || !Number.isFinite(timeMs) || timeMs < 0) {
-        throw new Error('截图时间 timeMs 必须是非负有限数字')
+      const rawTimes = Array.isArray(params.timesMs)
+        ? params.timesMs
+        : typeof params.timeMs === 'number'
+          ? [params.timeMs]
+          : null
+      if (!rawTimes || rawTimes.length === 0 || rawTimes.length > 25) {
+        throw new Error('截图时间参数无效（支持单帧 timeMs 或 1~25 帧 timesMs）')
       }
+      const timesMs = rawTimes.map((t) => {
+        if (typeof t !== 'number' || !Number.isFinite(t) || t < 0) {
+          throw new Error('截图时间必须是非负有限数字')
+        }
+        return t
+      })
+      const isMulti = timesMs.length > 1
+      const maxDimension = params.maxDimension ?? (isMulti ? 1600 : 1280)
       if (typeof maxDimension !== 'number' || !Number.isInteger(maxDimension)) {
         throw new Error('maxDimension 必须是整数')
       }
-      notice.log(`MCP 正在渲染 ${Math.round(timeMs)} ms 的画面`, 'info')
+      const columns = params.columns !== undefined ? Number(params.columns) : undefined
+      if (columns !== undefined && (!Number.isInteger(columns) || columns < 1 || columns > 10)) {
+        throw new Error('columns 必须是 1~10 的整数')
+      }
+      const showTimestamp = typeof params.showTimestamp === 'boolean' ? params.showTimestamp : true
+      notice.log(
+        isMulti
+          ? `MCP 正在渲染 ${timesMs.length} 帧网格拼图`
+          : `MCP 正在渲染 ${Math.round(timesMs[0])} ms 的画面`,
+        'info'
+      )
       const frame = await runVideoFrameCaptureInRenderWindow({
         screenWidth: store.screenWidth,
         screenHeight: store.screenHeight,
@@ -418,9 +478,19 @@ async function handleMcpCommand(payload: McpCommandPayload) {
         mediaUrl: store.mediaUrl,
         mediaFilePath: store.mediaUrl ? store.mediaFilePath : '',
         danmakus: store.danmakus
-      }, timeMs, maxDimension)
+      }, {
+        timesMs,
+        ...(columns !== undefined ? { columns } : {}),
+        showTimestamp,
+        maxDimension
+      }, maxDimension)
       result = frame
-      notice.log(`MCP 已返回 ${frame.width}×${frame.height} 帧图像`, 'success')
+      notice.log(
+        isMulti
+          ? `MCP 已返回 ${frame.width}×${frame.height} 网格拼图（${timesMs.length} 帧）`
+          : `MCP 已返回 ${frame.width}×${frame.height} 帧图像`,
+        'success'
+      )
     } else if (method === 'editor.measureText') {
       if (!editorReady.value) throw new Error('编辑器尚未加载工程，暂不能测量文字')
       const hasItems = Array.isArray(params.items)
@@ -451,7 +521,12 @@ async function handleMcpCommand(payload: McpCommandPayload) {
       if (!editorReady.value) throw new Error('编辑器尚未加载工程，暂不能编辑')
       if (typeof params.field !== 'string' || !params.field) throw new Error('字段或操作名称不能为空')
       const field = params.field
-      const response = await store.applyFieldUpdate(field, params.method as EditorApiMethod, { fromMcp: true })
+      const response = await store.applyFieldUpdate(field, params.method as EditorApiMethod, {
+        fromMcp: true,
+        ...(typeof params.select === 'string' ? { select: params.select } : {}),
+        ...(Array.isArray(params.ids) ? { ids: params.ids as string[] } : {}),
+        ...(typeof params.allowNegative === 'boolean' ? { allowNegative: params.allowNegative } : {})
+      })
       result = response
       reportMcpEditResult(field, response)
     } else {

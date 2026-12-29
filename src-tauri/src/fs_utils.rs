@@ -319,6 +319,79 @@ where
     Ok(())
 }
 
+pub(crate) fn write_text_atomic(path: &Path, content: &str) -> Result<u64, String> {
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .ok_or_else(|| format!("无法确定文件 {} 的父目录", path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("无法创建目录 {}: {error}", parent.display()))?;
+
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("output.txt");
+    let seq = next_temp_file_seq();
+    let temp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+
+    let write_result = (|| -> Result<(), String> {
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp_path)
+            .map_err(|error| format!("无法创建临时文件 {}: {error}", temp_path.display()))?;
+        let mut writer = BufWriter::new(file);
+        writer
+            .write_all(content.as_bytes())
+            .map_err(|error| format!("无法写入文件 {}: {error}", temp_path.display()))?;
+        writer
+            .flush()
+            .map_err(|error| format!("无法刷新写入 {}: {error}", temp_path.display()))?;
+        let file = writer
+            .into_inner()
+            .map_err(|error| format!("无法刷新缓冲区 {}: {error}", temp_path.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("无法同步文件 {}: {error}", temp_path.display()))?;
+        Ok(())
+    })();
+
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+
+    if let Err(error) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("无法写入文件 {}: {error}", path.display()));
+    }
+
+    Ok(content.len() as u64)
+}
+
+pub(crate) fn read_bytes_bounded(
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|error| format!("无法读取{label} {}: {error}", path.display()))?;
+    let meta = fs::metadata(&canonical)
+        .map_err(|error| format!("无法读取{label}信息 {}: {error}", canonical.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{label}路径不是文件: {}", canonical.display()));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "{label}过大（{} 字节），超过允许上限 {} 字节",
+            meta.len(),
+            max_bytes
+        ));
+    }
+    fs::read(&canonical)
+        .map_err(|error| format!("无法读取{label} {}: {error}", canonical.display()))
+}
+
 #[cfg(windows)]
 pub(crate) fn move_path_to_recycle_bin(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;

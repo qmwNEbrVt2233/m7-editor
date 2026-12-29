@@ -274,15 +274,32 @@
         </div>
 
         <!-- BPM 节拍标尺小节号 -->
-        <template v-if="store.timelineBpm.enabled && showBeatBarLabels">
+        <template v-if="store.timelineBpm.enabled && visibleBarLabels.length > 0">
           <span
-            v-for="line in visibleBarLines"
-            :key="`bar-lbl-${line.barIndex}-${line.timeMs}`"
+            v-for="line in visibleBarLabels"
+            :key="`bar-lbl-${line.segmentIndex ?? 0}-${line.barIndex}-${line.timeMs}`"
             class="bpm-bar-label"
             :style="{ left: (line.timeMs - offset) * scale + 3 + 'px' }"
           >
             {{ line.barIndex }}
           </span>
+        </template>
+
+        <!-- BPM 变速段旗标 -->
+        <template v-if="store.timelineBpm.enabled && visibleBpmSegmentFlags.length > 0">
+          <button
+            v-for="seg in visibleBpmSegmentFlags"
+            :key="`bpm-seg-${seg.id}`"
+            type="button"
+            class="bpm-segment-flag"
+            :style="{ left: (seg.timeMs - offset) * scale + 'px' }"
+            :title="`变速段 #${seg.index + 1}${seg.label ? `「${seg.label}」` : ''} · ${seg.bpm} BPM · ${seg.beatsPerBar}/4 (${formatTimelineMs(seg.timeMs)}) — 单击跳转，双击编辑`"
+            @mousedown.stop
+            @click.stop="store.setTime(seg.timeMs)"
+            @dblclick.stop="store.openSettingsPanel('timeline')"
+          >
+            ♩{{ seg.bpm }}{{ seg.beatsPerBar !== 4 ? ` ${seg.beatsPerBar}/4` : '' }}{{ seg.label ? ` ${seg.label}` : '' }}
+          </button>
         </template>
 
         <div
@@ -343,9 +360,9 @@
       <div v-if="store.timelineBpm.enabled" class="beat-grid-layer" aria-hidden="true">
         <div
           v-for="line in visibleBeatGridLines"
-          :key="`beat-${line.kind}-${line.timeMs}`"
+          :key="`beat-${line.segmentIndex ?? 0}-${line.kind}-${line.timeMs}`"
           class="beat-grid-line"
-          :class="`beat-${line.kind}`"
+          :class="[`beat-${line.kind}`, { 'beat-segment-start': line.isSegmentStart && (line.segmentIndex ?? 0) > 0 }]"
           :style="{ left: (line.timeMs - offset) * scale + 'px' }"
         />
       </div>
@@ -1483,12 +1500,36 @@ const visibleBeatGridLines = computed(() => {
 
 const visibleBarLines = computed(() => visibleBeatGridLines.value.filter((line) => line.kind === 'bar'))
 
-const showBeatBarLabels = computed(() => {
+const visibleBarLabels = computed(() => {
   const bars = visibleBarLines.value
-  if (bars.length === 0) return false
-  if (bars.length === 1) return true
-  const spacingPx = (bars[1].timeMs - bars[0].timeMs) * scale.value
-  return spacingPx >= 36
+  const currentScale = scale.value
+  if (bars.length === 0 || !Number.isFinite(currentScale) || currentScale <= 0) return []
+  const kept: typeof bars = []
+  let lastX = -Infinity
+  for (const bar of bars) {
+    const x = (bar.timeMs - offset.value) * currentScale
+    if (x - lastX >= 32) {
+      kept.push(bar)
+      lastX = x
+    }
+  }
+  return kept
+})
+
+const visibleBpmSegmentFlags = computed(() => {
+  const bpm = store.timelineBpm
+  const currentScale = scale.value
+  if (!bpm.enabled || !Number.isFinite(currentScale) || currentScale <= 0 || containerWidth.value <= 0) {
+    return []
+  }
+  const segments = bpm.segments ?? []
+  if (segments.length <= 1 && !segments[0]?.label) return []
+  const marginMs = 140 / currentScale
+  const minTime = Math.max(0, offset.value - marginMs)
+  const maxTime = offset.value + containerWidth.value / currentScale + marginMs
+  return segments
+    .map((seg, index) => ({ ...seg, index }))
+    .filter((seg) => seg.timeMs >= 0 && seg.timeMs >= minTime && seg.timeMs <= maxTime)
 })
 
 const visibleMarkers = computed(() => {
@@ -3437,6 +3478,40 @@ function onMouseUp(e?: MouseEvent) {
 
 .beat-grid-line.beat-bar {
   background: rgba(100, 181, 246, 0.28);
+}
+
+.beat-grid-line.beat-segment-start {
+  width: 1.5px;
+  background: rgba(77, 208, 225, 0.72);
+}
+
+.bpm-segment-flag {
+  position: absolute;
+  top: 13px;
+  transform: translateX(1px);
+  padding: 0 5px;
+  height: 13px;
+  border: 1px solid rgba(77, 208, 225, 0.55);
+  border-radius: 3px;
+  background: rgba(14, 48, 56, 0.88);
+  color: #80deea;
+  opacity: 0.8;
+  font-family: 'Consolas', monospace;
+  font-size: 9px;
+  line-height: 11px;
+  white-space: nowrap;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  z-index: 4;
+}
+
+.bpm-segment-flag:hover {
+  background: rgba(20, 74, 86, 0.96);
+  color: #e0f7fa;
+  border-color: #4dd0e1;
+  opacity: 1;
 }
 
 .beat-grid-line.beat-beat {

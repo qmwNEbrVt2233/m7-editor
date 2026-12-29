@@ -9,6 +9,15 @@ export interface TimelineMarker {
 
 export type BeatSubdivision = 1 | 2 | 4 | 8
 
+export interface TimelineBpmSegment {
+  id: string
+  timeMs: number
+  bpm: number
+  beatsPerBar: number
+  subdivisions: BeatSubdivision
+  label?: string
+}
+
 export interface TimelineBpmConfig {
   enabled: boolean
   bpm: number
@@ -16,6 +25,17 @@ export interface TimelineBpmConfig {
   beatsPerBar: number
   subdivisions: BeatSubdivision
   snapEnabled: boolean
+  segments: TimelineBpmSegment[]
+}
+
+export interface TempoSegmentSpan {
+  segment: TimelineBpmSegment
+  index: number
+  startMs: number
+  endMs: number
+  startBarIndex: number
+  beatMs: number
+  barMs: number
 }
 
 export interface TimelineLoopRange {
@@ -31,6 +51,22 @@ export interface BeatGridLine {
   kind: BeatGridLineKind
   barIndex: number
   beatInBar: number
+  subIndex?: number
+  segmentId?: string
+  segmentIndex?: number
+  bpm?: number
+  isSegmentStart?: boolean
+}
+
+export interface BeatQueryResultItem {
+  timeMs: number
+  kind: BeatGridLineKind
+  barIndex: number
+  beatInBar: number
+  subIndex: number
+  segmentId: string
+  segmentIndex: number
+  bpm: number
 }
 
 export interface EffectiveBeatStep {
@@ -94,6 +130,16 @@ export const MIN_LOOP_SPAN_MS = 50
 export const DEFAULT_LOOP_SPAN_MS = 4000
 export const MARKER_NEAR_TOLERANCE_MS = 50
 export const MAX_MARKER_LABEL_LENGTH = 120
+export const MAX_BPM_SEGMENT_LABEL_LENGTH = 64
+export const MAX_BPM_SEGMENTS = 500
+
+export const DEFAULT_BPM_SEGMENT: Readonly<TimelineBpmSegment> = Object.freeze({
+  id: 'bpm_1',
+  timeMs: 0,
+  bpm: BPM_DEFAULT,
+  beatsPerBar: BEATS_PER_BAR_DEFAULT,
+  subdivisions: 1
+})
 
 export const DEFAULT_TIMELINE_BPM: Readonly<TimelineBpmConfig> = Object.freeze({
   enabled: false,
@@ -101,7 +147,8 @@ export const DEFAULT_TIMELINE_BPM: Readonly<TimelineBpmConfig> = Object.freeze({
   offsetMs: 0,
   beatsPerBar: BEATS_PER_BAR_DEFAULT,
   subdivisions: 1,
-  snapEnabled: true
+  snapEnabled: true,
+  segments: [DEFAULT_BPM_SEGMENT]
 })
 
 export const DEFAULT_TIMELINE_LOOP: Readonly<TimelineLoopRange> = Object.freeze({
@@ -111,7 +158,15 @@ export const DEFAULT_TIMELINE_LOOP: Readonly<TimelineLoopRange> = Object.freeze(
 })
 
 export function createDefaultTimelineBpm(): TimelineBpmConfig {
-  return { ...DEFAULT_TIMELINE_BPM }
+  return {
+    enabled: DEFAULT_TIMELINE_BPM.enabled,
+    bpm: DEFAULT_TIMELINE_BPM.bpm,
+    offsetMs: DEFAULT_TIMELINE_BPM.offsetMs,
+    beatsPerBar: DEFAULT_TIMELINE_BPM.beatsPerBar,
+    subdivisions: DEFAULT_TIMELINE_BPM.subdivisions,
+    snapEnabled: DEFAULT_TIMELINE_BPM.snapEnabled,
+    segments: [{ ...DEFAULT_BPM_SEGMENT }]
+  }
 }
 
 export function createDefaultTimelineLoop(): TimelineLoopRange {
@@ -164,18 +219,193 @@ export function normalizeBeatSubdivision(value: unknown, fallback: BeatSubdivisi
   return best
 }
 
+export function sanitizeBpmSegmentLabel(label: unknown): string | undefined {
+  if (typeof label !== 'string') return undefined
+  const trimmed = label.replace(/[\r\n]+/g, ' ').trim().slice(0, MAX_BPM_SEGMENT_LABEL_LENGTH)
+  return trimmed ? trimmed : undefined
+}
+
+export function sanitizeBpmSegments(
+  rawSegments: unknown,
+  fallbackFirst?: Partial<Omit<TimelineBpmSegment, 'id'>>
+): TimelineBpmSegment[] {
+  const fallbackBase: TimelineBpmSegment = {
+    id: 'bpm_1',
+    timeMs: clampBpmOffsetMs(fallbackFirst?.timeMs, DEFAULT_TIMELINE_BPM.offsetMs),
+    bpm: clampBpmValue(fallbackFirst?.bpm, DEFAULT_TIMELINE_BPM.bpm),
+    beatsPerBar: clampBeatsPerBar(fallbackFirst?.beatsPerBar, DEFAULT_TIMELINE_BPM.beatsPerBar),
+    subdivisions: normalizeBeatSubdivision(fallbackFirst?.subdivisions, DEFAULT_TIMELINE_BPM.subdivisions),
+    ...(sanitizeBpmSegmentLabel(fallbackFirst?.label) ? { label: sanitizeBpmSegmentLabel(fallbackFirst?.label) } : {})
+  }
+
+  if (!Array.isArray(rawSegments) || rawSegments.length === 0) {
+    return [fallbackBase]
+  }
+
+  const parsed: Array<TimelineBpmSegment & { _order: number }> = []
+  for (let i = 0; i < rawSegments.length && parsed.length < MAX_BPM_SEGMENTS; i += 1) {
+    const entry = rawSegments[i]
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const obj = entry as Record<string, unknown>
+    const timeRaw = obj.timeMs !== undefined ? obj.timeMs : obj.offsetMs
+    const timeNum = typeof timeRaw === 'number' ? timeRaw : Number(timeRaw)
+    if (!Number.isFinite(timeNum)) continue
+    const timeMs = clampBpmOffsetMs(timeNum, 0)
+    const rawId = typeof obj.id === 'string' ? obj.id.trim() : ''
+    const label = sanitizeBpmSegmentLabel(obj.label)
+    parsed.push({
+      id: rawId,
+      timeMs,
+      bpm: clampBpmValue(obj.bpm, fallbackBase.bpm),
+      beatsPerBar: clampBeatsPerBar(obj.beatsPerBar, fallbackBase.beatsPerBar),
+      subdivisions: normalizeBeatSubdivision(obj.subdivisions, fallbackBase.subdivisions),
+      ...(label ? { label } : {}),
+      _order: i
+    })
+  }
+
+  if (parsed.length === 0) {
+    return [fallbackBase]
+  }
+
+  parsed.sort((a, b) => (a.timeMs !== b.timeMs ? a.timeMs - b.timeMs : a._order - b._order))
+
+  // Deduplicate identical timestamps (keep the later entry in input order)
+  const deduped: TimelineBpmSegment[] = []
+  for (const item of parsed) {
+    const clean: TimelineBpmSegment = {
+      id: item.id,
+      timeMs: item.timeMs,
+      bpm: item.bpm,
+      beatsPerBar: item.beatsPerBar,
+      subdivisions: item.subdivisions,
+      ...(item.label ? { label: item.label } : {})
+    }
+    if (deduped.length > 0 && deduped[deduped.length - 1].timeMs === clean.timeMs) {
+      deduped[deduped.length - 1] = clean
+    } else {
+      deduped.push(clean)
+    }
+  }
+
+  // Only segment 0 may have negative pre-roll timeMs; subsequent segments must be >= 0
+  for (let i = 1; i < deduped.length; i += 1) {
+    if (deduped[i].timeMs < 0) {
+      deduped[i].timeMs = 0
+    }
+  }
+  // Re-dedupe in case negative clamping collided at 0
+  const finalList: TimelineBpmSegment[] = []
+  for (const item of deduped) {
+    if (finalList.length > 0 && finalList[finalList.length - 1].timeMs === item.timeMs) {
+      finalList[finalList.length - 1] = item
+    } else {
+      finalList.push(item)
+    }
+  }
+
+  const usedIds = new Set<string>()
+  let seq = 1
+  const allocId = (preferred?: string): string => {
+    if (preferred && !usedIds.has(preferred)) {
+      usedIds.add(preferred)
+      return preferred
+    }
+    while (usedIds.has(`bpm_${seq}`)) seq += 1
+    const next = `bpm_${seq++}`
+    usedIds.add(next)
+    return next
+  }
+
+  return finalList.map((seg) => ({
+    ...seg,
+    id: allocId(seg.id || undefined)
+  }))
+}
+
+export function getEffectiveBpmSegments(bpmConfig: TimelineBpmConfig): TimelineBpmSegment[] {
+  if (Array.isArray(bpmConfig.segments) && bpmConfig.segments.length > 0) {
+    return bpmConfig.segments
+  }
+  return [{
+    id: 'bpm_1',
+    timeMs: clampBpmOffsetMs(bpmConfig.offsetMs, 0),
+    bpm: clampBpmValue(bpmConfig.bpm, BPM_DEFAULT),
+    beatsPerBar: clampBeatsPerBar(bpmConfig.beatsPerBar, BEATS_PER_BAR_DEFAULT),
+    subdivisions: normalizeBeatSubdivision(bpmConfig.subdivisions, 1)
+  }]
+}
+
+export function computeTempoSegmentSpans(bpmConfig: TimelineBpmConfig): TempoSegmentSpan[] {
+  const segments = getEffectiveBpmSegments(bpmConfig)
+  const spans: TempoSegmentSpan[] = []
+  let currentBarIndex = 1
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]
+    const next = segments[i + 1]
+    const bpm = clampBpmValue(seg.bpm)
+    const beatsPerBar = clampBeatsPerBar(seg.beatsPerBar)
+    const beatMs = 60000 / bpm
+    const barMs = beatMs * beatsPerBar
+    const startMs = seg.timeMs
+    const endMs = next ? next.timeMs : Infinity
+
+    spans.push({
+      segment: seg,
+      index: i,
+      startMs,
+      endMs,
+      startBarIndex: currentBarIndex,
+      beatMs,
+      barMs
+    })
+
+    if (next) {
+      const elapsedMs = Math.max(0, next.timeMs - startMs)
+      const elapsedBars = elapsedMs <= 1e-6 ? 0 : Math.max(1, Math.ceil((elapsedMs - 1e-6) / barMs))
+      currentBarIndex += elapsedBars
+    }
+  }
+
+  return spans
+}
+
+export function getBpmSegmentAtTime(bpmConfig: TimelineBpmConfig, timeMs: number): TempoSegmentSpan {
+  const spans = computeTempoSegmentSpans(bpmConfig)
+  const safeTime = Number.isFinite(timeMs) ? timeMs : 0
+  let active = spans[0]
+  for (let i = 1; i < spans.length; i += 1) {
+    if (safeTime >= spans[i].startMs - 1e-6) {
+      active = spans[i]
+    } else {
+      break
+    }
+  }
+  return active
+}
+
 export function sanitizeTimelineBpm(raw: unknown): TimelineBpmConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return createDefaultTimelineBpm()
   }
   const obj = raw as Record<string, unknown>
+  const fallbackFirst = {
+    timeMs: clampBpmOffsetMs(obj.offsetMs, DEFAULT_TIMELINE_BPM.offsetMs),
+    bpm: clampBpmValue(obj.bpm, DEFAULT_TIMELINE_BPM.bpm),
+    beatsPerBar: clampBeatsPerBar(obj.beatsPerBar, DEFAULT_TIMELINE_BPM.beatsPerBar),
+    subdivisions: normalizeBeatSubdivision(obj.subdivisions, DEFAULT_TIMELINE_BPM.subdivisions)
+  }
+  const segments = sanitizeBpmSegments(obj.segments, fallbackFirst)
+  const first = segments[0]
   return {
     enabled: Boolean(obj.enabled),
-    bpm: clampBpmValue(obj.bpm, DEFAULT_TIMELINE_BPM.bpm),
-    offsetMs: clampBpmOffsetMs(obj.offsetMs, DEFAULT_TIMELINE_BPM.offsetMs),
-    beatsPerBar: clampBeatsPerBar(obj.beatsPerBar, DEFAULT_TIMELINE_BPM.beatsPerBar),
-    subdivisions: normalizeBeatSubdivision(obj.subdivisions, DEFAULT_TIMELINE_BPM.subdivisions),
-    snapEnabled: typeof obj.snapEnabled === 'boolean' ? obj.snapEnabled : DEFAULT_TIMELINE_BPM.snapEnabled
+    bpm: first.bpm,
+    offsetMs: first.timeMs,
+    beatsPerBar: first.beatsPerBar,
+    subdivisions: first.subdivisions,
+    snapEnabled: typeof obj.snapEnabled === 'boolean' ? obj.snapEnabled : DEFAULT_TIMELINE_BPM.snapEnabled,
+    segments
   }
 }
 
@@ -474,7 +704,7 @@ export function normalizeLoopRangeOnSetB(
 }
 
 export function resolveEffectiveBeatStep(
-  bpmConfig: TimelineBpmConfig,
+  bpmConfig: Pick<TimelineBpmConfig, 'bpm' | 'beatsPerBar' | 'subdivisions'>,
   scalePxPerMs: number,
   options?: {
     minSubSpacingPx?: number
@@ -550,63 +780,179 @@ export function generateVisibleBeatGridLines(
     return []
   }
 
-  const effective = resolveEffectiveBeatStep(bpmConfig, scalePxPerMs, options)
-  if (!effective || !Number.isFinite(effective.stepMs) || effective.stepMs <= 0) {
-    return []
-  }
-
-  const offsetMs = clampBpmOffsetMs(bpmConfig.offsetMs)
-  const beatsPerBar = clampBeatsPerBar(bpmConfig.beatsPerBar)
-  const subdivisions = normalizeBeatSubdivision(bpmConfig.subdivisions)
-  const clampedStart = Math.max(0, viewStartMs)
-  const stepMs = effective.stepMs
-
-  const startIndex = Math.floor((clampedStart - offsetMs) / stepMs)
-  const endIndex = Math.ceil((viewEndMs - offsetMs) / stepMs)
+  const clampedViewStart = Math.max(0, viewStartMs)
+  const spans = computeTempoSegmentSpans(bpmConfig)
   const lines: BeatGridLine[] = []
-  const subsPerBar = beatsPerBar * subdivisions
 
-  for (let idx = startIndex; idx <= endIndex && lines.length < MAX_BEAT_GRID_LINES; idx += 1) {
-    const rawTime = offsetMs + idx * stepMs
-    if (rawTime < -1e-6) continue
-    const timeMs = rawTime < 0 ? 0 : rawTime
-    if (timeMs < clampedStart - 1e-6 || timeMs > viewEndMs + 1e-6) continue
+  for (let sIdx = 0; sIdx < spans.length && lines.length < MAX_BEAT_GRID_LINES; sIdx += 1) {
+    const span = spans[sIdx]
+    const seg = span.segment
+    const segMinTime = sIdx === 0 ? 0 : Math.max(0, span.startMs)
+    const segMaxTime = span.endMs
 
-    let kind: BeatGridLineKind
-    let barIndex: number
-    let beatInBar: number
+    if (segMaxTime <= clampedViewStart + 1e-6) continue
+    if (segMinTime > viewEndMs + 1e-6) break
 
-    if (effective.level === 'sub') {
-      const modBar = ((idx % subsPerBar) + subsPerBar) % subsPerBar
-      if (modBar === 0) {
-        kind = 'bar'
-      } else if (modBar % subdivisions === 0) {
-        kind = 'beat'
+    const effective = resolveEffectiveBeatStep(seg, scalePxPerMs, options)
+    if (!effective || !Number.isFinite(effective.stepMs) || effective.stepMs <= 0) continue
+
+    const anchorMs = span.startMs
+    const beatsPerBar = clampBeatsPerBar(seg.beatsPerBar)
+    const subdivisions = normalizeBeatSubdivision(seg.subdivisions)
+    const stepMs = effective.stepMs
+    const subsPerBar = beatsPerBar * subdivisions
+
+    const windowStart = Math.max(clampedViewStart, segMinTime)
+    const windowEnd = Math.min(viewEndMs, segMaxTime)
+
+    const minAllowedIdx = sIdx === 0 ? Math.ceil((-1e-6 - anchorMs) / stepMs) : 0
+    const startIndex = Math.max(minAllowedIdx, Math.floor((windowStart - anchorMs) / stepMs))
+    const endIndex = Math.ceil((windowEnd - anchorMs) / stepMs)
+
+    for (let idx = startIndex; idx <= endIndex && lines.length < MAX_BEAT_GRID_LINES; idx += 1) {
+      const rawTime = anchorMs + idx * stepMs
+      if (rawTime < segMinTime - 1e-6) continue
+      if (sIdx < spans.length - 1 && rawTime >= segMaxTime - 1e-6) break
+      const timeMs = rawTime < 0 ? 0 : rawTime
+      if (timeMs < clampedViewStart - 1e-6 || timeMs > viewEndMs + 1e-6) continue
+
+      let kind: BeatGridLineKind
+      let barIndex: number
+      let beatInBar: number
+      let subIndex = 1
+
+      if (effective.level === 'sub') {
+        const modBar = ((idx % subsPerBar) + subsPerBar) % subsPerBar
+        if (modBar === 0) {
+          kind = 'bar'
+        } else if (modBar % subdivisions === 0) {
+          kind = 'beat'
+        } else {
+          kind = 'sub'
+        }
+        barIndex = span.startBarIndex + Math.floor(idx / subsPerBar)
+        beatInBar = Math.floor(modBar / subdivisions) + 1
+        subIndex = (modBar % subdivisions) + 1
+      } else if (effective.level === 'beat') {
+        const modBar = ((idx % beatsPerBar) + beatsPerBar) % beatsPerBar
+        kind = modBar === 0 ? 'bar' : 'beat'
+        barIndex = span.startBarIndex + Math.floor(idx / beatsPerBar)
+        beatInBar = modBar + 1
       } else {
-        kind = 'sub'
+        kind = 'bar'
+        barIndex = span.startBarIndex + idx * effective.barStepMultiplier
+        beatInBar = 1
       }
-      barIndex = Math.floor(idx / subsPerBar) + 1
-      beatInBar = Math.floor(modBar / subdivisions) + 1
-    } else if (effective.level === 'beat') {
-      const modBar = ((idx % beatsPerBar) + beatsPerBar) % beatsPerBar
-      kind = modBar === 0 ? 'bar' : 'beat'
-      barIndex = Math.floor(idx / beatsPerBar) + 1
-      beatInBar = modBar + 1
-    } else {
-      kind = 'bar'
-      barIndex = idx * effective.barStepMultiplier + 1
-      beatInBar = 1
-    }
 
-    lines.push({
-      timeMs,
-      kind,
-      barIndex,
-      beatInBar
-    })
+      lines.push({
+        timeMs,
+        kind,
+        barIndex,
+        beatInBar,
+        subIndex,
+        segmentId: seg.id,
+        segmentIndex: sIdx,
+        bpm: seg.bpm,
+        isSegmentStart: idx === 0 && (sIdx > 0 || anchorMs >= 0)
+      })
+    }
   }
 
   return lines
+}
+
+export function queryBeatGridTimes(
+  bpmConfig: TimelineBpmConfig,
+  options: {
+    startMs: number
+    endMs: number
+    level?: BeatGridLineKind
+    maxCount?: number
+  }
+): { beats: BeatQueryResultItem[]; truncated: boolean } {
+  const startMs = Math.max(0, Number.isFinite(options.startMs) ? options.startMs : 0)
+  const endMs = Math.max(startMs, Number.isFinite(options.endMs) ? options.endMs : startMs)
+  const level: BeatGridLineKind = options.level === 'bar' || options.level === 'sub' ? options.level : 'beat'
+  const maxCount = Math.max(1, Math.min(20_000, Math.trunc(options.maxCount ?? 2000)))
+
+  const spans = computeTempoSegmentSpans(bpmConfig)
+  const beats: BeatQueryResultItem[] = []
+  let truncated = false
+
+  for (let sIdx = 0; sIdx < spans.length; sIdx += 1) {
+    const span = spans[sIdx]
+    const seg = span.segment
+    const segMinTime = sIdx === 0 ? 0 : Math.max(0, span.startMs)
+    const segMaxTime = span.endMs
+    if (segMaxTime <= startMs + 1e-6) continue
+    if (segMinTime > endMs + 1e-6) break
+
+    const beatsPerBar = clampBeatsPerBar(seg.beatsPerBar)
+    const subdivisions = normalizeBeatSubdivision(seg.subdivisions)
+    const effectiveSubs = level === 'sub' ? subdivisions : 1
+    const stepMs = level === 'bar'
+      ? span.barMs
+      : level === 'beat'
+        ? span.beatMs
+        : span.beatMs / effectiveSubs
+    if (!Number.isFinite(stepMs) || stepMs <= 0) continue
+
+    const anchorMs = span.startMs
+    const subsPerBar = beatsPerBar * effectiveSubs
+    const windowStart = Math.max(startMs, segMinTime)
+    const windowEnd = Math.min(endMs, segMaxTime)
+    const minAllowedIdx = sIdx === 0 ? Math.ceil((-1e-6 - anchorMs) / stepMs) : 0
+    const firstIdx = Math.max(minAllowedIdx, Math.floor((windowStart - anchorMs) / stepMs))
+    const lastIdx = Math.ceil((windowEnd - anchorMs) / stepMs)
+
+    for (let idx = firstIdx; idx <= lastIdx; idx += 1) {
+      const rawTime = anchorMs + idx * stepMs
+      if (rawTime < segMinTime - 1e-6) continue
+      if (sIdx < spans.length - 1 && rawTime >= segMaxTime - 1e-6) break
+      const timeMs = Math.max(0, Math.round(rawTime * 1000) / 1000)
+      if (timeMs < startMs - 1e-6 || timeMs > endMs + 1e-6) continue
+
+      if (beats.length >= maxCount) {
+        truncated = true
+        return { beats, truncated }
+      }
+
+      let kind: BeatGridLineKind
+      let barIndex: number
+      let beatInBar: number
+      let subIndex = 1
+
+      if (level === 'sub' && effectiveSubs > 1) {
+        const modBar = ((idx % subsPerBar) + subsPerBar) % subsPerBar
+        kind = modBar === 0 ? 'bar' : (modBar % effectiveSubs === 0 ? 'beat' : 'sub')
+        barIndex = span.startBarIndex + Math.floor(idx / subsPerBar)
+        beatInBar = Math.floor(modBar / effectiveSubs) + 1
+        subIndex = (modBar % effectiveSubs) + 1
+      } else if (level === 'beat' || (level === 'sub' && effectiveSubs === 1)) {
+        const modBar = ((idx % beatsPerBar) + beatsPerBar) % beatsPerBar
+        kind = modBar === 0 ? 'bar' : 'beat'
+        barIndex = span.startBarIndex + Math.floor(idx / beatsPerBar)
+        beatInBar = modBar + 1
+      } else {
+        kind = 'bar'
+        barIndex = span.startBarIndex + idx
+        beatInBar = 1
+      }
+
+      beats.push({
+        timeMs,
+        kind,
+        barIndex,
+        beatInBar,
+        subIndex,
+        segmentId: seg.id,
+        segmentIndex: sIdx,
+        bpm: seg.bpm
+      })
+    }
+  }
+
+  return { beats, truncated }
 }
 
 export function findNearestBeatGridTime(
@@ -617,32 +963,54 @@ export function findNearestBeatGridTime(
   if (!bpmConfig.enabled || !bpmConfig.snapEnabled || !Number.isFinite(queryMs)) {
     return null
   }
-  const effective = resolveEffectiveBeatStep(bpmConfig, scalePxPerMs)
-  if (!effective || !Number.isFinite(effective.stepMs) || effective.stepMs <= 0) {
-    return null
-  }
 
-  const offsetMs = clampBpmOffsetMs(bpmConfig.offsetMs)
-  const stepMs = effective.stepMs
-  const minNonNegativeIdx = Math.ceil((-1e-6 - offsetMs) / stepMs)
-  const rawIdx = Math.round((queryMs - offsetMs) / stepMs)
-  const baseIdx = Math.max(minNonNegativeIdx, rawIdx)
+  const spans = computeTempoSegmentSpans(bpmConfig)
+  const activeSpan = getBpmSegmentAtTime(bpmConfig, queryMs)
+  const candidateSpans = [activeSpan]
+  if (activeSpan.index > 0) candidateSpans.push(spans[activeSpan.index - 1])
+  if (activeSpan.index + 1 < spans.length) candidateSpans.push(spans[activeSpan.index + 1])
 
-  let bestTarget = Math.max(0, offsetMs + baseIdx * stepMs)
-  let bestDist = Math.abs(bestTarget - queryMs)
+  let bestTarget: number | null = null
+  let bestDist = Infinity
 
-  for (const delta of [-1, 1]) {
-    const candidateIdx = baseIdx + delta
-    if (candidateIdx < minNonNegativeIdx) continue
-    const candidateTime = Math.max(0, offsetMs + candidateIdx * stepMs)
-    const dist = Math.abs(candidateTime - queryMs)
+  const consider = (candidateTime: number) => {
+    const clamped = Math.max(0, candidateTime)
+    const dist = Math.abs(clamped - queryMs)
     if (dist < bestDist) {
       bestDist = dist
-      bestTarget = candidateTime
+      bestTarget = clamped
     }
   }
 
-  return { target: bestTarget, dist: bestDist }
+  for (const span of candidateSpans) {
+    const effective = resolveEffectiveBeatStep(span.segment, scalePxPerMs)
+    if (!effective || !Number.isFinite(effective.stepMs) || effective.stepMs <= 0) continue
+
+    const anchorMs = span.startMs
+    const stepMs = effective.stepMs
+    const segMinTime = span.index === 0 ? 0 : Math.max(0, span.startMs)
+    const segMaxTime = span.endMs
+    const minIdx = span.index === 0 ? Math.ceil((-1e-6 - anchorMs) / stepMs) : 0
+    const maxIdx = Number.isFinite(segMaxTime)
+      ? Math.floor((segMaxTime - 1e-6 - anchorMs) / stepMs)
+      : Infinity
+
+    if (maxIdx < minIdx) continue
+    const clampedQuery = Math.max(segMinTime, Math.min(Number.isFinite(segMaxTime) ? segMaxTime : queryMs, queryMs))
+    const rawIdx = Math.round((clampedQuery - anchorMs) / stepMs)
+    const baseIdx = Math.max(minIdx, Math.min(maxIdx, rawIdx))
+
+    for (const delta of [-1, 0, 1]) {
+      const idx = baseIdx + delta
+      if (idx < minIdx || idx > maxIdx) continue
+      const candidateTime = anchorMs + idx * stepMs
+      if (candidateTime < segMinTime - 1e-6) continue
+      if (span.index < spans.length - 1 && candidateTime >= segMaxTime - 1e-6) continue
+      consider(candidateTime)
+    }
+  }
+
+  return bestTarget !== null ? { target: bestTarget, dist: bestDist } : null
 }
 
 function findNearestInSortedArray(sorted: ArrayLike<number>, query: number): { target: number; dist: number } | null {

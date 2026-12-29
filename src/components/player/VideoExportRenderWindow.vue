@@ -146,7 +146,7 @@ async function runRenderJob() {
     }
 
     if (outputJob.frameCapture) {
-      const frame = await captureVideoExportFrame(outputJob, playerRef.value, outputJob.frameCapture.timeMs)
+      const frame = await captureVideoExportFrame(outputJob, playerRef.value, outputJob.frameCapture)
       await emit(VIDEO_EXPORT_RENDER_FINISHED_EVENT, {
         jobId,
         result: { canceledByUser: false, frame }

@@ -1,6 +1,15 @@
 import type { DanmakuItem } from './danmaku'
 import type { ToolbarMeasure } from './danmakuMeasurement'
 import {
+  buildDanmakuToGroupMap,
+  getTrackDisplayName,
+  hasAnySoloTrack,
+  isLayerLocked,
+  isLayerVisible,
+  type DanmakuGroup,
+  type TrackSettingsMap
+} from './trackWorkflow'
+import {
   applyOperation,
   blendColor,
   createNumericVariableContext,
@@ -40,6 +49,11 @@ export type EditorApiResult = {
   warnings: string[]
 }
 
+export type SelectionCommandContext = {
+  groups?: readonly DanmakuGroup[]
+  trackSettings?: TrackSettingsMap
+}
+
 export type EditorApiContext = {
   danmakus: DanmakuItem[]
   selectedIds: string[]
@@ -48,6 +62,8 @@ export type EditorApiContext = {
   screenHeight: number
   maxLayers: number
   allowNegativeValues: boolean
+  groups?: readonly DanmakuGroup[]
+  trackSettings?: TrackSettingsMap
   generateId: () => string
   measureDanmakus: (danmakus: DanmakuItem[]) => Promise<ToolbarMeasure>
 }
@@ -513,7 +529,10 @@ function buildNumericRangeOrExactTest(
   throw new Error(`筛选字段 ${fieldLabel} 范围表达式格式无效`)
 }
 
-export function parseSelectionCommand(command: string): (item: DanmakuItem, selecting: Set<string>) => boolean {
+export function parseSelectionCommand(
+  command: string,
+  context?: SelectionCommandContext
+): (item: DanmakuItem, selecting: Set<string>) => boolean {
   const body = command.trim().replace(/^\/s\b/i, '').trim()
   if (!body) throw new Error('请输入至少一组筛选规则')
   const rawGroups = splitOutsideQuotes(body, ';')
@@ -523,8 +542,13 @@ export function parseSelectionCommand(command: string): (item: DanmakuItem, sele
     if (rules.length === 0) throw new Error('筛选规则格式无效：存在空条件组')
     return rules
   })
+  const danmakuToGroup = buildDanmakuToGroupMap(context?.groups ?? [])
+  const trackSettings: TrackSettingsMap = context?.trackSettings ?? {}
+  const anySolo = hasAnySoloTrack(trackSettings)
+
   const aliases: Record<string, string> = {
-    id: 'id', layer: 'layer', startTime: 'startTime', text: 'content.text', 'content.text': 'content.text',
+    id: 'id', layer: 'layer', startTime: 'startTime', endTime: '@computed.endTime',
+    text: 'content.text', 'content.text': 'content.text',
     font: 'content.font', 'content.font': 'content.font', size: 'content.size', 'content.size': 'content.size',
     color: 'content.color', 'content.color': 'content.color', stroke: 'content.stroke', 'content.stroke': 'content.stroke',
     startX: 'transform.start.x', 'transform.start.x': 'transform.start.x', startY: 'transform.start.y', 'transform.start.y': 'transform.start.y',
@@ -533,14 +557,27 @@ export function parseSelectionCommand(command: string): (item: DanmakuItem, sele
     opacityFrom: 'opacity.from', 'opacity.from': 'opacity.from', opacityTo: 'opacity.to', 'opacity.to': 'opacity.to',
     duration: 'animation.duration', 'animation.duration': 'animation.duration', moveDuration: 'animation.moveDuration',
     'animation.moveDuration': 'animation.moveDuration', delay: 'animation.delay', 'animation.delay': 'animation.delay',
-    easing: 'animation.easing', 'animation.easing': 'animation.easing'
+    easing: 'animation.easing', 'animation.easing': 'animation.easing',
+    group: '@meta.group', groupId: '@meta.groupId',
+    track: '@meta.track', trackName: '@meta.track',
+    trackLocked: '@meta.trackLocked', trackHidden: '@meta.trackHidden',
+    trackSolo: '@meta.trackSolo', trackVisible: '@meta.trackVisible'
   }
-  const numericPathPattern = /^(?:layer|startTime|content\.size|transform\.(?:start|end)\.[xy]|transform\.[zy]Rotate|opacity\.(?:from|to)|animation\.(?:duration|moveDuration|delay))$/
+  const numericPathPattern = /^(?:layer|startTime|@computed\.endTime|content\.size|transform\.(?:start|end)\.[xy]|transform\.[zy]Rotate|opacity\.(?:from|to)|animation\.(?:duration|moveDuration|delay))$/
+  const booleanMetaPaths = new Set(['@meta.trackLocked', '@meta.trackHidden', '@meta.trackSolo', '@meta.trackVisible'])
 
-  const criteria = groups.map((group) => group.map((rule) => {
-    if (rule === 'selecting') return { kind: 'selecting' as const }
-    if (rule === 'all') return { kind: 'all' as const }
-    if (rule === 'none') return { kind: 'none' as const }
+  const criteria = groups.map((group) => group.map((rawRule) => {
+    let negated = false
+    let rule = rawRule.trim()
+    while (rule.startsWith('!')) {
+      negated = !negated
+      rule = rule.slice(1).trim()
+    }
+    if (!rule) throw new Error('筛选规则格式无效：取反符 ! 后缺少条件')
+
+    if (rule === 'selecting') return { kind: 'selecting' as const, negated }
+    if (rule === 'all') return { kind: 'all' as const, negated }
+    if (rule === 'none') return { kind: 'none' as const, negated }
     const match = rule.match(/^([A-Za-z_][A-Za-z0-9_.]*)\s*:\s*"([\s\S]*)"$/)
     if (!match) throw new Error('筛选规则格式无效')
     const path = aliases[match[1]]
@@ -549,6 +586,38 @@ export function parseSelectionCommand(command: string): (item: DanmakuItem, sele
     if (rawCriteria.length === 0) throw new Error(`筛选字段 ${match[1]} 的条件不能为空`)
     const isNumericField = numericPathPattern.test(path)
     const tests: SelectionTest[] = rawCriteria.map((criterion) => {
+      if (path === '@meta.group' || path === '@meta.groupId') {
+        if (/^none$/i.test(criterion)) {
+          return (_value: unknown, item: DanmakuItem) => !danmakuToGroup.has(item.id)
+        }
+        if (/^any$/i.test(criterion)) {
+          return (_value: unknown, item: DanmakuItem) => danmakuToGroup.has(item.id)
+        }
+        if (criterion.length >= 2 && criterion.startsWith("'") && criterion.endsWith("'")) {
+          const expected = unescapeCriterionLiteral(criterion.slice(1, -1))
+          return (_value: unknown, item: DanmakuItem) => {
+            const grp = danmakuToGroup.get(item.id)
+            if (!grp) return false
+            return path === '@meta.groupId'
+              ? grp.id === expected
+              : grp.name === expected || grp.id === expected
+          }
+        }
+        if (criterion.length >= 2 && criterion.startsWith('<') && criterion.endsWith('>')) {
+          let regex: RegExp
+          try { regex = new RegExp(criterion.slice(1, -1)) } catch { throw new Error(`筛选字段 ${match[1]} 的正则表达式无效`) }
+          return (_value: unknown, item: DanmakuItem) => {
+            const grp = danmakuToGroup.get(item.id)
+            if (!grp) return false
+            regex.lastIndex = 0
+            if (path === '@meta.groupId') return regex.test(grp.id)
+            if (regex.test(grp.name)) return true
+            regex.lastIndex = 0
+            return regex.test(grp.id)
+          }
+        }
+        throw new Error(`筛选字段 ${match[1]} 的条件格式无效，请使用 none、any、'精确名称/ID' 或 <正则表达式>`)
+      }
       if (criterion.length >= 2 && criterion.startsWith("'") && criterion.endsWith("'")) {
         const expected = unescapeCriterionLiteral(criterion.slice(1, -1))
         return (value: unknown) => String(value ?? '') === expected
@@ -571,14 +640,14 @@ export function parseSelectionCommand(command: string): (item: DanmakuItem, sele
       if (path === 'id') {
         return buildNumericRangeOrExactTest(criterion, match[1], parseCanonicalNumericId)
       }
-      if (path === 'content.stroke' && /^(?:true|false)$/i.test(criterion)) {
+      if ((path === 'content.stroke' || booleanMetaPaths.has(path)) && /^(?:true|false)$/i.test(criterion)) {
         const expected = criterion.toLowerCase() === 'true'
         return (value: unknown) => value === expected
       }
       if (path === 'animation.easing' && (criterion === 'speedup' || criterion === 'speeddown')) {
         return (value: unknown) => value === criterion
       }
-      if (path === 'content.stroke') {
+      if (path === 'content.stroke' || booleanMetaPaths.has(path)) {
         throw new Error(`筛选字段 ${match[1]} 的条件格式无效，请使用 true/false、'精确值' 或 <正则表达式>`)
       }
       if (path === 'animation.easing') {
@@ -586,14 +655,48 @@ export function parseSelectionCommand(command: string): (item: DanmakuItem, sele
       }
       throw new Error(`筛选字段 ${match[1]} 的条件格式无效，请使用 '精确值' 或 <正则表达式>`)
     })
-    return { kind: 'field' as const, path, tests }
+    return { kind: 'field' as const, path, tests, negated }
   }))
+
+  const readFieldValue = (item: DanmakuItem, path: string): unknown => {
+    if (path === '@computed.endTime') {
+      const start = Number.isFinite(item.startTime) ? item.startTime : 0
+      const dur = Number.isFinite(item.animation?.duration) ? Math.max(0, item.animation.duration) : 0
+      return start + dur
+    }
+    if (path === '@meta.track') {
+      return getTrackDisplayName(item.layer, trackSettings)
+    }
+    if (path === '@meta.trackLocked') {
+      return isLayerLocked(item.layer, trackSettings)
+    }
+    if (path === '@meta.trackHidden') {
+      const safeLayer = Number.isFinite(item.layer) ? Math.max(0, Math.trunc(item.layer)) : 0
+      return trackSettings[safeLayer]?.hidden === true
+    }
+    if (path === '@meta.trackSolo') {
+      const safeLayer = Number.isFinite(item.layer) ? Math.max(0, Math.trunc(item.layer)) : 0
+      return trackSettings[safeLayer]?.solo === true
+    }
+    if (path === '@meta.trackVisible') {
+      return isLayerVisible(item.layer, trackSettings, anySolo)
+    }
+    if (path === '@meta.group' || path === '@meta.groupId') {
+      return undefined
+    }
+    return getPath(item as unknown as Record<string, any>, path)
+  }
+
   return (item, selecting) => criteria.some((group) => group.every((rule) => {
-    if (rule.kind === 'selecting') return selecting.has(item.id)
-    if (rule.kind === 'all') return true
-    if (rule.kind === 'none') return false
-    const value = getPath(item as unknown as Record<string, any>, rule.path)
-    return rule.tests.some((test) => test(value, item))
+    let matched: boolean
+    if (rule.kind === 'selecting') matched = selecting.has(item.id)
+    else if (rule.kind === 'all') matched = true
+    else if (rule.kind === 'none') matched = false
+    else {
+      const value = readFieldValue(item, rule.path)
+      matched = rule.tests.some((test) => test(value, item))
+    }
+    return rule.negated ? !matched : matched
   }))
 }
 
@@ -729,7 +832,10 @@ async function applyToolbarOperation(
   }
 
   if (field === '@toolbar.command' && typeof params.command === 'string' && /^\/s\b/i.test(params.command.trim())) {
-    const matches = parseSelectionCommand(params.command)
+    const matches = parseSelectionCommand(params.command, {
+      groups: context.groups,
+      trackSettings: context.trackSettings
+    })
     const selecting = new Set(selectedIds)
     const next = danmakus.filter((item) => matches(item, selecting)).map((item) => item.id)
     return { selectedIds: next, historyLabel: '工具栏：筛选选择' }
@@ -1149,7 +1255,10 @@ export async function applyEditorApi(context: EditorApiContext, field: string, m
     }
     const command = String((method as Record<string, unknown>).command)
     if (field !== '@selection.filter' && !/^\/s\b/i.test(command.trim())) throw new Error('筛选命令必须以 /s 开头')
-    const matches = parseSelectionCommand(command)
+    const matches = parseSelectionCommand(command, {
+      groups: context.groups,
+      trackSettings: context.trackSettings
+    })
     const selecting = new Set(context.selectedIds)
     const nextSelection = context.danmakus.filter((item) => matches(item, selecting)).map((item) => item.id)
     return { danmakus: context.danmakus, selectedIds: nextSelection, changedIds: [], createdIds: [], warnings: [], selectionChanged: true }

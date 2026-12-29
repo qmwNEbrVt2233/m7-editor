@@ -54,8 +54,24 @@ import {
 } from '@/core/workspaceProgress'
 import type { TimelineDragPreview } from '@/core/timelineDragPreview'
 import { parseXML, toXML } from '@/core/converter'
-import { applyEditorApi, rotatedBox, type EditorApiMethod, type EditorApiResult } from '@/core/editorApi'
+import { exportM7ToBas, type BasExportOptions } from '@/core/basExporter'
+import {
+  applyEditorApi,
+  parseSelectionCommand,
+  rotatedBox,
+  type EditorApiMethod,
+  type EditorApiResult
+} from '@/core/editorApi'
 import { measureDanmakus } from '@/core/danmakuMeasurement'
+import { runPreflightCheck } from '@/utils/preflightChecker'
+import {
+  convertSubtitleCuesToDanmakus,
+  parseSubtitleBytes,
+  parseSubtitleText,
+  type LrcKaraokeMode,
+  type SubtitleFormatInput,
+  type SubtitlePositionMode
+} from '@/utils/subtitleImporter'
 import {
   runVideoExportInRenderWindow,
   type ExportProgress
@@ -71,12 +87,20 @@ import {
   DEFAULT_LOOP_SPAN_MS,
   DEFAULT_MARKER_COLOR,
   DEFAULT_WAVEFORM_COLOR,
+  clampBeatsPerBar,
+  clampBpmOffsetMs,
+  clampBpmValue,
   createDefaultTimelineBpm,
   createDefaultTimelineLoop,
   findNextMarker,
   findPreviousMarker,
+  getBpmSegmentAtTime,
+  normalizeBeatSubdivision,
   normalizeLoopRangeOnSetA,
   normalizeLoopRangeOnSetB,
+  queryBeatGridTimes,
+  sanitizeBpmSegmentLabel,
+  sanitizeBpmSegments,
   sanitizeMarkerColor,
   sanitizeMarkerLabel,
   sanitizeTimelineBpm,
@@ -84,7 +108,10 @@ import {
   sanitizeTimelineMarkers,
   sanitizeWaveformColor,
   sortTimelineMarkers,
+  type BeatGridLineKind,
+  type BeatSubdivision,
   type TimelineBpmConfig,
+  type TimelineBpmSegment,
   type TimelineLoopRange,
   type TimelineMarker
 } from '@/utils/timelineRhythm'
@@ -127,6 +154,8 @@ import {
   deleteCreationPreset,
   readMcpJsonFile,
   writeMcpJsonFile,
+  writeMcpTextFile,
+  readMcpFileBytes,
   type CreationToolPresetBackendRecord
 } from '@/utils/tauriBackend'
 import {
@@ -1075,15 +1104,64 @@ export const useEditorStore = defineStore('editor', {
   },
 
   actions: {
+    resolveMcpTargetIds(
+      target?: { select?: string; ids?: string[] },
+      options?: { requireTarget?: boolean; allowMissingIds?: boolean }
+    ): string[] {
+      const hasSelect = typeof target?.select === 'string' && target.select.trim().length > 0
+      const hasIds = target?.ids !== undefined
+      if (hasSelect && hasIds) {
+        throw new Error('select 与 ids 不能同时传入')
+      }
+      if (hasIds) {
+        if (!Array.isArray(target!.ids) || !target!.ids.every((id) => typeof id === 'string')) {
+          throw new Error('弹幕 ID 必须是字符串数组')
+        }
+        const unique = [...new Set(target!.ids.map((id) => id.trim()).filter(Boolean))]
+        if (!unique.length) {
+          throw new Error('弹幕 ID 列表不能为空')
+        }
+        const existing = new Set<string>(this.danmakus.map((item: DanmakuItem) => item.id))
+        if (!options?.allowMissingIds) {
+          const missing = unique.filter((id) => !existing.has(id))
+          if (missing.length > 0) {
+            const sample = missing.slice(0, 5).join(', ')
+            throw new Error(`指定的部分弹幕不存在（${sample}${missing.length > 5 ? ' 等' : ''}），未执行操作`)
+          }
+          return unique
+        }
+        return unique.filter((id) => existing.has(id))
+      }
+      if (hasSelect) {
+        const matches = parseSelectionCommand(target!.select!, {
+          groups: this.danmakuGroups,
+          trackSettings: this.trackSettings
+        })
+        const uiSelecting = new Set<string>(this.selectedIds)
+        return (this.danmakus as DanmakuItem[])
+          .filter((item) => matches(item, uiSelecting))
+          .map((item) => item.id)
+      }
+      if (options?.requireTarget) {
+        throw new Error('请传入 select 筛选命令或 ids / idsPath 指定操作目标弹幕')
+      }
+      return (this.danmakus as DanmakuItem[]).map((item) => item.id)
+    },
+
     async applyFieldUpdate(
       field: string,
       method: EditorApiMethod,
-      options?: { fromMcp?: boolean }
+      options?: { fromMcp?: boolean; select?: string; ids?: string[]; allowNegative?: boolean }
     ): Promise<EditorApiResult> {
       return withEditorOperationLock(async () => {
       this._flushPendingHistoryTimers()
       const fromMcp = options?.fromMcp === true
-      const emptyResult = { changedIds: [], createdIds: [], selectedIds: [...this.selectedIds], warnings: [] as string[] }
+      const emptyResult = {
+        changedIds: [],
+        createdIds: [],
+        selectedIds: fromMcp ? [] : [...this.selectedIds],
+        warnings: [] as string[]
+      }
 
       if (field === '@history.undo' || field === '@history.redo') {
         const historyState = historyManager.getState()
@@ -1093,11 +1171,22 @@ export const useEditorStore = defineStore('editor', {
         if (field === '@history.redo' && !historyState.canRedo) {
           return { ok: false, code: 'NO_REDO', message: '没有可重做的操作', ...emptyResult }
         }
+        const prevHumanSelection = [...this.selectedIds]
         const before = new Map<string, string>(this.danmakus.map((item: DanmakuItem) => [item.id, JSON.stringify(item)] as [string, string]))
         field === '@history.undo' ? this.undo() : this.redo()
+        if (fromMcp) {
+          const validIds = new Set<string>(this.danmakus.map((item: DanmakuItem) => item.id))
+          this.selectedIds = prevHumanSelection.filter((id) => validIds.has(id))
+        }
         const after = new Map<string, string>(this.danmakus.map((item: DanmakuItem) => [item.id, JSON.stringify(item)] as [string, string]))
         const changedIds = [...new Set([...before.keys(), ...after.keys()])].filter((id) => before.get(id) !== after.get(id))
-        return { ok: true, changedIds, createdIds: [...after.keys()].filter((id) => !before.has(id)), selectedIds: [...this.selectedIds], warnings: [] }
+        return {
+          ok: true,
+          changedIds,
+          createdIds: [...after.keys()].filter((id) => !before.has(id)),
+          selectedIds: fromMcp ? [] : [...this.selectedIds],
+          warnings: []
+        }
       }
 
       try {
@@ -1118,7 +1207,7 @@ export const useEditorStore = defineStore('editor', {
           const alignToTimeMs = methodParams.alignToTimeMs as number | undefined
           let created: DanmakuItem[]
           if (alignToTimeMs !== undefined) {
-            created = this.insertDanmakus(drafts, 'MCP 创建弹幕', true, alignToTimeMs)
+            created = this.insertDanmakus(drafts, 'MCP 创建弹幕', true, alignToTimeMs, !fromMcp)
           } else {
             const usedIds = new Set(this.danmakus.map((item: DanmakuItem) => item.id))
             let nextId = this.danmakus.reduce((max: number, item: DanmakuItem) => {
@@ -1135,26 +1224,42 @@ export const useEditorStore = defineStore('editor', {
             })
             this.danmakus.push(...created)
             this.markDanmakusDirty()
-            this.selectedIds = created.map((item) => item.id)
+            if (!fromMcp) {
+              this.selectedIds = created.map((item) => item.id)
+            }
             historyManager.recordSnapshot(this.danmakus, `MCP 创建弹幕${created.length}条`, true)
           }
           return {
             ok: true,
             changedIds: [],
             createdIds: created.map((item) => item.id),
-            selectedIds: [...this.selectedIds],
+            selectedIds: fromMcp ? [] : [...this.selectedIds],
             warnings: []
           }
         }
 
         if (field === '@danmaku.delete') {
-          const requestedIds = methodParams.ids === undefined
-            ? [...this.selectedIds]
-            : Array.isArray(methodParams.ids) && methodParams.ids.every((id) => typeof id === 'string')
-              ? [...new Set(methodParams.ids as string[])]
-              : null
-          if (requestedIds === null) throw new Error('弹幕 ID 必须是字符串数组')
-          if (!requestedIds.length) throw new Error('没有指定要删除的弹幕，也没有选中弹幕')
+          let requestedIds: string[]
+          if (fromMcp) {
+            const explicitIds = options?.ids ?? (methodParams.ids !== undefined ? methodParams.ids as string[] : undefined)
+            const explicitSelect = options?.select ?? (typeof methodParams.select === 'string' ? methodParams.select : undefined)
+            requestedIds = this.resolveMcpTargetIds(
+              { select: explicitSelect, ids: explicitIds },
+              { requireTarget: true }
+            )
+            if (!requestedIds.length) {
+              return { ok: false, code: 'NO_MATCH', message: '目标筛选条件未匹配到任何弹幕，未删除任何弹幕', ...emptyResult }
+            }
+          } else {
+            const resolved = methodParams.ids === undefined
+              ? [...this.selectedIds]
+              : Array.isArray(methodParams.ids) && methodParams.ids.every((id) => typeof id === 'string')
+                ? [...new Set(methodParams.ids as string[])]
+                : null
+            if (resolved === null) throw new Error('弹幕 ID 必须是字符串数组')
+            if (!resolved.length) throw new Error('没有指定要删除的弹幕，也没有选中弹幕')
+            requestedIds = resolved
+          }
           const requested = new Set(requestedIds)
           const found = this.danmakus.filter((item: DanmakuItem) => requested.has(item.id))
           if (found.length !== requested.size) throw new Error('指定的部分弹幕不存在，未删除任何弹幕')
@@ -1179,7 +1284,7 @@ export const useEditorStore = defineStore('editor', {
             ok: true,
             changedIds: found.map((item: DanmakuItem) => item.id),
             createdIds: [],
-            selectedIds: [...this.selectedIds],
+            selectedIds: fromMcp ? [] : [...this.selectedIds],
             warnings: []
           }
         }
@@ -1187,19 +1292,28 @@ export const useEditorStore = defineStore('editor', {
         if (field === '@editor.settings') {
           if (!method || typeof method !== 'object' || Array.isArray(method)) throw new Error('编辑器设置必须是对象')
           const settings = method as Record<string, unknown>
-          const allowedKeys = new Set(['screenWidth', 'screenHeight', 'maxLayers'])
-          const unknownKey = Object.keys(settings).find((key) => !allowedKeys.has(key))
+          const numericKeys = new Set(['screenWidth', 'screenHeight', 'maxLayers'])
+          const booleanKeys = new Set(['exportXmlAsRatio', 'exportXmlDurationOffsetEnabled', 'allowNegativeValues'])
+          const unknownKey = Object.keys(settings).find((key) => !numericKeys.has(key) && !booleanKeys.has(key))
           if (unknownKey) throw new Error(`不支持的编辑器设置：${unknownKey}`)
-          if (!Object.keys(settings).length) throw new Error('请至少提供 screenWidth、screenHeight 或 maxLayers')
+          if (!Object.keys(settings).length) {
+            throw new Error('请至少提供 screenWidth、screenHeight、maxLayers、exportXmlAsRatio、exportXmlDurationOffsetEnabled 或 allowNegativeValues')
+          }
           for (const [key, value] of Object.entries(settings)) {
-            if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${key} 必须是有限数字`)
+            if (numericKeys.has(key)) {
+              if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${key} 必须是有限数字`)
+            } else if (booleanKeys.has(key)) {
+              if (typeof value !== 'boolean') throw new Error(`${key} 必须是布尔值`)
+            }
           }
 
           const warnings: string[] = []
           const width = typeof settings.screenWidth === 'number' ? settings.screenWidth : this.screenWidth
           const height = typeof settings.screenHeight === 'number' ? settings.screenHeight : this.screenHeight
           if (width < 10 || height < 10) warnings.push('屏幕宽高最小值为 10')
-          this.setScreenSize(width, height)
+          if (typeof settings.screenWidth === 'number' || typeof settings.screenHeight === 'number') {
+            this.setScreenSize(width, height)
+          }
           if (typeof settings.maxLayers === 'number') {
             if (settings.maxLayers < 1) warnings.push('最大层数最小值为 1')
             this.setMaxLayers(settings.maxLayers)
@@ -1207,7 +1321,20 @@ export const useEditorStore = defineStore('editor', {
               warnings.push(`当前已有弹幕使用到第 ${this.maxLayers} 层，最大层数未能调低到请求值`)
             }
           }
+          if (typeof settings.exportXmlAsRatio === 'boolean') {
+            this.exportXmlAsRatio = settings.exportXmlAsRatio
+          }
+          if (typeof settings.exportXmlDurationOffsetEnabled === 'boolean') {
+            this.exportXmlDurationOffsetEnabled = settings.exportXmlDurationOffsetEnabled
+          }
+          if (typeof settings.allowNegativeValues === 'boolean') {
+            this.allowNegativeValues = settings.allowNegativeValues
+          }
           return { ok: true, ...emptyResult, warnings }
+        }
+
+        if (fromMcp && field === '@selection.filter') {
+          throw new Error('MCP 已移除界面选区修改接口，请在具体编辑/查询工具中直接传入 select 或 ids')
         }
 
         const isSelectionOnlyCommand = field === '@selection.filter' || (
@@ -1227,25 +1354,47 @@ export const useEditorStore = defineStore('editor', {
           }
         }
 
+        let workingTargetIds: string[]
+        if (fromMcp) {
+          workingTargetIds = this.resolveMcpTargetIds(
+            { select: options?.select, ids: options?.ids },
+            { requireTarget: true }
+          )
+          if (workingTargetIds.length === 0) {
+            return {
+              ok: false,
+              code: 'NO_MATCH',
+              message: '目标筛选条件未匹配到任何弹幕',
+              ...emptyResult
+            }
+          }
+        } else {
+          workingTargetIds = [...this.selectedIds]
+        }
+
         const awaitsMeasurement = field === '@toolbar.center'
           || (field === '@toolbar.split' && methodParams.mode === 'letter')
         const startingDanmakus = awaitsMeasurement ? JSON.stringify(this.danmakus) : null
-        const startingSelection = awaitsMeasurement ? JSON.stringify(this.selectedIds) : null
+        const startingSelection = awaitsMeasurement && !fromMcp ? JSON.stringify(this.selectedIds) : null
         const outcome = await applyEditorApi({
           danmakus: this.danmakus,
-          selectedIds: [...this.selectedIds],
+          selectedIds: workingTargetIds,
           ...(fromMcp ? {} : { currentTime: this.currentTime }),
           screenWidth: this.screenWidth,
           screenHeight: this.screenHeight,
           maxLayers: this.maxLayers,
-          allowNegativeValues: this.allowNegativeValues,
+          allowNegativeValues: fromMcp && typeof options?.allowNegative === 'boolean'
+            ? options.allowNegative
+            : this.allowNegativeValues,
+          groups: this.danmakuGroups,
+          trackSettings: this.trackSettings,
           generateId: () => this.generateNewId(),
           measureDanmakus
         }, field, method)
 
         if (awaitsMeasurement && (
           JSON.stringify(this.danmakus) !== startingDanmakus
-          || JSON.stringify(this.selectedIds) !== startingSelection
+          || (!fromMcp && JSON.stringify(this.selectedIds) !== startingSelection)
         )) {
           return {
             ok: false,
@@ -1253,7 +1402,7 @@ export const useEditorStore = defineStore('editor', {
             message: '编辑期间工程或选择发生变化，请重试',
             changedIds: [],
             createdIds: [],
-            selectedIds: [...this.selectedIds],
+            selectedIds: fromMcp ? [] : [...this.selectedIds],
             warnings: []
           }
         }
@@ -1290,25 +1439,27 @@ export const useEditorStore = defineStore('editor', {
             }
           }
         }
-        this.selectedIds = outcome.selectedIds
+        if (!fromMcp) {
+          this.selectedIds = outcome.selectedIds
+        }
         return {
           ok: true,
           changedIds: outcome.changedIds,
           createdIds: outcome.createdIds,
-          selectedIds: [...this.selectedIds],
+          selectedIds: fromMcp ? outcome.selectedIds : [...this.selectedIds],
           warnings: outcome.warnings
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         const code = message.includes('测量')
           ? 'MEASUREMENT_FAILED'
-          : message.includes('没有选中')
+          : message.includes('没有选中') || message.includes('未匹配到')
             ? 'NO_SELECTION'
             : message.includes('表达式')
               ? 'INVALID_EXPRESSION'
               : message.includes('字段或操作') || message.includes('字段不存在') || message.includes('字段不支持') || message.includes('不支持的字段') || message.includes('不支持的编辑操作')
                 ? 'INVALID_FIELD'
-                : field === '@selection.filter'
+                : field === '@selection.filter' || message.includes('筛选')
                   ? 'INVALID_FILTER'
                   : 'INVALID_OPERATION'
         return { ok: false, code, message, ...emptyResult }
@@ -1350,10 +1501,37 @@ export const useEditorStore = defineStore('editor', {
         showProjectManager: this.showProjectManager,
         danmakuCount: this.danmakus.length,
         timelineRange,
-        selectedIds: [...this.selectedIds],
-        selectedCount: this.selectedIds.length,
+        uiSelectedIds: [...this.selectedIds],
+        uiSelectedCount: this.selectedIds.length,
         screen: { width: this.screenWidth, height: this.screenHeight },
         maxLayers: this.maxLayers,
+        projectSettings: {
+          exportXmlAsRatio: this.exportXmlAsRatio,
+          exportXmlDurationOffsetEnabled: this.exportXmlDurationOffsetEnabled,
+          allowNegativeValues: this.allowNegativeValues
+        },
+        groupsCount: this.danmakuGroups.length,
+        groups: this.danmakuGroups.map((g: DanmakuGroup) => ({
+          id: g.id,
+          name: g.name,
+          color: g.color,
+          count: g.danmakuIds.length
+        })),
+        customTracksCount: Object.keys(this.trackSettings).length,
+        markersCount: this.timelineMarkers.length,
+        bpm: {
+          enabled: this.timelineBpm.enabled,
+          snapEnabled: this.timelineBpm.snapEnabled,
+          segmentCount: this.timelineBpm.segments.length,
+          segments: this.timelineBpm.segments.map((seg: TimelineBpmSegment) => ({
+            id: seg.id,
+            timeMs: seg.timeMs,
+            bpm: seg.bpm,
+            beatsPerBar: seg.beatsPerBar,
+            subdivisions: seg.subdivisions,
+            ...(seg.label ? { label: seg.label } : {})
+          }))
+        },
         canUndo: history.canUndo,
         canRedo: history.canRedo,
         media: {
@@ -1433,14 +1611,13 @@ export const useEditorStore = defineStore('editor', {
       }
     },
 
-    getMcpDanmakus(options: { ids?: string[]; selectedOnly?: boolean; offset?: number; limit?: number; idsOnly?: boolean } = {}) {
-      const ids = options.ids ? new Set(options.ids) : null
-      const selected = new Set(this.selectedIds)
-      const filtered = this.danmakus.filter((item: DanmakuItem) => {
-        if (ids) return ids.has(item.id)
-        if (options.selectedOnly !== false) return selected.has(item.id)
-        return true
-      })
+    getMcpDanmakus(options: { select?: string; ids?: string[]; offset?: number; limit?: number; idsOnly?: boolean } = {}) {
+      const targetIds = this.resolveMcpTargetIds(
+        { select: options.select, ids: options.ids },
+        { requireTarget: false, allowMissingIds: true }
+      )
+      const targetSet = new Set(targetIds)
+      const filtered = (this.danmakus as DanmakuItem[]).filter((item) => targetSet.has(item.id))
       if (options.idsOnly) {
         return {
           total: filtered.length,
@@ -1456,14 +1633,13 @@ export const useEditorStore = defineStore('editor', {
       }
     },
 
-    async exportMcpDanmakusToFile(options: { outputPath: string; ids?: string[]; selectedOnly?: boolean; offset?: number; limit?: number }) {
-      const ids = options.ids ? new Set(options.ids) : null
-      const selected = new Set(this.selectedIds)
-      const filtered = this.danmakus.filter((item: DanmakuItem) => {
-        if (ids) return ids.has(item.id)
-        if (options.selectedOnly !== false) return selected.has(item.id)
-        return true
-      })
+    async exportMcpDanmakusToFile(options: { outputPath: string; select?: string; ids?: string[]; offset?: number; limit?: number }) {
+      const targetIds = this.resolveMcpTargetIds(
+        { select: options.select, ids: options.ids },
+        { requireTarget: false, allowMissingIds: true }
+      )
+      const targetSet = new Set(targetIds)
+      const filtered = (this.danmakus as DanmakuItem[]).filter((item) => targetSet.has(item.id))
       const offset = Number.isFinite(options.offset) ? Math.max(0, Math.trunc(options.offset as number)) : 0
       const slice = options.limit === undefined
         ? filtered.slice(offset)
@@ -1484,6 +1660,781 @@ export const useEditorStore = defineStore('editor', {
         exportedCount: items.length,
         ids: items.map((item: DanmakuItem) => item.id)
       }
+    },
+
+    async runPreflightForMcp(options: {
+      exportXmlAsRatio?: boolean
+      exportXmlDurationOffsetEnabled?: boolean
+      allowNegativeValues?: boolean
+      densityWarningThreshold?: number
+      outputPath?: string
+    } = {}) {
+      const effectiveOptions = {
+        screenWidth: this.screenWidth,
+        screenHeight: this.screenHeight,
+        exportXmlAsRatio: typeof options.exportXmlAsRatio === 'boolean' ? options.exportXmlAsRatio : this.exportXmlAsRatio,
+        exportXmlDurationOffsetEnabled: typeof options.exportXmlDurationOffsetEnabled === 'boolean'
+          ? options.exportXmlDurationOffsetEnabled
+          : this.exportXmlDurationOffsetEnabled,
+        allowNegativeValues: typeof options.allowNegativeValues === 'boolean'
+          ? options.allowNegativeValues
+          : this.allowNegativeValues,
+        densityWarningThreshold: typeof options.densityWarningThreshold === 'number' && Number.isFinite(options.densityWarningThreshold)
+          ? Math.max(1, Math.round(options.densityWarningThreshold))
+          : 100,
+        mediaDurationMs: this.getCachedMediaDurationMs()
+      }
+      const report = runPreflightCheck(this.danmakus, effectiveOptions)
+      if (options.outputPath) {
+        const byteSize = await writeMcpJsonFile(options.outputPath, {
+          effectiveOptions,
+          ...report
+        })
+        return {
+          ok: true,
+          outputPath: options.outputPath,
+          byteSize,
+          effectiveOptions,
+          totalDanmakus: report.totalDanmakus,
+          summary: report.summary,
+          density: {
+            timelineEndMs: report.density.timelineEndMs,
+            peakCount: report.density.peakCount,
+            peakTimeMs: report.density.peakTimeMs,
+            averageConcurrent: report.density.averageConcurrent,
+            threshold: report.density.threshold,
+            exceedsThreshold: report.density.exceedsThreshold,
+            topSpikes: report.density.topSpikes
+          },
+          fixableCounts: report.fixableCounts
+        }
+      }
+      return {
+        effectiveOptions,
+        totalDanmakus: report.totalDanmakus,
+        summary: report.summary,
+        issues: report.issues,
+        fontInventory: report.fontInventory,
+        density: {
+          timelineEndMs: report.density.timelineEndMs,
+          peakCount: report.density.peakCount,
+          peakTimeMs: report.density.peakTimeMs,
+          averageConcurrent: report.density.averageConcurrent,
+          threshold: report.density.threshold,
+          exceedsThreshold: report.density.exceedsThreshold,
+          topSpikes: report.density.topSpikes
+        },
+        fixableCounts: report.fixableCounts
+      }
+    },
+
+    async exportXmlForMcp(options: {
+      outputPath: string
+      asRatio?: boolean
+      durationOffsetEnabled?: boolean
+      allowNegativeValues?: boolean
+      strict?: boolean
+    }) {
+      const asRatio = typeof options.asRatio === 'boolean' ? options.asRatio : this.exportXmlAsRatio
+      const durationOffsetEnabled = typeof options.durationOffsetEnabled === 'boolean'
+        ? options.durationOffsetEnabled
+        : this.exportXmlDurationOffsetEnabled
+      const durationOffsetMs = durationOffsetEnabled ? 50 : 0
+      const allowNegativeValues = typeof options.allowNegativeValues === 'boolean'
+        ? options.allowNegativeValues
+        : this.allowNegativeValues
+
+      const preflight = runPreflightCheck(this.danmakus, {
+        screenWidth: this.screenWidth,
+        screenHeight: this.screenHeight,
+        exportXmlAsRatio: asRatio,
+        exportXmlDurationOffsetEnabled: durationOffsetEnabled,
+        allowNegativeValues,
+        densityWarningThreshold: 100,
+        mediaDurationMs: this.getCachedMediaDurationMs()
+      })
+
+      if (options.strict === true && preflight.summary.errorCount > 0) {
+        const errorIssues = preflight.issues
+          .filter((issue) => issue.severity === 'error')
+          .slice(0, 10)
+          .map((issue) => `${issue.ruleId}: ${issue.title}`)
+        return {
+          ok: false,
+          code: 'PREFLIGHT_FAILED',
+          message: `严格合规模式拦截 XML 导出：发现 ${preflight.summary.errorCount} 项错误（${errorIssues.join('；')}）`,
+          appliedOptions: { asRatio, durationOffsetEnabled, durationOffsetMs, allowNegativeValues },
+          preflight: preflight.summary
+        }
+      }
+
+      const xml = toXML(this.danmakus, {
+        useRatioPosition: asRatio,
+        screenWidth: this.screenWidth,
+        screenHeight: this.screenHeight,
+        durationOffsetMs
+      })
+      const byteSize = await writeMcpTextFile(options.outputPath, xml)
+      const warnings = preflight.issues
+        .filter((issue) => issue.severity === 'error' || issue.severity === 'warning')
+        .slice(0, 8)
+        .map((issue) => `[${issue.severity}] ${issue.title}`)
+      useNoticeStore().log(`[MCP] 已导出 XML 到 ${options.outputPath}（${this.danmakus.length} 条）`, 'success')
+      return {
+        ok: true,
+        outputPath: options.outputPath,
+        byteSize,
+        danmakuCount: this.danmakus.length,
+        appliedOptions: { asRatio, durationOffsetEnabled, durationOffsetMs, allowNegativeValues },
+        preflight: preflight.summary,
+        ...(warnings.length > 0 ? { warnings } : {})
+      }
+    },
+
+    async exportBasForMcp(options: BasExportOptions & {
+      outputPath: string
+      select?: string
+      ids?: string[]
+    }) {
+      const targetIds = this.resolveMcpTargetIds(
+        { select: options.select, ids: options.ids },
+        { requireTarget: false, allowMissingIds: false }
+      )
+      const targetSet = new Set(targetIds)
+      const targetDanmakus = (this.danmakus as DanmakuItem[]).filter((item) => targetSet.has(item.id))
+      if (targetDanmakus.length === 0) {
+        throw new Error('没有可导出的弹幕')
+      }
+      const result = exportM7ToBas(targetDanmakus, {
+        screenWidth: this.screenWidth,
+        screenHeight: this.screenHeight,
+        coordinateMode: options.coordinateMode,
+        timeOrigin: options.timeOrigin,
+        format: options.format,
+        mergeChains: options.mergeChains,
+        seamToleranceMs: options.seamToleranceMs,
+        positionTolerancePx: options.positionTolerancePx,
+        includeComments: options.includeComments,
+        splitScenes: options.splitScenes,
+        sceneGapThresholdMs: options.sceneGapThresholdMs,
+        maxSceneBytes: options.maxSceneBytes
+      })
+      const byteSize = await writeMcpTextFile(options.outputPath, result.output)
+      useNoticeStore().log(`[MCP] 已导出 BAS 到 ${options.outputPath}（${result.stats.exportedSourceCount} 条源弹幕 → ${result.stats.basObjectCount} 个 BAS 对象）`, 'success')
+      return {
+        ok: true,
+        outputPath: options.outputPath,
+        byteSize,
+        format: options.format ?? 'bas',
+        stats: result.stats,
+        diagnostics: result.diagnostics
+      }
+    },
+
+    async importSubtitlesForMcp(options: {
+      filePath?: string
+      content?: string
+      format?: SubtitleFormatInput
+      mode?: 'merge' | 'replace'
+      positionMode?: SubtitlePositionMode
+      defaultFont?: string
+      defaultSize?: number
+      defaultColor?: string
+      defaultStroke?: boolean
+      scaleFromSourceResolution?: boolean
+      overrideSourceStyle?: boolean
+      timeOffsetMs?: number
+      alignEarliestToMs?: number
+      splitMultiline?: boolean
+      lrcDefaultDurationMs?: number
+      lrcMaxDurationMs?: number
+      lrcKaraokeMode?: LrcKaraokeMode
+    }) {
+      const format: SubtitleFormatInput = options.format ?? 'auto'
+      const parseOpts = {
+        ...(options.lrcDefaultDurationMs !== undefined ? { lrcDefaultDurationMs: options.lrcDefaultDurationMs } : {}),
+        ...(options.lrcMaxDurationMs !== undefined ? { lrcMaxDurationMs: options.lrcMaxDurationMs } : {}),
+        ...(options.lrcKaraokeMode !== undefined ? { lrcKaraokeMode: options.lrcKaraokeMode } : {})
+      }
+
+      let parsed
+      if (typeof options.filePath === 'string' && options.filePath.trim()) {
+        const bytes = await readMcpFileBytes(options.filePath)
+        const fileName = options.filePath.split(/[\\/]/).pop() || ''
+        parsed = parseSubtitleBytes(bytes, fileName, format, parseOpts)
+      } else if (typeof options.content === 'string') {
+        parsed = parseSubtitleText(options.content, format, '', parseOpts)
+      } else {
+        throw new Error('请传入 filePath 或 content')
+      }
+
+      if (parsed.cues.length === 0) {
+        throw new Error('未能从字幕/工程内容中解析出任何有效条目')
+      }
+
+      const defaultPosMode: SubtitlePositionMode = options.positionMode
+        ?? (parsed.metadata.hasSourceCoords ? 'preserve-source' : 'bottom-center')
+      const converted = convertSubtitleCuesToDanmakus(parsed, {
+        screenWidth: this.screenWidth,
+        screenHeight: this.screenHeight,
+        defaultFont: options.defaultFont || 'Microsoft YaHei',
+        defaultSize: options.defaultSize ?? 36,
+        defaultColor: options.defaultColor || '#FFFFFF',
+        defaultStroke: options.defaultStroke ?? true,
+        positionMode: defaultPosMode,
+        scaleFromSourceResolution: options.scaleFromSourceResolution ?? true,
+        overrideSourceStyle: options.overrideSourceStyle ?? false,
+        timeOffsetMs: options.timeOffsetMs ?? 0,
+        ...(options.alignEarliestToMs !== undefined ? { alignEarliestToMs: options.alignEarliestToMs } : {}),
+        splitMultiline: options.splitMultiline ?? false,
+        allowNegativeCoords: this.allowNegativeValues
+      })
+
+      if (converted.danmakus.length === 0) {
+        throw new Error('转换后没有可导入的弹幕条目')
+      }
+
+      const mode = options.mode === 'replace' ? 'replace' : 'merge'
+      const imported = await this.importSubtitleDanmakus(converted.danmakus, {
+        mode,
+        historyLabel: `MCP ${mode === 'replace' ? '替换' : ''}导入 ${parsed.format.toUpperCase()} (${converted.danmakus.length}条)`,
+        selectCreated: false
+      })
+      const warnings = [...parsed.warnings, ...converted.warnings]
+      useNoticeStore().log(`[MCP] 已导入 ${parsed.format.toUpperCase()}（${imported.count} 条弹幕，模式：${mode}）`, 'success')
+      return {
+        ok: true,
+        format: parsed.format,
+        ...(parsed.encoding ? { encoding: parsed.encoding } : {}),
+        mode,
+        createdCount: imported.count,
+        createdIds: imported.createdIds,
+        minStartTime: converted.minStartTime,
+        maxEndTime: converted.maxEndTime,
+        metadata: parsed.metadata,
+        ...(warnings.length > 0 ? { warnings } : {})
+      }
+    },
+
+    async jumpToHistorySnapshotForMcp(options: { snapshotId?: string; index?: number }) {
+      return withEditorOperationLock(async () => {
+        this._flushPendingHistoryTimers()
+        const snapshots = historyManager.listSnapshots()
+        if (snapshots.length === 0) {
+          throw new Error('当前没有可跳转的历史快照')
+        }
+        let targetIndex: number
+        if (typeof options.index === 'number') {
+          if (!Number.isInteger(options.index) || options.index < 0 || options.index >= snapshots.length) {
+            throw new Error(`历史快照索引超出范围（有效范围 0..${snapshots.length - 1}）`)
+          }
+          targetIndex = options.index
+        } else if (typeof options.snapshotId === 'string' && options.snapshotId.trim()) {
+          const matched = snapshots.find((snap) => snap.snapshotId === options.snapshotId!.trim())
+          if (!matched) {
+            throw new Error(`未找到历史快照：${options.snapshotId}`)
+          }
+          targetIndex = matched.index
+        } else {
+          throw new Error('请在 snapshotId 和 index 中二选一')
+        }
+
+        const prevHumanSelection = [...this.selectedIds]
+        const before = new Map<string, string>(
+          (this.danmakus as DanmakuItem[]).map((item) => [item.id, JSON.stringify(item)] as [string, string])
+        )
+        const jumped = historyManager.jumpToIndex(targetIndex)
+        if (!jumped) {
+          throw new Error('无法跳转到目标历史快照')
+        }
+        this.danmakus = jumped.danmakus
+        this.markDanmakusDirty()
+        const validIds = new Set<string>((this.danmakus as DanmakuItem[]).map((item) => item.id))
+        this.selectedIds = prevHumanSelection.filter((id) => validIds.has(id))
+        this.pruneDanmakuGroups()
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('danmaku-update-buffer', { detail: { time: this.currentTime } }))
+        }
+        const after = new Map<string, string>(
+          (this.danmakus as DanmakuItem[]).map((item) => [item.id, JSON.stringify(item)] as [string, string])
+        )
+        const changedIds = [...new Set([...before.keys(), ...after.keys()])].filter((id) => before.get(id) !== after.get(id))
+        const createdIds = [...after.keys()].filter((id) => !before.has(id))
+        useNoticeStore().log(`[MCP] 已跳转至历史快照 #${targetIndex} (${jumped.snapshotId})`, 'info')
+        return {
+          ok: true,
+          snapshotId: jumped.snapshotId,
+          index: targetIndex,
+          danmakuCount: this.danmakus.length,
+          changedIds,
+          createdIds
+        }
+      })
+    },
+
+    async manageGroupsForMcp(options: {
+      operations?: Array<
+        | { op: 'create'; name?: string; color?: string; select?: string; ids?: string[] }
+        | { op: 'ungroup'; select?: string; ids?: string[] }
+        | { op: 'rename'; groupId: string; name: string }
+        | { op: 'setColor'; groupId: string; color: string }
+        | { op: 'dissolve'; groupId: string }
+      >
+      outputPath?: string
+    } = {}) {
+      return withEditorOperationLock(async () => {
+        const ops = options.operations
+        const validIds = new Set<string>((this.danmakus as DanmakuItem[]).map((d) => d.id))
+        let draftGroups: DanmakuGroup[] = this.danmakuGroups.map((g: DanmakuGroup) => ({
+          ...g,
+          danmakuIds: [...g.danmakuIds]
+        }))
+        const results: Array<Record<string, unknown>> = []
+
+        if (Array.isArray(ops) && ops.length > 0) {
+          const resolveAgainstDraft = (target: { select?: string; ids?: string[] }): string[] => {
+            const hasSelect = typeof target.select === 'string' && target.select.trim().length > 0
+            const hasIds = target.ids !== undefined
+            if (hasSelect && hasIds) throw new Error('select 与 ids 不能同时传入')
+            if (hasIds) {
+              const unique = [...new Set(target.ids!.map((id) => id.trim()).filter(Boolean))]
+              const missing = unique.filter((id) => !validIds.has(id))
+              if (missing.length > 0) {
+                throw new Error(`指定的部分弹幕不存在（${missing.slice(0, 5).join(', ')}）`)
+              }
+              return unique
+            }
+            if (hasSelect) {
+              const matches = parseSelectionCommand(target.select!, {
+                groups: draftGroups,
+                trackSettings: this.trackSettings
+              })
+              const uiSelecting = new Set<string>(this.selectedIds)
+              return (this.danmakus as DanmakuItem[])
+                .filter((item) => matches(item, uiSelecting))
+                .map((item) => item.id)
+            }
+            throw new Error('请通过 select 或 ids 指定弹幕')
+          }
+
+          for (let i = 0; i < ops.length; i += 1) {
+            const op = ops[i]
+            if (op.op === 'create') {
+              const memberIds = resolveAgainstDraft({ select: op.select, ids: op.ids })
+              const created = createGroupFromSelection(draftGroups, memberIds, validIds, op.name)
+              if (!created.createdGroup) {
+                throw new Error(`第 ${i + 1} 项 create 失败：${created.error || '至少需要 2 条弹幕才能创建编组'}`)
+              }
+              draftGroups = created.groups
+              if (typeof op.color === 'string' && op.color.trim()) {
+                const normalized = normalizeColor(op.color)
+                if (!normalized) throw new Error(`第 ${i + 1} 项 create 的颜色格式无效：${op.color}`)
+                draftGroups = draftGroups.map((g) => (
+                  g.id === created.createdGroup!.id ? { ...g, color: normalized } : g
+                ))
+              }
+              const finalGroup = draftGroups.find((g) => g.id === created.createdGroup!.id)!
+              results.push({ op: 'create', groupId: finalGroup.id, name: finalGroup.name, color: finalGroup.color, count: finalGroup.danmakuIds.length })
+            } else if (op.op === 'ungroup') {
+              const memberIds = resolveAgainstDraft({ select: op.select, ids: op.ids })
+              const ungrouped = ungroupSelectedIds(draftGroups, memberIds)
+              draftGroups = ungrouped.groups
+              results.push({
+                op: 'ungroup',
+                removedMembersCount: ungrouped.removedMembersCount,
+                dissolvedGroupsCount: ungrouped.dissolvedGroupsCount
+              })
+            } else if (op.op === 'rename') {
+              const idx = draftGroups.findIndex((g) => g.id === op.groupId)
+              if (idx < 0) throw new Error(`第 ${i + 1} 项 rename 失败：未找到编组 ${op.groupId}`)
+              const trimmed = op.name.trim().slice(0, 64)
+              if (!trimmed) throw new Error(`第 ${i + 1} 项 rename 失败：编组名称不能为空`)
+              draftGroups[idx] = { ...draftGroups[idx], name: trimmed }
+              results.push({ op: 'rename', groupId: op.groupId, name: trimmed })
+            } else if (op.op === 'setColor') {
+              const idx = draftGroups.findIndex((g) => g.id === op.groupId)
+              if (idx < 0) throw new Error(`第 ${i + 1} 项 setColor 失败：未找到编组 ${op.groupId}`)
+              const normalized = normalizeColor(op.color)
+              if (!normalized) throw new Error(`第 ${i + 1} 项 setColor 失败：颜色格式无效（${op.color}）`)
+              draftGroups[idx] = { ...draftGroups[idx], color: normalized }
+              results.push({ op: 'setColor', groupId: op.groupId, color: normalized })
+            } else if (op.op === 'dissolve') {
+              const idx = draftGroups.findIndex((g) => g.id === op.groupId)
+              if (idx < 0) throw new Error(`第 ${i + 1} 项 dissolve 失败：未找到编组 ${op.groupId}`)
+              draftGroups = draftGroups.filter((g) => g.id !== op.groupId)
+              results.push({ op: 'dissolve', groupId: op.groupId })
+            }
+          }
+
+          this.danmakuGroups = draftGroups
+          this.groupsRevision += 1
+          useNoticeStore().log(`[MCP] 已批量执行 ${ops.length} 项编组操作（当前共 ${draftGroups.length} 个编组）`, 'success')
+        }
+
+        if (options.outputPath) {
+          await writeMcpJsonFile(options.outputPath, {
+            groupsCount: draftGroups.length,
+            groups: draftGroups
+          })
+          return {
+            ok: true,
+            outputPath: options.outputPath,
+            appliedCount: results.length,
+            ...(results.length > 0 ? { results } : {}),
+            groupsCount: draftGroups.length
+          }
+        }
+        return {
+          ok: true,
+          ...(results.length > 0 ? { appliedCount: results.length, results } : {}),
+          groupsCount: draftGroups.length,
+          groups: draftGroups
+        }
+      })
+    },
+
+    async manageTracksForMcp(options: {
+      operations?: Array<
+        | { op: 'set'; layer?: number; layers?: number[]; name?: string | null; color?: string | null; locked?: boolean; hidden?: boolean; solo?: boolean }
+        | { op: 'clear'; layers?: number[] }
+        | { op: 'resetHidden' }
+        | { op: 'resetSolo' }
+        | { op: 'resetLocked' }
+        | { op: 'resetVisibility' }
+      >
+    } = {}) {
+      return withEditorOperationLock(async () => {
+        const ops = options.operations
+        const draftSettings: TrackSettingsMap = {}
+        for (const [k, v] of Object.entries(this.trackSettings)) {
+          if (v) draftSettings[Number(k)] = { ...v }
+        }
+        let appliedCount = 0
+
+        if (Array.isArray(ops) && ops.length > 0) {
+          for (let i = 0; i < ops.length; i += 1) {
+            const op = ops[i]
+            if (op.op === 'set') {
+              const targetLayers: number[] = []
+              if (typeof op.layer === 'number') targetLayers.push(op.layer)
+              if (Array.isArray(op.layers)) targetLayers.push(...op.layers)
+              const uniqueLayers = [...new Set(targetLayers)]
+              if (uniqueLayers.length === 0) {
+                throw new Error(`第 ${i + 1} 项 set 缺少有效的 layer 或 layers`)
+              }
+              if (op.color !== undefined && op.color !== null && op.color.trim() !== '' && !normalizeColor(op.color)) {
+                throw new Error(`第 ${i + 1} 项 set 的颜色格式无效：${op.color}`)
+              }
+              for (const layer of uniqueLayers) {
+                if (!Number.isInteger(layer) || layer < 0) {
+                  throw new Error(`第 ${i + 1} 项 set 包含无效轨道号：${layer}`)
+                }
+                const prev = draftSettings[layer] ? { ...draftSettings[layer] } : {}
+                const next: TrackMeta = { ...prev }
+                if (op.name !== undefined) next.name = op.name === null ? '' : op.name
+                if (op.color !== undefined) next.color = op.color === null ? '' : op.color
+                if (op.locked !== undefined) next.locked = op.locked
+                if (op.hidden !== undefined) next.hidden = op.hidden
+                if (op.solo !== undefined) next.solo = op.solo
+                const cleaned = cleanTrackMeta(next)
+                if (cleaned) draftSettings[layer] = cleaned
+                else delete draftSettings[layer]
+              }
+              appliedCount += 1
+            } else if (op.op === 'clear') {
+              if (Array.isArray(op.layers) && op.layers.length > 0) {
+                for (const layer of op.layers) {
+                  delete draftSettings[layer]
+                }
+              } else {
+                for (const key of Object.keys(draftSettings)) {
+                  delete draftSettings[Number(key)]
+                }
+              }
+              appliedCount += 1
+            } else if (op.op === 'resetHidden' || op.op === 'resetSolo' || op.op === 'resetLocked' || op.op === 'resetVisibility') {
+              for (const key of Object.keys(draftSettings)) {
+                const layer = Number(key)
+                const prev = draftSettings[layer]
+                if (!prev) continue
+                const next: TrackMeta = { ...prev }
+                if (op.op === 'resetHidden' || op.op === 'resetVisibility') next.hidden = false
+                if (op.op === 'resetSolo' || op.op === 'resetVisibility') next.solo = false
+                if (op.op === 'resetLocked') next.locked = false
+                const cleaned = cleanTrackMeta(next)
+                if (cleaned) draftSettings[layer] = cleaned
+                else delete draftSettings[layer]
+              }
+              appliedCount += 1
+            }
+          }
+
+          this.trackSettings = draftSettings
+          this.trackSettingsRevision += 1
+          useNoticeStore().log(`[MCP] 已批量执行 ${appliedCount} 项轨道配置操作`, 'success')
+        }
+
+        const usedLayerSet = new Set<number>()
+        for (const item of this.danmakus as DanmakuItem[]) {
+          if (Number.isFinite(item.layer) && item.layer >= 0) {
+            usedLayerSet.add(Math.trunc(item.layer))
+          }
+        }
+        const tracks = Object.keys(draftSettings)
+          .map((k) => Number(k))
+          .sort((a, b) => a - b)
+          .map((layer) => ({
+            layer,
+            displayName: getTrackDisplayName(layer, draftSettings),
+            ...draftSettings[layer]
+          }))
+        return {
+          ok: true,
+          ...(appliedCount > 0 ? { appliedCount } : {}),
+          tracks,
+          hasAnyHidden: hasAnyHiddenTrack(draftSettings),
+          hasAnySolo: hasAnySoloTrack(draftSettings),
+          hasAnyLocked: hasAnyLockedTrack(draftSettings),
+          usedLayersCount: usedLayerSet.size,
+          maxUsedLayer: usedLayerSet.size > 0 ? Math.max(...usedLayerSet) : -1
+        }
+      })
+    },
+
+    async manageMarkersForMcp(options: {
+      operations?: Array<
+        | { op: 'add'; time: number; label?: string; color?: string }
+        | { op: 'update'; id: string; time?: number; label?: string; color?: string }
+        | { op: 'remove'; ids: string[] }
+        | { op: 'clear' }
+        | { op: 'replaceAll'; markers: Array<{ time: number; label?: string; color?: string }> }
+      >
+      outputPath?: string
+    } = {}) {
+      return withEditorOperationLock(async () => {
+        const ops = options.operations
+        let draftMarkers: TimelineMarker[] = this.timelineMarkers.map((m: TimelineMarker) => ({ ...m }))
+        let appliedCount = 0
+
+        const allocMarkerId = (): string => {
+          const used = new Set(draftMarkers.map((m) => m.id))
+          let seq = draftMarkers.length + 1
+          while (used.has(`marker_${seq}`)) seq += 1
+          return `marker_${seq}`
+        }
+
+        if (Array.isArray(ops) && ops.length > 0) {
+          for (let i = 0; i < ops.length; i += 1) {
+            const op = ops[i]
+            if (op.op === 'add') {
+              const id = allocMarkerId()
+              const marker: TimelineMarker = {
+                id,
+                time: Math.max(0, Math.round(op.time)),
+                label: op.label === undefined ? `M${draftMarkers.length + 1}` : sanitizeMarkerLabel(op.label),
+                color: sanitizeMarkerColor(op.color, DEFAULT_MARKER_COLOR)
+              }
+              draftMarkers.push(marker)
+              appliedCount += 1
+            } else if (op.op === 'update') {
+              const idx = draftMarkers.findIndex((m) => m.id === op.id)
+              if (idx < 0) throw new Error(`第 ${i + 1} 项 update 失败：未找到标记 ${op.id}`)
+              const cur = draftMarkers[idx]
+              draftMarkers[idx] = {
+                id: cur.id,
+                time: typeof op.time === 'number' && Number.isFinite(op.time) ? Math.max(0, Math.round(op.time)) : cur.time,
+                label: op.label !== undefined ? sanitizeMarkerLabel(op.label) : cur.label,
+                color: op.color !== undefined ? sanitizeMarkerColor(op.color, cur.color) : cur.color
+              }
+              appliedCount += 1
+            } else if (op.op === 'remove') {
+              const removeSet = new Set(op.ids)
+              draftMarkers = draftMarkers.filter((m) => !removeSet.has(m.id))
+              appliedCount += 1
+            } else if (op.op === 'clear') {
+              draftMarkers = []
+              appliedCount += 1
+            } else if (op.op === 'replaceAll') {
+              draftMarkers = []
+              for (const entry of op.markers) {
+                const id = allocMarkerId()
+                draftMarkers.push({
+                  id,
+                  time: Math.max(0, Math.round(entry.time)),
+                  label: entry.label === undefined ? `M${draftMarkers.length + 1}` : sanitizeMarkerLabel(entry.label),
+                  color: sanitizeMarkerColor(entry.color, DEFAULT_MARKER_COLOR)
+                })
+              }
+              appliedCount += 1
+            }
+          }
+
+          draftMarkers = sortTimelineMarkers(draftMarkers)
+          this.timelineMarkers = draftMarkers
+          useNoticeStore().log(`[MCP] 已批量执行 ${appliedCount} 项时间轴标记操作（当前共 ${draftMarkers.length} 个标记）`, 'success')
+        }
+
+        if (options.outputPath) {
+          await writeMcpJsonFile(options.outputPath, {
+            count: draftMarkers.length,
+            markers: draftMarkers
+          })
+          return {
+            ok: true,
+            outputPath: options.outputPath,
+            ...(appliedCount > 0 ? { appliedCount } : {}),
+            count: draftMarkers.length
+          }
+        }
+        return {
+          ok: true,
+          ...(appliedCount > 0 ? { appliedCount } : {}),
+          count: draftMarkers.length,
+          markers: draftMarkers
+        }
+      })
+    },
+
+    async manageBpmForMcp(options: {
+      operations?: Array<
+        | { op: 'setConfig'; enabled?: boolean; snapEnabled?: boolean }
+        | { op: 'add'; timeMs: number; bpm: number; beatsPerBar?: number; subdivisions?: BeatSubdivision; label?: string }
+        | { op: 'update'; id: string; timeMs?: number; bpm?: number; beatsPerBar?: number; subdivisions?: BeatSubdivision; label?: string | null }
+        | { op: 'remove'; ids: string[] }
+        | { op: 'replaceSegments'; segments: Array<{ timeMs: number; bpm: number; beatsPerBar?: number; subdivisions?: BeatSubdivision; label?: string }> }
+      >
+      queryBeats?: {
+        startMs: number
+        endMs: number
+        level?: BeatGridLineKind
+        maxCount?: number
+      }
+      outputPath?: string
+    } = {}) {
+      return withEditorOperationLock(async () => {
+        const ops = options.operations
+        let draftEnabled = this.timelineBpm.enabled
+        let draftSnapEnabled = this.timelineBpm.snapEnabled
+        let draftSegments: TimelineBpmSegment[] = this.timelineBpm.segments.map((seg: TimelineBpmSegment) => ({ ...seg }))
+        let appliedCount = 0
+
+        const allocSegId = (): string => {
+          const used = new Set(draftSegments.map((s) => s.id))
+          let seq = draftSegments.length + 1
+          while (used.has(`bpm_${seq}`)) seq += 1
+          return `bpm_${seq}`
+        }
+
+        if (Array.isArray(ops) && ops.length > 0) {
+          for (let i = 0; i < ops.length; i += 1) {
+            const op = ops[i]
+            if (op.op === 'setConfig') {
+              if (typeof op.enabled === 'boolean') draftEnabled = op.enabled
+              if (typeof op.snapEnabled === 'boolean') draftSnapEnabled = op.snapEnabled
+              appliedCount += 1
+            } else if (op.op === 'add') {
+              const safeTime = clampBpmOffsetMs(op.timeMs, 0)
+              const base = getBpmSegmentAtTime(
+                sanitizeTimelineBpm({ enabled: draftEnabled, snapEnabled: draftSnapEnabled, segments: draftSegments }),
+                safeTime
+              ).segment
+              const label = sanitizeBpmSegmentLabel(op.label)
+              const nextSeg: TimelineBpmSegment = {
+                id: allocSegId(),
+                timeMs: safeTime,
+                bpm: clampBpmValue(op.bpm, base.bpm),
+                beatsPerBar: op.beatsPerBar !== undefined ? clampBeatsPerBar(op.beatsPerBar, base.beatsPerBar) : base.beatsPerBar,
+                subdivisions: op.subdivisions !== undefined ? normalizeBeatSubdivision(op.subdivisions, base.subdivisions) : base.subdivisions,
+                ...(label ? { label } : {})
+              }
+              draftSegments = sanitizeBpmSegments([...draftSegments, nextSeg])
+              appliedCount += 1
+            } else if (op.op === 'update') {
+              const idx = draftSegments.findIndex((s) => s.id === op.id)
+              if (idx < 0) throw new Error(`第 ${i + 1} 项 update 失败：未找到 BPM 分段 ${op.id}`)
+              const cur = draftSegments[idx]
+              const nextLabel = op.label === undefined
+                ? cur.label
+                : op.label === null
+                  ? undefined
+                  : sanitizeBpmSegmentLabel(op.label)
+              draftSegments[idx] = {
+                id: cur.id,
+                timeMs: op.timeMs !== undefined ? clampBpmOffsetMs(op.timeMs, cur.timeMs) : cur.timeMs,
+                bpm: op.bpm !== undefined ? clampBpmValue(op.bpm, cur.bpm) : cur.bpm,
+                beatsPerBar: op.beatsPerBar !== undefined ? clampBeatsPerBar(op.beatsPerBar, cur.beatsPerBar) : cur.beatsPerBar,
+                subdivisions: op.subdivisions !== undefined ? normalizeBeatSubdivision(op.subdivisions, cur.subdivisions) : cur.subdivisions,
+                ...(nextLabel ? { label: nextLabel } : {})
+              }
+              draftSegments = sanitizeBpmSegments(draftSegments)
+              appliedCount += 1
+            } else if (op.op === 'remove') {
+              const removeSet = new Set(op.ids)
+              const kept = draftSegments.filter((s) => !removeSet.has(s.id))
+              if (kept.length === 0) {
+                throw new Error(`第 ${i + 1} 项 remove 失败：至少需要保留 1 个基础 BPM 分段`)
+              }
+              draftSegments = sanitizeBpmSegments(kept)
+              appliedCount += 1
+            } else if (op.op === 'replaceSegments') {
+              if (!Array.isArray(op.segments) || op.segments.length === 0) {
+                throw new Error(`第 ${i + 1} 项 replaceSegments 失败：segments 至少需包含 1 个分段`)
+              }
+              draftSegments = sanitizeBpmSegments(op.segments)
+              appliedCount += 1
+            }
+          }
+
+          this.timelineBpm = sanitizeTimelineBpm({
+            enabled: draftEnabled,
+            snapEnabled: draftSnapEnabled,
+            segments: draftSegments
+          })
+          useNoticeStore().log(`[MCP] 已批量执行 ${appliedCount} 项 BPM 分段操作（当前共 ${this.timelineBpm.segments.length} 段）`, 'success')
+        }
+
+        const currentBpm = this.timelineBpm
+        const beatQuery = options.queryBeats
+          ? queryBeatGridTimes(currentBpm, options.queryBeats)
+          : null
+
+        const payload = {
+          enabled: currentBpm.enabled,
+          snapEnabled: currentBpm.snapEnabled,
+          segmentCount: currentBpm.segments.length,
+          segments: currentBpm.segments.map((seg: TimelineBpmSegment) => ({
+            id: seg.id,
+            timeMs: seg.timeMs,
+            bpm: seg.bpm,
+            beatsPerBar: seg.beatsPerBar,
+            subdivisions: seg.subdivisions,
+            ...(seg.label ? { label: seg.label } : {})
+          })),
+          ...(beatQuery ? {
+            beatsCount: beatQuery.beats.length,
+            beatsTruncated: beatQuery.truncated,
+            beats: beatQuery.beats
+          } : {})
+        }
+
+        if (options.outputPath) {
+          await writeMcpJsonFile(options.outputPath, payload)
+          return {
+            ok: true,
+            outputPath: options.outputPath,
+            ...(appliedCount > 0 ? { appliedCount } : {}),
+            enabled: payload.enabled,
+            snapEnabled: payload.snapEnabled,
+            segmentCount: payload.segmentCount,
+            ...(beatQuery ? { beatsCount: beatQuery.beats.length, beatsTruncated: beatQuery.truncated } : {})
+          }
+        }
+        return {
+          ok: true,
+          ...(appliedCount > 0 ? { appliedCount } : {}),
+          ...payload
+        }
+      })
     },
 
     async exportMcpHistorySnapshotToFile(
@@ -3433,7 +4384,15 @@ export const useEditorStore = defineStore('editor', {
             offsetMs: this.timelineBpm.offsetMs,
             beatsPerBar: this.timelineBpm.beatsPerBar,
             subdivisions: this.timelineBpm.subdivisions,
-            snapEnabled: this.timelineBpm.snapEnabled
+            snapEnabled: this.timelineBpm.snapEnabled,
+            segments: this.timelineBpm.segments.map((seg: TimelineBpmSegment) => ({
+              id: seg.id,
+              timeMs: seg.timeMs,
+              bpm: seg.bpm,
+              beatsPerBar: seg.beatsPerBar,
+              subdivisions: seg.subdivisions,
+              ...(seg.label ? { label: seg.label } : {})
+            }))
           },
           loopRange: {
             enabled: this.timelineLoop.enabled,
@@ -3637,10 +4596,99 @@ export const useEditorStore = defineStore('editor', {
     },
 
     setTimelineBpm(patch: Partial<TimelineBpmConfig>) {
+      let nextSegments = this.timelineBpm.segments.map((seg: TimelineBpmSegment) => ({ ...seg }))
+      if (Array.isArray(patch.segments) && patch.segments.length > 0) {
+        nextSegments = patch.segments.map((seg) => ({ ...seg }))
+      } else if (
+        patch.bpm !== undefined ||
+        patch.offsetMs !== undefined ||
+        patch.beatsPerBar !== undefined ||
+        patch.subdivisions !== undefined
+      ) {
+        const first = nextSegments[0] ?? {
+          id: 'bpm_1',
+          timeMs: this.timelineBpm.offsetMs,
+          bpm: this.timelineBpm.bpm,
+          beatsPerBar: this.timelineBpm.beatsPerBar,
+          subdivisions: this.timelineBpm.subdivisions
+        }
+        nextSegments[0] = {
+          ...first,
+          ...(patch.bpm !== undefined ? { bpm: clampBpmValue(patch.bpm, first.bpm) } : {}),
+          ...(patch.offsetMs !== undefined ? { timeMs: clampBpmOffsetMs(patch.offsetMs, first.timeMs) } : {}),
+          ...(patch.beatsPerBar !== undefined ? { beatsPerBar: clampBeatsPerBar(patch.beatsPerBar, first.beatsPerBar) } : {}),
+          ...(patch.subdivisions !== undefined ? { subdivisions: normalizeBeatSubdivision(patch.subdivisions, first.subdivisions) } : {})
+        }
+      }
       this.timelineBpm = sanitizeTimelineBpm({
         ...this.timelineBpm,
-        ...patch
+        ...patch,
+        segments: nextSegments
       })
+    },
+
+    addTimelineBpmSegment(input?: Partial<Omit<TimelineBpmSegment, 'id'>>): TimelineBpmSegment {
+      const targetTime = input?.timeMs !== undefined
+        ? clampBpmOffsetMs(input.timeMs, 0)
+        : Math.max(0, Math.round(Number.isFinite(this.currentTime) ? this.currentTime : 0))
+      const active = getBpmSegmentAtTime(this.timelineBpm, targetTime).segment
+      const used = new Set(this.timelineBpm.segments.map((s: TimelineBpmSegment) => s.id))
+      let seq = this.timelineBpm.segments.length + 1
+      while (used.has(`bpm_${seq}`)) seq += 1
+      const id = `bpm_${seq}`
+      const label = sanitizeBpmSegmentLabel(input?.label)
+      const created: TimelineBpmSegment = {
+        id,
+        timeMs: targetTime,
+        bpm: input?.bpm !== undefined ? clampBpmValue(input.bpm, active.bpm) : active.bpm,
+        beatsPerBar: input?.beatsPerBar !== undefined ? clampBeatsPerBar(input.beatsPerBar, active.beatsPerBar) : active.beatsPerBar,
+        subdivisions: input?.subdivisions !== undefined ? normalizeBeatSubdivision(input.subdivisions, active.subdivisions) : active.subdivisions,
+        ...(label ? { label } : {})
+      }
+      this.timelineBpm = sanitizeTimelineBpm({
+        ...this.timelineBpm,
+        segments: [...this.timelineBpm.segments, created]
+      })
+      return this.timelineBpm.segments.find((s: TimelineBpmSegment) => s.timeMs === created.timeMs) ?? created
+    },
+
+    updateTimelineBpmSegment(
+      id: string,
+      patch: Partial<Omit<TimelineBpmSegment, 'id'>> & { label?: string | null }
+    ): TimelineBpmSegment | null {
+      const idx = this.timelineBpm.segments.findIndex((s: TimelineBpmSegment) => s.id === id)
+      if (idx < 0) return null
+      const cur = this.timelineBpm.segments[idx]
+      const nextLabel = patch.label === undefined
+        ? cur.label
+        : patch.label === null
+          ? undefined
+          : sanitizeBpmSegmentLabel(patch.label)
+      const updated: TimelineBpmSegment = {
+        id: cur.id,
+        timeMs: patch.timeMs !== undefined ? clampBpmOffsetMs(patch.timeMs, cur.timeMs) : cur.timeMs,
+        bpm: patch.bpm !== undefined ? clampBpmValue(patch.bpm, cur.bpm) : cur.bpm,
+        beatsPerBar: patch.beatsPerBar !== undefined ? clampBeatsPerBar(patch.beatsPerBar, cur.beatsPerBar) : cur.beatsPerBar,
+        subdivisions: patch.subdivisions !== undefined ? normalizeBeatSubdivision(patch.subdivisions, cur.subdivisions) : cur.subdivisions,
+        ...(nextLabel ? { label: nextLabel } : {})
+      }
+      const nextList = this.timelineBpm.segments.map((s: TimelineBpmSegment, i: number) => (i === idx ? updated : s))
+      this.timelineBpm = sanitizeTimelineBpm({
+        ...this.timelineBpm,
+        segments: nextList
+      })
+      return this.timelineBpm.segments.find((s: TimelineBpmSegment) => s.id === id) ?? updated
+    },
+
+    removeTimelineBpmSegment(id: string): boolean {
+      if (this.timelineBpm.segments.length <= 1) return false
+      const kept = this.timelineBpm.segments.filter((s: TimelineBpmSegment) => s.id !== id)
+      if (kept.length === this.timelineBpm.segments.length || kept.length === 0) return false
+      this.timelineBpm = sanitizeTimelineBpm({
+        ...this.timelineBpm,
+        segments: kept
+      })
+      return true
     },
 
     toggleTimelineBpmGrid(): boolean {
@@ -4341,7 +5389,8 @@ export const useEditorStore = defineStore('editor', {
       drafts: DanmakuItem[],
       historyLabel = '插入弹幕',
       _immediate = false,
-      targetStartTime?: number
+      targetStartTime?: number,
+      selectCreated = true
     ): DanmakuItem[] {
       if (!Array.isArray(drafts) || drafts.length === 0) return []
       this._flushPendingHistoryTimers()
@@ -4379,14 +5428,16 @@ export const useEditorStore = defineStore('editor', {
       this.assignLayersForDanmakusSequentially(danmakusToAdd)
       this.danmakus.push(...danmakusToAdd)
       this.markDanmakusDirty()
-      this.selectedIds = danmakusToAdd.map((danmaku) => danmaku.id)
+      if (selectCreated) {
+        this.selectedIds = danmakusToAdd.map((danmaku) => danmaku.id)
+      }
       historyManager.recordSnapshot(this.danmakus, `${historyLabel}${danmakusToAdd.length}条`, true)
       return danmakusToAdd
     },
 
     async importSubtitleDanmakus(
       drafts: DanmakuItem[],
-      options: { mode: 'merge' | 'replace'; historyLabel?: string }
+      options: { mode: 'merge' | 'replace'; historyLabel?: string; selectCreated?: boolean }
     ): Promise<{ createdIds: string[]; count: number }> {
       return withEditorOperationLock(async () => {
         if (!Array.isArray(drafts) || drafts.length === 0) {
@@ -4448,7 +5499,11 @@ export const useEditorStore = defineStore('editor', {
         this.markDanmakusDirty()
         this.pruneDanmakuGroups()
         const createdIds = prepared.map((danmaku) => danmaku.id)
-        this.selectedIds = createdIds
+        if (options.selectCreated !== false) {
+          this.selectedIds = createdIds
+        } else if (options.mode === 'replace') {
+          this.selectedIds = []
+        }
         const label = options.historyLabel
           || (options.mode === 'replace'
             ? `替换导入字幕/工程(${prepared.length}条)`

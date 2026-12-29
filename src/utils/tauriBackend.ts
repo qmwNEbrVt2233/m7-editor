@@ -415,6 +415,18 @@ export async function writeMcpJsonFile(path: string, value: unknown): Promise<nu
   return invokeTauri<number>('write_mcp_json_file', { path, value })
 }
 
+export async function writeMcpTextFile(path: string, content: string): Promise<number> {
+  return invokeTauri<number>('write_mcp_text_file', { path, content })
+}
+
+export async function readMcpFileBytes(path: string): Promise<Uint8Array> {
+  const result = await invokeTauri<Uint8Array | ArrayBuffer | number[]>('read_mcp_file_bytes', { path })
+  if (result instanceof Uint8Array) return result
+  if (result instanceof ArrayBuffer) return new Uint8Array(result)
+  if (Array.isArray(result)) return new Uint8Array(result)
+  throw new Error('读取 MCP 文件字节失败：返回了无效数据')
+}
+
 export async function checkFolderProjectPath(parentDir: string, name: string): Promise<ProjectPathCheck> {
   return invokeTauri<ProjectPathCheck>('check_folder_project_path', { parentDir, name })
 }

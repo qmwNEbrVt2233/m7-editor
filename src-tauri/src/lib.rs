@@ -101,7 +101,9 @@ pub fn run() {
             mcp_bridge::complete_mcp_request,
             mcp_bridge::set_mcp_frontend_ready,
             mcp_bridge::read_mcp_json_file,
-            mcp_bridge::write_mcp_json_file
+            mcp_bridge::write_mcp_json_file,
+            mcp_bridge::write_mcp_text_file,
+            mcp_bridge::read_mcp_file_bytes
         ]);
 
     #[cfg(desktop)]

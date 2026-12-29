@@ -136,7 +136,17 @@ export function buildSettingsBaseline(
         state.timelineBpm.offsetMs,
         state.timelineBpm.beatsPerBar,
         state.timelineBpm.subdivisions,
-        Boolean(state.timelineBpm.snapEnabled)
+        Boolean(state.timelineBpm.snapEnabled),
+        Array.isArray(state.timelineBpm.segments)
+          ? state.timelineBpm.segments.map((seg) => [
+              seg.id,
+              seg.timeMs,
+              seg.bpm,
+              seg.beatsPerBar,
+              seg.subdivisions,
+              seg.label || ''
+            ])
+          : []
       ]
     : null
   const loop = state.timelineLoop

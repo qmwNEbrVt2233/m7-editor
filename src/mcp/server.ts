@@ -163,7 +163,13 @@ async function dispatchRpcToDescriptor(
         'content-type': 'application/json'
       },
       body: requestBody,
-      signal: AbortSignal.timeout(longBridgeMethods.has(method) ? 95_000 : 35_000)
+      signal: AbortSignal.timeout(
+        method === 'editor.captureFrame'
+          ? 125_000
+          : longBridgeMethods.has(method)
+            ? 95_000
+            : 35_000
+      )
     })
   } catch (error) {
     return isTimeoutError(error) ? { kind: 'timeout' } : { kind: 'refused' }
@@ -540,6 +546,59 @@ async function validateDanmakusJsonFile(jsonPath: string): Promise<string> {
 
 const emptyInput = z.strictObject({})
 const scopeInput = z.enum(['S', 'E', 'B']).describe('S 仅起始坐标，E 仅结束坐标，B 两端坐标')
+const idsParamInput = z.union([
+  z.string().trim().min(1, '弹幕 ID 列表不能为空'),
+  z.array(z.string().trim().min(1, '弹幕 ID 不能为空')).min(1).max(10_000)
+]).describe('弹幕 ID 列表，支持压缩范围字符串（如 "1~3,7,19"）或字符串数组；与 select、idsPath 互斥')
+const selectParamInput = z.string().trim().min(1, '筛选命令不能为空').max(16_000).describe(
+  '筛选命令（可省略 /s），支持 id/startTime/endTime/layer/text/font/size/color/stroke/easing/group/groupId/track/trackLocked/trackHidden/trackSolo/trackVisible、区间 ~、! 取反及 all/none/selecting；与 ids、idsPath 互斥'
+)
+const idsPathParamInput = z.string().trim().min(1, 'idsPath 不能为空').describe(
+  '本机 JSON 文件路径（读取 ID 范围字符串、ID 数组或含 ids/danmakus 的对象）；与 select、ids 互斥'
+)
+const allowNegativeParamInput = z.boolean().optional().describe(
+  '可选：本次操作是否允许负坐标/负值（不改变工程持久设置；省略时沿用工程当前 allowNegativeValues）'
+)
+
+type TargetSelectionInput = {
+  select?: string
+  ids?: string | string[]
+  idsPath?: string
+}
+
+function validateTargetSelection(
+  input: TargetSelectionInput,
+  context: z.RefinementCtx,
+  required: boolean
+) {
+  const count = (input.select !== undefined ? 1 : 0)
+    + (input.ids !== undefined ? 1 : 0)
+    + (input.idsPath !== undefined ? 1 : 0)
+  if (required && count === 0) {
+    context.addIssue({
+      code: 'custom',
+      message: '请指定操作目标：在 select、ids 和 idsPath 中三选一（MCP 操作与界面选区隔离，不再隐式读取当前选区）'
+    })
+  } else if (count > 1) {
+    context.addIssue({
+      code: 'custom',
+      message: 'select、ids 和 idsPath 互斥，请仅传入其中一项'
+    })
+  }
+}
+
+async function resolveTargetPayload(input: TargetSelectionInput): Promise<{ select?: string; ids?: string[] }> {
+  if (input.select !== undefined) {
+    return { select: input.select }
+  }
+  if (input.ids !== undefined) {
+    return { ids: resolveIdsArg(input.ids, 10_000) }
+  }
+  if (input.idsPath !== undefined) {
+    return { ids: await extractIdsFromFile(input.idsPath, 'idsPath', 10_000) }
+  }
+  return {}
+}
 
 function resultForMcp(value: unknown) {
   const result = value as { ok?: boolean; code?: string; message?: string } | null
@@ -554,7 +613,11 @@ function resultForMcp(value: unknown) {
       mimeType: string
       width: number
       height: number
-      timeMs: number
+      timeMs?: number
+      timesMs?: number[]
+      columns?: number
+      rows?: number
+      frames?: unknown[]
       outputPath?: string
       returnImage?: boolean
     }
@@ -562,7 +625,11 @@ function resultForMcp(value: unknown) {
       mimeType: frame.mimeType,
       width: frame.width,
       height: frame.height,
-      timeMs: frame.timeMs,
+      ...(frame.timeMs !== undefined ? { timeMs: frame.timeMs } : {}),
+      ...(frame.timesMs !== undefined ? { timesMs: frame.timesMs } : {}),
+      ...(frame.columns !== undefined ? { columns: frame.columns } : {}),
+      ...(frame.rows !== undefined ? { rows: frame.rows } : {}),
+      ...(frame.frames !== undefined ? { frames: frame.frames } : {}),
       ...(frame.outputPath ? { outputPath: frame.outputPath } : {})
     }
     if (frame.outputPath && frame.returnImage === false) {
@@ -600,7 +667,7 @@ function compactEditorApiResult(value: unknown): unknown {
   if (!isRecord(value) || value.ok === false) return value
   const changedIds = Array.isArray(value.changedIds) ? value.changedIds as string[] : []
   const createdIds = Array.isArray(value.createdIds) ? value.createdIds as string[] : []
-  const selectedIds = Array.isArray(value.selectedIds) ? value.selectedIds as string[] : []
+  const matchedIds = Array.isArray(value.selectedIds) ? value.selectedIds as string[] : []
   const warnings = Array.isArray(value.warnings) ? value.warnings as string[] : []
 
   const compact: Record<string, unknown> = { ok: true }
@@ -612,9 +679,9 @@ function compactEditorApiResult(value: unknown): unknown {
     compact.createdCount = createdIds.length
     compact.createdIds = compressIdList(createdIds)
   }
-  compact.selectedCount = selectedIds.length
-  if (selectedIds.length > 0) {
-    compact.selectedIds = compressIdList(selectedIds)
+  if (changedIds.length === 0 && createdIds.length === 0 && matchedIds.length > 0) {
+    compact.matchedCount = matchedIds.length
+    compact.matchedIds = compressIdList(matchedIds)
   }
   if (warnings.length > 0) {
     compact.warnings = warnings
@@ -622,8 +689,89 @@ function compactEditorApiResult(value: unknown): unknown {
   return compact
 }
 
+function compactPreflightReport(value: unknown): unknown {
+  if (!isRecord(value)) return value
+  const issues = Array.isArray(value.issues)
+    ? value.issues.map((issue) => {
+        if (!isRecord(issue)) return issue
+        const affected = Array.isArray(issue.affectedIds) ? compressIdList(issue.affectedIds as string[]) : ''
+        return stripNullish({
+          ruleId: issue.ruleId,
+          severity: issue.severity,
+          title: issue.title,
+          description: issue.description,
+          count: issue.count,
+          firstTimeMs: issue.firstTimeMs,
+          ...(affected ? { affectedIds: affected } : {}),
+          autoFixId: issue.autoFixId,
+          sampleText: issue.sampleText
+        })
+      })
+    : undefined
+  const fontInventory = Array.isArray(value.fontInventory)
+    ? value.fontInventory.map((entry) => {
+        if (!isRecord(entry)) return entry
+        const ids = Array.isArray(entry.danmakuIds) ? compressIdList(entry.danmakuIds as string[]) : ''
+        return {
+          font: entry.font,
+          count: entry.count,
+          percentage: entry.percentage,
+          tier: entry.tier,
+          note: entry.note,
+          ...(ids ? { danmakuIds: ids } : {})
+        }
+      })
+    : undefined
+  return stripNullish({
+    ...value,
+    ...(issues !== undefined ? { issues } : {}),
+    ...(fontInventory !== undefined ? { fontInventory } : {})
+  })
+}
+
+function compactBasExportResult(value: unknown): unknown {
+  if (!isRecord(value)) return value
+  const diagnostics = Array.isArray(value.diagnostics)
+    ? value.diagnostics.map((d) => {
+        if (!isRecord(d)) return d
+        const ids = Array.isArray(d.danmakuIds) ? compressIdList(d.danmakuIds as string[]) : ''
+        return stripNullish({
+          level: d.level,
+          message: d.message,
+          ...(ids ? { danmakuIds: ids } : {})
+        })
+      })
+    : undefined
+  return stripNullish({
+    ...value,
+    ...(diagnostics !== undefined && diagnostics.length > 0 ? { diagnostics } : { diagnostics: undefined })
+  })
+}
+
+function compactGroupsResult(value: unknown): unknown {
+  if (!isRecord(value)) return value
+  const groups = Array.isArray(value.groups)
+    ? value.groups.map((g) => {
+        if (!isRecord(g)) return g
+        const ids = Array.isArray(g.danmakuIds) ? compressIdList(g.danmakuIds as string[]) : ''
+        return {
+          id: g.id,
+          name: g.name,
+          color: g.color,
+          count: Array.isArray(g.danmakuIds) ? g.danmakuIds.length : 0,
+          danmakuIds: ids
+        }
+      })
+    : undefined
+  return stripNullish({
+    ...value,
+    ...(groups !== undefined ? { groups } : {})
+  })
+}
+
 function compactEditorState(value: unknown): unknown {
   if (!isRecord(value)) return value
+  const uiSelectedIds = Array.isArray(value.uiSelectedIds) ? compressIdList(value.uiSelectedIds as string[]) : ''
   const compact: Record<string, unknown> = {
     version: value.version,
     ready: value.ready,
@@ -632,10 +780,16 @@ function compactEditorState(value: unknown): unknown {
     showProjectManager: value.showProjectManager,
     danmakuCount: value.danmakuCount,
     ...(value.timelineRange ? { timelineRange: value.timelineRange } : {}),
-    selectedCount: value.selectedCount,
-    selectedIds: Array.isArray(value.selectedIds) ? compressIdList(value.selectedIds as string[]) : '',
+    uiSelectedCount: value.uiSelectedCount ?? 0,
+    uiSelectedIds,
     screen: value.screen,
     maxLayers: value.maxLayers,
+    ...(value.projectSettings ? { projectSettings: value.projectSettings } : {}),
+    groupsCount: value.groupsCount ?? 0,
+    ...(Array.isArray(value.groups) && value.groups.length > 0 ? { groups: value.groups } : {}),
+    customTracksCount: value.customTracksCount ?? 0,
+    markersCount: value.markersCount ?? 0,
+    ...(value.bpm ? { bpm: value.bpm } : {}),
     canUndo: value.canUndo,
     canRedo: value.canRedo,
     media: isRecord(value.media)
@@ -751,7 +905,7 @@ function resolveOptionalPath(value?: string): string | undefined {
 function createMcpServer() {
   const server = new McpServer({ name: 'm7-editor', version: '2.0.1' }, {
     capabilities: { tools: {} },
-    instructions: '控制当前运行的 m7-editor 编辑会话。强烈建议采用“程序生成 + 外部文件”工作流：批量创建/读取/测量/更新/删除/查询日志或快照时，优先用脚本读写本机 JSON 文件并通过 jsonPath / inputPath / idsPath / outputPath 传参，避免在上下文中传输大段 JSON。返回的 ID 列表与 selectedIds 统一压缩为范围字符串（如 "1~3,7,19"），可直接用于 select_by_command（id:"1~3,7,19"）、list_danmakus.ids 与 delete_danmakus.ids。当 get_editor_state 返回 ready=false 时，可先调用工程工具打开或创建工程。get_frame 支持 outputPath 保存图片并默认省略 base64 返回以节省上下文。export_video 异步/短等待导出 .mp4 视频。保存/备份仅支持文件夹工程。reload_app 会清空内存历史快照与未保存状态，仅在需从本地更新工程信息时使用。'
+    instructions: '控制当前运行的 m7-editor 编辑会话。AI 操作与人类界面选区彻底隔离：所有依赖目标对象的编辑/删除工具必须显式传入 select（筛选命令，支持 id/startTime/endTime/group/track/trackLocked 等与 ! 取反）、ids（压缩范围字符串如 "1~3,7,19" 或数组）或 idsPath，不再隐式读写或覆盖界面选区（仅在用户明确要求操作界面当前选中项时才传 select:"selecting"）。强烈建议采用“程序生成 + 外部文件”工作流（jsonPath / inputPath / idsPath / outputPath）。get_frame 支持单帧 timeMs 或多帧 timesMs / range 自动网格拼图（contact sheet）。制作可发 B 站的合规工程时，请结合 get_editor_state.projectSettings 与目标导出参数，完成后跑 run_preflight_check 确保 0 错误再 export_xml / export_bas / export_video。轨道、编组、时间轴标记与可变 BPM 分段（manage_bpm，含按区间查询节拍/小节精确时间戳）均采用单次批量操作接口。reload_app 会清空内存历史快照与未保存状态，慎用。'
   })
 
   function registerTool<Schema extends z.ZodType>(
@@ -782,7 +936,7 @@ function createMcpServer() {
   registerTool(
     'get_editor_state',
     '读取编辑器状态',
-    '读取当前运行的 m7-editor 会话、工程、画布、媒体信息（media）、时间轴弹幕范围（timelineRange）、视频导出设置与状态（useWebglVideoExport / videoExport）和选择状态（selectedIds 为压缩范围字符串，如 "1~3,7,19"）。',
+    '读取当前运行的 m7-editor 会话、工程、画布、工程合规/导出设置（projectSettings）、编组摘要、自定义轨道/标记数量、媒体信息（media）、时间轴弹幕范围（timelineRange）、视频导出状态，以及只读的界面当前选区（uiSelectedIds）。',
     emptyInput,
     async () => compactEditorState(await callEditor('editor.getState')),
     true
@@ -881,20 +1035,68 @@ function createMcpServer() {
   )
   registerTool(
     'get_frame',
-    '获取指定时间帧',
-    '在指定时间渲染当前工程画面（JPEG）。可传入 outputPath 将图像保存到本地文件（推荐 .jpg/.jpeg），此时默认不返回内联图片（returnImage=false）以节省上下文；不传 outputPath 时默认返回图片内容供视觉检查。不会移动主窗口播放头或修改工程；maxDimension 默认 1280，最大 1920。',
+    '获取指定时间帧或多帧网格拼图',
+    '在指定时间点渲染当前工程画面（JPEG）。支持三种互斥时间入参：单帧 timeMs、多帧数组 timesMs（1~25 帧）或等分时间区间 range（{ startMs, endMs, count: 2~25 }）。多帧模式在单次独立渲染窗口内连续截帧并合成网格拼图（contact sheet），自动选择每格像素最大的列数（可用 columns 覆盖），默认在每格左上角叠加时间戳角标（showTimestamp=true）。传入 outputPath 保存到本地文件且默认 returnImage=false 节省上下文；不传 outputPath 时默认返回图片。不移动主窗口播放头或修改工程。',
     z.strictObject({
-      timeMs: z.number().finite().nonnegative().describe('时间轴位置，单位毫秒'),
-      maxDimension: z.number().int().min(16).max(1920).default(1280).describe('输出图像最长边像素；超过工程画布尺寸时会等比缩小'),
+      timeMs: z.number().finite().nonnegative().optional().describe('单帧时间点（毫秒）；与 timesMs、range 三选一'),
+      timesMs: z.array(z.number().finite().nonnegative()).min(1, 'timesMs 至少包含 1 个时间点').max(25, 'timesMs 单次最多 25 帧').optional().describe('多帧时间点数组（毫秒，1~25 帧），超过 1 帧时合成网格拼图；与 timeMs、range 三选一'),
+      range: z.strictObject({
+        startMs: z.number().finite().nonnegative().describe('区间起点（毫秒）'),
+        endMs: z.number().finite().positive().describe('区间终点（毫秒，必须大于 startMs）'),
+        count: z.number().int().min(2, 'range.count 至少为 2').max(25, 'range.count 最多为 25').describe('等分采样帧数（2~25，含首尾）')
+      }).superRefine((r, ctx) => {
+        if (r.endMs <= r.startMs) {
+          ctx.addIssue({ code: 'custom', message: 'range.endMs 必须大于 range.startMs' })
+        }
+      }).optional().describe('等分采样时间区间；与 timeMs、timesMs 三选一'),
+      columns: z.number().int().min(1).max(10).optional().describe('可选网格列数（1~10，仅多帧模式有效；省略时自动按画面比例最大化单格清晰度）'),
+      showTimestamp: z.boolean().optional().describe('多帧网格模式下是否在每格左上角叠加 #序号 与时间戳角标，默认 true'),
+      maxDimension: z.number().int().min(16).max(1920).optional().describe('输出图像最长边像素（16~1920）；单帧默认 1280，多帧网格默认 1600'),
       outputPath: z.string().trim().min(1, 'outputPath 不能为空').optional().describe('可选本地保存路径（推荐 .jpg/.jpeg，输出格式为 JPEG）'),
       returnImage: z.boolean().optional().describe('是否在响应中返回图片；不传 outputPath 时默认 true，传入 outputPath 时默认 false')
+    }).superRefine((input, context) => {
+      const modeCount = (input.timeMs !== undefined ? 1 : 0)
+        + (input.timesMs !== undefined ? 1 : 0)
+        + (input.range !== undefined ? 1 : 0)
+      if (modeCount !== 1) {
+        context.addIssue({ code: 'custom', message: '请在 timeMs、timesMs 和 range 中三选一' })
+      }
+      const isSingle = input.timeMs !== undefined || (input.timesMs !== undefined && input.timesMs.length === 1)
+      if (isSingle && input.columns !== undefined) {
+        context.addIssue({ code: 'custom', message: '单帧截图不支持传入 columns 参数' })
+      }
     }),
     async (input) => {
       const outPath = input.outputPath ? await assertWritableOutputPath(input.outputPath, 'outputPath') : undefined
+      let resolvedTimesMs: number[]
+      if (input.timeMs !== undefined) {
+        resolvedTimesMs = [input.timeMs]
+      } else if (input.timesMs !== undefined) {
+        resolvedTimesMs = input.timesMs
+      } else {
+        const { startMs, endMs, count } = input.range!
+        resolvedTimesMs = Array.from({ length: count }, (_, i) => (
+          Math.round(startMs + ((endMs - startMs) * i) / (count - 1))
+        ))
+      }
+      const isMulti = resolvedTimesMs.length > 1
+      const maxDimension = input.maxDimension ?? (isMulti ? 1600 : 1280)
       const frame = await callEditor('editor.captureFrame', {
-        timeMs: input.timeMs,
-        maxDimension: input.maxDimension
-      }) as { dataBase64: string; mimeType: string; width: number; height: number; timeMs: number }
+        timesMs: resolvedTimesMs,
+        maxDimension,
+        ...(isMulti && input.columns !== undefined ? { columns: input.columns } : {}),
+        ...(isMulti && input.showTimestamp !== undefined ? { showTimestamp: input.showTimestamp } : {})
+      }) as {
+        dataBase64: string
+        mimeType: string
+        width: number
+        height: number
+        timeMs?: number
+        timesMs?: number[]
+        columns?: number
+        rows?: number
+        frames?: unknown[]
+      }
       const returnImage = input.returnImage ?? (outPath === undefined)
       if (outPath) {
         await writeFileAtomic(outPath, Buffer.from(frame.dataBase64, 'base64'))
@@ -906,23 +1108,18 @@ function createMcpServer() {
   )
   registerTool(
     'list_danmakus',
-    '读取弹幕',
-    '读取当前选择或全部弹幕（selectedOnly=false）。支持 ids 压缩范围字符串（如 "1~3,7,19"）、数组或 idsPath 文件白名单，支持 idsOnly 仅返回压缩 ID 列表，强烈推荐传入 outputPath 直接导出全量弹幕 JSON 到磁盘供脚本分析（不受 500 条分页上限限制）。',
+    '读取或筛选弹幕',
+    '只读查询弹幕，与界面选区彻底隔离。支持通过 select（筛选命令，支持 id/startTime/endTime/group/track 等与 ! 取反）、ids（压缩范围字符串或数组）或 idsPath 指定范围；三者均省略时读取全部弹幕（如需读取用户当前界面选区，可显式传 select:"selecting"）。支持 idsOnly 仅返回压缩 ID 列表，强烈推荐传入 outputPath 直接导出全量弹幕 JSON 到磁盘供脚本分析。',
     z.strictObject({
-      ids: z.union([
-        z.string().trim().min(1, '弹幕 ID 列表不能为空'),
-        z.array(z.string().trim().min(1, '弹幕 ID 不能为空')).min(1).max(10_000)
-      ]).optional().describe('可选弹幕 ID 白名单，支持压缩范围字符串（如 "1~3,7,19"）或字符串数组；与 idsPath 互斥，传入时忽略 selectedOnly'),
-      idsPath: z.string().trim().min(1, 'idsPath 不能为空').optional().describe('本机 JSON 文件路径，读取弹幕 ID 白名单；与 ids 互斥'),
-      selectedOnly: z.boolean().default(true).describe('是否只读当前选择'),
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
       offset: z.number().int().nonnegative().max(1_000_000).default(0),
       limit: z.number().int().min(1).max(100_000).optional().describe('读取条数；直接返回时默认 100（上限 500），传入 outputPath 且省略时导出全部匹配项'),
       outputPath: z.string().trim().min(1, 'outputPath 不能为空').optional().describe('可选输出 JSON 文件路径；传入时由桌面端直接写出弹幕文件并仅返回摘要'),
       idsOnly: z.boolean().optional().describe('为 true 时仅返回匹配弹幕总数与压缩 ID 范围字符串；与 outputPath 互斥')
     }).superRefine((input, context) => {
-      if (input.ids !== undefined && input.idsPath !== undefined) {
-        context.addIssue({ code: 'custom', message: 'ids 与 idsPath 不能同时传入' })
-      }
+      validateTargetSelection(input, context, false)
       if (input.idsOnly === true && input.outputPath !== undefined) {
         context.addIssue({ code: 'custom', message: 'idsOnly 与 outputPath 不能同时使用' })
       }
@@ -932,16 +1129,11 @@ function createMcpServer() {
     }),
     async (input) => {
       const outPath = input.outputPath ? await assertWritableOutputPath(input.outputPath, 'outputPath') : undefined
-      const resolvedIds = input.ids !== undefined
-        ? resolveIdsArg(input.ids, 10_000)
-        : input.idsPath !== undefined
-          ? await extractIdsFromFile(input.idsPath, 'idsPath', 10_000)
-          : undefined
+      const target = await resolveTargetPayload(input)
 
       if (outPath) {
         const res = await callEditor('editor.getDanmakus', {
-          ...(resolvedIds ? { ids: resolvedIds } : {}),
-          selectedOnly: input.selectedOnly,
+          ...target,
           offset: input.offset,
           ...(input.limit !== undefined ? { limit: input.limit } : {}),
           outputPath: outPath
@@ -958,8 +1150,7 @@ function createMcpServer() {
 
       if (input.idsOnly === true) {
         const res = await callEditor('editor.getDanmakus', {
-          ...(resolvedIds ? { ids: resolvedIds } : {}),
-          selectedOnly: input.selectedOnly,
+          ...target,
           idsOnly: true
         }) as { total: number; ids: string[] }
         return {
@@ -969,8 +1160,7 @@ function createMcpServer() {
       }
 
       return callEditor('editor.getDanmakus', {
-        ...(resolvedIds ? { ids: resolvedIds } : {}),
-        selectedOnly: input.selectedOnly,
+        ...target,
         offset: input.offset,
         limit: input.limit ?? 100
       })
@@ -988,19 +1178,28 @@ function createMcpServer() {
   const upsetMethodInput = z.strictObject({
     op: z.literal('upset'),
     seed: z.number().finite().optional().describe('可选随机种子；传入后可复现相同的打乱顺序')
-  }).describe('在当前选择内随机打乱该字段现有值（仅限传此对象，不能与表达式或赋值混用；避免与文本内容 "upset" 混淆）')
+  }).describe('在目标弹幕范围内随机打乱该字段现有值（仅限传此对象，不能与表达式或赋值混用；避免与文本内容 "upset" 混淆）')
   const fieldMethodInput = z.union([z.string(), z.number().finite(), z.boolean(), upsetMethodInput])
 
   registerTool(
     'apply_field_update',
-    '更新弹幕字段',
-    '通过统一编辑 API 修改当前选择的单个字段。支持文本/颜色/字体/描边/缓动/数值赋值、相对运算、随机值、$ 数学表达式，或传入 { "op": "upset", "seed?": 数字 } 在当前选择内随机打乱该字段值（与赋值/表达式互斥；对文本字段需显式传此对象，纯字符串 "upset" 会按字面文本写入）。',
+    '更新目标弹幕字段',
+    '通过统一编辑 API 修改目标弹幕的单个字段，不读写或干扰人类界面选区。必须通过 select、ids 或 idsPath 三选一显式指定目标。支持文本/颜色/字体/描边/缓动/数值赋值、相对运算、随机值、$ 数学表达式或 { "op": "upset", "seed?": 数字 }。',
     z.strictObject({
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
       field: updatableFieldInput.describe('字段路径，例如 transform.start.x、content.text、opacity.from'),
       method: fieldMethodInput
-        .describe('字段输入值/操作方法（数字字段支持 +2、* 等规则及 $表达式），或 { "op": "upset", "seed?": 数字 }')
-    }),
-    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', input))
+        .describe('字段输入值/操作方法（数字字段支持 +2、* 等规则及 $表达式），或 { "op": "upset", "seed?": 数字 }'),
+      allowNegative: allowNegativeParamInput
+    }).superRefine((input, context) => validateTargetSelection(input, context, true)),
+    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+      ...(await resolveTargetPayload(input)),
+      field: input.field,
+      method: input.method,
+      ...(input.allowNegative !== undefined ? { allowNegative: input.allowNegative } : {})
+    }))
   )
   const fieldUpdateItemInput = z.strictObject({
     field: updatableFieldInput.describe('字段路径，例如 transform.start.x、content.text、opacity.from'),
@@ -1031,12 +1230,17 @@ function createMcpServer() {
     })
   registerTool(
     'apply_field_updates',
-    '批量分步更新多个弹幕字段',
-    '在单次原子操作（单个撤销步骤）中，按二维数组 steps 分步更新当前选择的多个字段（支持数值、文本、字体、颜色、描边、缓动及 upset 打乱）。支持直接传 steps 或通过 inputPath 读取本机 JSON 文件（{ steps: [...] } 或二维数组）。外层 steps 串行执行，同一步内共享步前原值快照；任一项失败整批回滚。',
+    '批量分步更新目标弹幕多字段',
+    '在单次原子操作（单个撤销步骤）中，按二维数组 steps 分步更新目标弹幕的多个字段，不读写人类界面选区。必须通过 select、ids 或 idsPath 三选一显式指定目标。支持直接传 steps 或通过 inputPath 读取本机 JSON 文件（{ steps: [...] } 或二维数组）。',
     z.strictObject({
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
       steps: stepsArraySchema.optional(),
-      inputPath: z.string().trim().min(1, 'inputPath 不能为空').optional().describe('本机 JSON 文件路径（包含 { steps: [...] } 或步骤二维数组）；与 steps 二选一')
+      inputPath: z.string().trim().min(1, 'inputPath 不能为空').optional().describe('本机 JSON 文件路径（包含 { steps: [...] } 或步骤二维数组）；与 steps 二选一'),
+      allowNegative: allowNegativeParamInput
     }).superRefine((input, context) => {
+      validateTargetSelection(input, context, true)
       if ((input.steps !== undefined) === (input.inputPath !== undefined)) {
         context.addIssue({ code: 'custom', message: '请在 steps 和 inputPath 中二选一' })
       }
@@ -1051,8 +1255,10 @@ function createMcpServer() {
         resolvedSteps = stepsArraySchema.parse(rawSteps)
       }
       return compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+        ...(await resolveTargetPayload(input)),
         field: '@danmaku.updateFields',
-        method: { steps: resolvedSteps }
+        method: { steps: resolvedSteps },
+        ...(input.allowNegative !== undefined ? { allowNegative: input.allowNegative } : {})
       }))
     }
   )
@@ -1137,7 +1343,7 @@ function createMcpServer() {
   registerTool(
     'create_generated_danmakus',
     '按 creationTools 规则生成弹幕',
-    '用 creationTools 同一规则引擎批量生成并创建弹幕（单次最多 10000 条）。可直接传 quantity + rules，或通过 inputPath 从本机 JSON 文件读取 { quantity, rules, alignToTimeMs? }；未指定字段沿用默认值（未指定 startTime 规则时默认从 alignToTimeMs ?? 0 毫秒开始每条 +100 ms）。省略 alignToTimeMs 时保留规则生成的绝对 startTime；传入 alignToTimeMs（毫秒）时将整批最早的生成弹幕对齐到该时间点并自动分配层级。新弹幕会自动选中。',
+    '用 creationTools 同一规则引擎批量生成并创建弹幕（单次最多 10000 条），不改变人类界面选区。可直接传 quantity + rules，或通过 inputPath 从本机 JSON 文件读取 { quantity, rules, alignToTimeMs? }；省略 alignToTimeMs 时保留规则生成的绝对 startTime；传入 alignToTimeMs（毫秒）时将整批最早的生成弹幕对齐到该时间点并自动分配层级。',
     z.strictObject({
       quantity: z.number().int().min(1).max(10_000).optional(),
       alignToTimeMs: z.number().finite().nonnegative().optional().describe('可选目标对齐时间（毫秒）；传入时将整批最早的生成弹幕对齐到该时间点并按插入规则分配层级；省略时保留规则生成的绝对 startTime'),
@@ -1207,42 +1413,50 @@ function createMcpServer() {
   )
   registerTool(
     'delete_danmakus',
-    '删除弹幕',
-    '删除指定 ID 的弹幕；支持数组、压缩范围字符串（如 "1~3,7,19"）或 inputPath 文件；都不传时删除当前选择。若任一指定 ID 不存在，会整批拒绝且不做部分删除。',
+    '删除目标弹幕',
+    '删除目标弹幕，与界面选区隔离。必须在 select（筛选命令）、ids（压缩范围字符串或数组）或 idsPath/inputPath 中指定目标；若指定 ids 中任一项不存在，会整批拒绝且不做部分删除。',
     z.strictObject({
-      ids: z.union([
-        z.string().trim().min(1, '弹幕 ID 列表不能为空'),
-        z.array(z.string().trim().min(1, '弹幕 ID 不能为空')).min(1).max(10_000)
-      ]).optional().describe('可选弹幕 ID 列表，支持压缩范围字符串（如 "1~3,7,19"）或数组；与 inputPath 互斥'),
-      inputPath: z.string().trim().min(1, 'inputPath 不能为空').optional().describe('本机 JSON 文件路径（包含 ID 范围字符串、ID 数组或含 ids/danmakus 的对象）；与 ids 互斥')
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
+      inputPath: z.string().trim().min(1, 'inputPath 不能为空').optional().describe('idsPath 的兼容别名：本机 JSON 文件路径（包含 ID 范围字符串、ID 数组或含 ids/danmakus 的对象）；与 select、ids、idsPath 互斥')
     }).superRefine((input, context) => {
-      if (input.ids !== undefined && input.inputPath !== undefined) {
-        context.addIssue({ code: 'custom', message: 'ids 与 inputPath 不能同时传入' })
+      const count = (input.select !== undefined ? 1 : 0)
+        + (input.ids !== undefined ? 1 : 0)
+        + (input.idsPath !== undefined ? 1 : 0)
+        + (input.inputPath !== undefined ? 1 : 0)
+      if (count !== 1) {
+        context.addIssue({ code: 'custom', message: '请在 select、ids、idsPath（或 inputPath）中严格选择一项指定删除目标' })
       }
     }),
     async (input) => {
-      const resolvedIds = input.ids !== undefined
-        ? resolveIdsArg(input.ids, 10_000)
-        : input.inputPath !== undefined
-          ? await extractIdsFromFile(input.inputPath, 'inputPath', 10_000)
-          : undefined
+      const filePath = input.idsPath ?? input.inputPath
+      const target = await resolveTargetPayload({
+        select: input.select,
+        ids: input.ids,
+        idsPath: filePath
+      })
       return compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+        ...target,
         field: '@danmaku.delete',
-        method: resolvedIds ? { ids: resolvedIds } : {}
+        method: {}
       }))
     }
   )
   registerTool(
     'update_editor_settings',
-    '设置画布和层数',
-    '更新画布屏幕宽高和/或最大层数。宽高最小为 10；最大层数决定自动分配层级的上限',
+    '更新工程画布与导出/合规设置',
+    '更新工程画布宽高、最大轨道层数，以及工程级的 XML 导出与负值合规开关（exportXmlAsRatio / exportXmlDurationOffsetEnabled / allowNegativeValues）。',
     z.strictObject({
       screenWidth: z.number().finite().positive().max(16384).optional(),
       screenHeight: z.number().finite().positive().max(16384).optional(),
-      maxLayers: z.number().finite().positive().max(10000).optional()
+      maxLayers: z.number().finite().positive().max(10000).optional(),
+      exportXmlAsRatio: z.boolean().optional().describe('是否开启 XML 按百分比（比例）导出'),
+      exportXmlDurationOffsetEnabled: z.boolean().optional().describe('是否开启导出 XML 时生存时间 +50ms 处理'),
+      allowNegativeValues: z.boolean().optional().describe('是否允许负值坐标与负数值（同时影响发送前体检中负坐标的严重等级）')
     }).refine(
-      (input) => input.screenWidth !== undefined || input.screenHeight !== undefined || input.maxLayers !== undefined,
-      '请至少提供 screenWidth、screenHeight 或 maxLayers'
+      (input) => Object.values(input).some((v) => v !== undefined),
+      '请至少提供一个待更新的设置项'
     ),
     async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@editor.settings', method: input }))
   )
@@ -1508,63 +1722,547 @@ function createMcpServer() {
     true
   )
   registerTool(
-    'select_by_command',
-    '按条件筛选弹幕',
-    '使用筛选命令语法更新选择范围（MCP 调用可省略开头的 /s）。id 与所有数值字段统一支持单值（如 id:"7"、startTime:"1000"）、范围（id:"1~3,7,19"、startTime:"1000~3000"）、半开区间（id:"10~"、startTime:"~5000"）以及引号精确匹配/正则；规则组支持 all、none、selecting；stroke/easing 支持直接写 true/false 或 speedup/speeddown。',
+    'jump_to_history_snapshot',
+    '跳转到指定历史快照',
+    '按 snapshotId 或 index 一步跳转到撤销栈中的目标历史快照，不覆盖人类界面选区（仅清理已不存在的选中 ID）。先用 list_history_snapshots 查看可用快照。',
     z.strictObject({
-      command: z.string().trim().min(1, '筛选命令不能为空').max(16_000).describe('筛选命令（可省略 /s），例如 id:"1~3,7,19"、startTime:"1000~3000" 或 all')
+      snapshotId: z.string().trim().min(1, 'snapshotId 不能为空').optional().describe('目标快照 ID；与 index 二选一'),
+      index: z.number().int().nonnegative().optional().describe('目标快照序号（从 0 开始）；与 snapshotId 二选一')
+    }).superRefine((input, context) => {
+      if ((input.snapshotId !== undefined) === (input.index !== undefined)) {
+        context.addIssue({ code: 'custom', message: '请在 snapshotId 和 index 中二选一' })
+      }
     }),
-    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@selection.filter', method: { command: input.command } }))
+    async (input) => {
+      const res = await callEditor('editor.jumpToHistorySnapshot', input) as Record<string, unknown>
+      const changedIds = Array.isArray(res.changedIds) ? res.changedIds as string[] : []
+      const createdIds = Array.isArray(res.createdIds) ? res.createdIds as string[] : []
+      return {
+        ok: true,
+        snapshotId: res.snapshotId,
+        index: res.index,
+        danmakuCount: res.danmakuCount,
+        ...(changedIds.length > 0 ? { changedCount: changedIds.length, changedIds: compressIdList(changedIds) } : {}),
+        ...(createdIds.length > 0 ? { createdCount: createdIds.length, createdIds: compressIdList(createdIds) } : {})
+      }
+    }
+  )
+  registerTool(
+    'run_preflight_check',
+    '发送前规范体检与同屏密度诊断',
+    '只读扫描当前工程弹幕的 B 站 M7 规范合规性、字体兼容性清单和同屏密度峰值（Top 5 尖峰）。exportXmlAsRatio / exportXmlDurationOffsetEnabled / allowNegativeValues 省略时默认沿用工程当前设置，也可显式传入以按目标导出配置预检；传入 outputPath 可将含完整密度热力图分桶的报告写入 JSON 文件。',
+    z.strictObject({
+      exportXmlAsRatio: z.boolean().optional().describe('是否按 XML 百分比导出规则检查超出画布错误（省略时沿用工程设置）'),
+      exportXmlDurationOffsetEnabled: z.boolean().optional().describe('是否按导出 +50ms 规则计算运动截断有效时长（省略时沿用工程设置）'),
+      allowNegativeValues: z.boolean().optional().describe('是否将负坐标降级为提示而非错误（省略时沿用工程设置）'),
+      densityWarningThreshold: z.number().int().min(1).max(10_000).optional().describe('同屏弹幕密度告警阈值，默认 100'),
+      outputPath: z.string().trim().min(1, 'outputPath 不能为空').optional().describe('可选输出 JSON 路径，写出完整体检报告（含热力图分桶）')
+    }),
+    async (input) => {
+      const outPath = input.outputPath ? await assertWritableOutputPath(input.outputPath, 'outputPath') : undefined
+      return compactPreflightReport(await callEditor('editor.runPreflightCheck', {
+        ...(input.exportXmlAsRatio !== undefined ? { exportXmlAsRatio: input.exportXmlAsRatio } : {}),
+        ...(input.exportXmlDurationOffsetEnabled !== undefined ? { exportXmlDurationOffsetEnabled: input.exportXmlDurationOffsetEnabled } : {}),
+        ...(input.allowNegativeValues !== undefined ? { allowNegativeValues: input.allowNegativeValues } : {}),
+        ...(input.densityWarningThreshold !== undefined ? { densityWarningThreshold: input.densityWarningThreshold } : {}),
+        ...(outPath ? { outputPath: outPath } : {})
+      }))
+    },
+    true
+  )
+  registerTool(
+    'export_xml',
+    '导出 Bilibili M7 XML 弹幕文件',
+    '将当前工程全部弹幕直接由桌面端写出为 B 站 M7 .xml 文件（无 900 KiB 桥接上限）。asRatio / durationOffsetEnabled / allowNegativeValues 省略时沿用工程设置；返回实际生效参数及按同组参数计算的体检摘要。设置 strict=true 时若存在 error 级合规问题将拦截导出。',
+    z.strictObject({
+      outputPath: z.string().trim().min(1, 'outputPath 不能为空').refine(
+        (value) => extname(value).toLowerCase() === '.xml',
+        'outputPath 必须以 .xml 结尾'
+      ),
+      asRatio: z.boolean().optional().describe('是否按百分比（比例）坐标导出；省略时沿用工程 exportXmlAsRatio'),
+      durationOffsetEnabled: z.boolean().optional().describe('是否对导出 XML 的生存时间 +50ms；省略时沿用工程 exportXmlDurationOffsetEnabled'),
+      allowNegativeValues: z.boolean().optional().describe('合规预检判定是否允许负值坐标；省略时沿用工程 allowNegativeValues'),
+      strict: z.boolean().default(false).describe('为 true 时先按本次导出参数执行体检，存在任何 error 级违规时拒绝写出文件')
+    }),
+    async (input) => {
+      const outPath = await assertWritableOutputPath(input.outputPath, 'outputPath')
+      return compactGenericResult(await callEditor('editor.exportXml', {
+        outputPath: outPath,
+        ...(input.asRatio !== undefined ? { asRatio: input.asRatio } : {}),
+        ...(input.durationOffsetEnabled !== undefined ? { durationOffsetEnabled: input.durationOffsetEnabled } : {}),
+        ...(input.allowNegativeValues !== undefined ? { allowNegativeValues: input.allowNegativeValues } : {}),
+        strict: input.strict
+      }))
+    }
+  )
+  registerTool(
+    'export_bas',
+    '导出 Bilibili BAS v2 脚本或 Mode-9 XML',
+    '将全部或筛选后的弹幕通过内置 M7→BAS v2 引擎直接由桌面端写出为 .bas 脚本或 Mode-9 .xml 文件（无 900 KiB 桥接上限）。支持智能链路合并、正交通道拆分、精确二次缓动贝塞尔与按场景自动切分。',
+    z.strictObject({
+      outputPath: z.string().trim().min(1, 'outputPath 不能为空'),
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
+      format: z.enum(['bas', 'xml']).default('bas').describe('输出格式：bas（纯 BAS 脚本，默认）或 xml（B 站 Mode-9 XML）'),
+      coordinateMode: z.enum(['percent', 'pixel']).default('percent').describe('坐标模式：percent（默认百分比）或 pixel'),
+      timeOrigin: z.enum(['relative', 'absolute']).default('relative').describe('时间原点：relative（默认相对首条归零）或 absolute'),
+      mergeChains: z.boolean().default(true).describe('是否启用智能链路合并（默认 true）'),
+      seamToleranceMs: z.number().finite().min(0).max(5000).optional().describe('链路衔接时间容差（ms，默认 50）'),
+      positionTolerancePx: z.number().finite().min(0).max(500).optional().describe('链路衔接位置容差（px，默认 2）'),
+      includeComments: z.boolean().default(true).describe('是否输出注释（默认 true）'),
+      splitScenes: z.boolean().default(false).describe('是否按静默间隔与字节上限拆分场景（默认 false）'),
+      sceneGapThresholdMs: z.number().finite().min(100).max(600_000).optional().describe('场景拆分静默间隔阈值（ms，默认 3000）'),
+      maxSceneBytes: z.number().int().min(1024).max(10_000_000).optional().describe('单场景最大字节数（默认 65536）')
+    }).superRefine((input, context) => {
+      validateTargetSelection(input, context, false)
+    }),
+    async (input) => {
+      const outPath = await assertWritableOutputPath(input.outputPath, 'outputPath')
+      const target = await resolveTargetPayload(input)
+      return compactBasExportResult(await callEditor('editor.exportBas', {
+        outputPath: outPath,
+        ...target,
+        format: input.format,
+        coordinateMode: input.coordinateMode,
+        timeOrigin: input.timeOrigin,
+        mergeChains: input.mergeChains,
+        ...(input.seamToleranceMs !== undefined ? { seamToleranceMs: input.seamToleranceMs } : {}),
+        ...(input.positionTolerancePx !== undefined ? { positionTolerancePx: input.positionTolerancePx } : {}),
+        includeComments: input.includeComments,
+        splitScenes: input.splitScenes,
+        ...(input.sceneGapThresholdMs !== undefined ? { sceneGapThresholdMs: input.sceneGapThresholdMs } : {}),
+        ...(input.maxSceneBytes !== undefined ? { maxSceneBytes: input.maxSceneBytes } : {})
+      }))
+    }
+  )
+  registerTool(
+    'import_subtitles',
+    '导入外部字幕或 AviUtl EXO 工程',
+    '解析并导入 SRT / LRC（含增强卡拉 OK 标签）/ ASS / SSA / AviUtl EXO（自动识别 UTF-8、Shift-JIS、UTF-16LE 与 GB18030）为 M7 弹幕，不抢占人类界面选区。filePath 由桌面端直接读取字节（最大 32 MiB），与内联 content 二选一；导入记录单个可撤销历史快照。',
+    z.strictObject({
+      filePath: z.string().trim().min(1, 'filePath 不能为空').optional().describe('本机字幕/EXO 文件路径；与 content 二选一'),
+      content: z.string().min(1, 'content 不能为空').max(600_000).optional().describe('直接传入字幕文本内容；与 filePath 二选一'),
+      format: z.enum(['auto', 'srt', 'lrc', 'ass', 'exo']).default('auto').describe('格式，默认 auto 自动识别'),
+      mode: z.enum(['merge', 'replace']).default('merge').describe('写入模式：merge（合并到当前工程，默认）或 replace（替换当前全部弹幕）'),
+      positionMode: z.enum(['bottom-center', 'center', 'top-center', 'preserve-source']).optional().describe('定位模式；省略时有源坐标用 preserve-source，否则 bottom-center'),
+      defaultFont: z.string().trim().min(1).optional(),
+      defaultSize: z.number().finite().min(10).max(127).optional(),
+      defaultColor: colorStringInput.optional(),
+      defaultStroke: z.boolean().optional(),
+      scaleFromSourceResolution: z.boolean().optional(),
+      overrideSourceStyle: z.boolean().optional(),
+      timeOffsetMs: z.number().finite().optional().describe('整体时间偏移（ms，支持负值）'),
+      alignEarliestToMs: z.number().finite().nonnegative().optional().describe('将最早一条对齐到目标毫秒位置'),
+      splitMultiline: z.boolean().optional().describe('是否将多行字幕拆分为独立弹幕'),
+      lrcDefaultDurationMs: z.number().finite().positive().optional(),
+      lrcMaxDurationMs: z.number().finite().nonnegative().optional(),
+      lrcKaraokeMode: z.enum(['strip', 'split']).optional()
+    }).superRefine((input, context) => {
+      if ((input.filePath !== undefined) === (input.content !== undefined)) {
+        context.addIssue({ code: 'custom', message: '请在 filePath 和 content 中二选一' })
+      }
+    }),
+    async (input) => {
+      const res = await callEditor('editor.importSubtitles', {
+        ...input,
+        ...(input.filePath !== undefined ? { filePath: resolveRequiredPath(input.filePath, 'filePath') } : {})
+      }) as Record<string, unknown>
+      const createdIds = Array.isArray(res.createdIds) ? compressIdList(res.createdIds as string[]) : ''
+      return compactGenericResult({
+        ...res,
+        ...(createdIds ? { createdIds } : {})
+      })
+    }
+  )
+  const groupOpSchema = z.discriminatedUnion('op', [
+    z.strictObject({
+      op: z.literal('create'),
+      name: z.string().trim().min(1).max(64).optional(),
+      color: colorStringInput.optional(),
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional()
+    }).superRefine((op, ctx) => validateTargetSelection(op, ctx, true)),
+    z.strictObject({
+      op: z.literal('ungroup'),
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional()
+    }).superRefine((op, ctx) => validateTargetSelection(op, ctx, true)),
+    z.strictObject({
+      op: z.literal('rename'),
+      groupId: z.string().trim().min(1),
+      name: z.string().trim().min(1).max(64)
+    }),
+    z.strictObject({
+      op: z.literal('setColor'),
+      groupId: z.string().trim().min(1),
+      color: colorStringInput
+    }),
+    z.strictObject({
+      op: z.literal('dissolve'),
+      groupId: z.string().trim().min(1)
+    })
+  ])
+  const groupOpsArraySchema = z.array(groupOpSchema).min(1).max(200)
+  registerTool(
+    'manage_groups',
+    '查询或批量管理弹幕编组',
+    '查询全部逻辑编组，或在单次原子批量调用中执行多项编组操作（create / ungroup / rename / setColor / dissolve）。省略 operations 与 inputPath 时仅返回当前编组列表；传入 operations（或本机 JSON 文件 inputPath）时按顺序原子执行，任一项失败整批回滚。',
+    z.strictObject({
+      operations: groupOpsArraySchema.optional().describe('批量编组操作列表（最多 200 项）；与 inputPath 互斥，均省略时只读查询'),
+      inputPath: z.string().trim().min(1, 'inputPath 不能为空').optional().describe('本机 JSON 文件路径（包含 operations 数组或 { operations: [...] }）；与 operations 互斥'),
+      outputPath: z.string().trim().min(1, 'outputPath 不能为空').optional().describe('可选输出 JSON 路径，写出编组列表仅返回摘要')
+    }).superRefine((input, context) => {
+      if (input.operations !== undefined && input.inputPath !== undefined) {
+        context.addIssue({ code: 'custom', message: 'operations 与 inputPath 不能同时传入' })
+      }
+    }),
+    async (input) => {
+      const outPath = input.outputPath ? await assertWritableOutputPath(input.outputPath, 'outputPath') : undefined
+      let rawOps = input.operations
+      if (input.inputPath !== undefined) {
+        const { parsed } = await readJsonFile(input.inputPath, 'inputPath')
+        const candidate = Array.isArray(parsed) ? parsed : (isRecord(parsed) ? parsed.operations : undefined)
+        rawOps = groupOpsArraySchema.parse(candidate)
+      }
+      const resolvedOps = rawOps
+        ? await Promise.all(rawOps.map(async (op) => {
+            if (op.op === 'create' || op.op === 'ungroup') {
+              const target = await resolveTargetPayload(op)
+              const { select: _s, ids: _i, idsPath: _p, ...rest } = op
+              return { ...rest, ...target }
+            }
+            return op
+          }))
+        : undefined
+      return compactGroupsResult(await callEditor('editor.manageGroups', {
+        ...(resolvedOps ? { operations: resolvedOps } : {}),
+        ...(outPath ? { outputPath: outPath } : {})
+      }))
+    }
+  )
+  const trackOpSchema = z.discriminatedUnion('op', [
+    z.strictObject({
+      op: z.literal('set'),
+      layer: z.number().int().nonnegative().optional().describe('单个轨道层号（0 开始）；与 layers 至少传一项'),
+      layers: z.array(z.number().int().nonnegative()).min(1).max(500).optional().describe('批量轨道层号数组'),
+      name: z.union([z.string().max(64), z.null()]).optional().describe('轨道名；传 "" 或 null 清除自定义名'),
+      color: z.union([colorStringInput, z.literal(''), z.null()]).optional().describe('轨道标记色；传 "" 或 null 清除颜色'),
+      locked: z.boolean().optional(),
+      hidden: z.boolean().optional(),
+      solo: z.boolean().optional()
+    }).superRefine((op, ctx) => {
+      if (op.layer === undefined && (op.layers === undefined || op.layers.length === 0)) {
+        ctx.addIssue({ code: 'custom', message: 'set 操作必须提供 layer 或 layers' })
+      }
+      if (
+        op.name === undefined &&
+        op.color === undefined &&
+        op.locked === undefined &&
+        op.hidden === undefined &&
+        op.solo === undefined
+      ) {
+        ctx.addIssue({ code: 'custom', message: 'set 操作至少需提供 name/color/locked/hidden/solo 中的一项' })
+      }
+    }),
+    z.strictObject({
+      op: z.literal('clear'),
+      layers: z.array(z.number().int().nonnegative()).min(1).max(500).optional().describe('要清空元数据的轨道号列表；省略时清空全部轨道自定义配置')
+    }),
+    z.strictObject({ op: z.literal('resetHidden') }),
+    z.strictObject({ op: z.literal('resetSolo') }),
+    z.strictObject({ op: z.literal('resetLocked') }),
+    z.strictObject({ op: z.literal('resetVisibility') })
+  ])
+  const trackOpsArraySchema = z.array(trackOpSchema).min(1).max(500)
+  registerTool(
+    'manage_tracks',
+    '查询或批量管理轨道配置',
+    '查询已配置轨道元数据，或在单次原子批量调用中对轨道执行命名、上色、锁定、隐藏、独奏或批量复位。省略 operations 与 inputPath 时仅返回当前轨道配置。',
+    z.strictObject({
+      operations: trackOpsArraySchema.optional().describe('批量轨道操作列表（最多 500 项）；与 inputPath 互斥，均省略时只读查询'),
+      inputPath: z.string().trim().min(1, 'inputPath 不能为空').optional().describe('本机 JSON 文件路径（包含 operations 数组或 { operations: [...] }）；与 operations 互斥')
+    }).superRefine((input, context) => {
+      if (input.operations !== undefined && input.inputPath !== undefined) {
+        context.addIssue({ code: 'custom', message: 'operations 与 inputPath 不能同时传入' })
+      }
+    }),
+    async (input) => {
+      let resolvedOps = input.operations
+      if (input.inputPath !== undefined) {
+        const { parsed } = await readJsonFile(input.inputPath, 'inputPath')
+        const candidate = Array.isArray(parsed) ? parsed : (isRecord(parsed) ? parsed.operations : undefined)
+        resolvedOps = trackOpsArraySchema.parse(candidate)
+      }
+      return compactGenericResult(await callEditor('editor.manageTracks', {
+        ...(resolvedOps ? { operations: resolvedOps } : {})
+      }))
+    }
+  )
+  const markerDraftSchema = z.strictObject({
+    time: z.number().finite().nonnegative().describe('时间戳（ms）'),
+    label: z.string().max(120).optional(),
+    color: colorStringInput.optional()
+  })
+  const markerOpSchema = z.discriminatedUnion('op', [
+    z.strictObject({
+      op: z.literal('add'),
+      time: z.number().finite().nonnegative(),
+      label: z.string().max(120).optional(),
+      color: colorStringInput.optional()
+    }),
+    z.strictObject({
+      op: z.literal('update'),
+      id: z.string().trim().min(1),
+      time: z.number().finite().nonnegative().optional(),
+      label: z.string().max(120).optional(),
+      color: colorStringInput.optional()
+    }).refine(
+      (op) => op.time !== undefined || op.label !== undefined || op.color !== undefined,
+      'update 至少需提供 time、label 或 color 之一'
+    ),
+    z.strictObject({
+      op: z.literal('remove'),
+      ids: z.array(z.string().trim().min(1)).min(1).max(1000)
+    }),
+    z.strictObject({ op: z.literal('clear') }),
+    z.strictObject({
+      op: z.literal('replaceAll'),
+      markers: z.array(markerDraftSchema).max(2000)
+    })
+  ])
+  const markerOpsArraySchema = z.array(markerOpSchema).min(1).max(1000)
+  registerTool(
+    'manage_markers',
+    '读取或批量管理时间轴标记',
+    '读取当前工程的时间轴标记（Markers，常用于卡点/分段参考），或在单次原子批量调用中执行 add / update / remove / clear / replaceAll。省略 operations 与 inputPath 时只读返回全部标记；支持 inputPath / outputPath 文件化批量读写。',
+    z.strictObject({
+      operations: markerOpsArraySchema.optional().describe('批量标记操作列表（最多 1000 项）；与 inputPath 互斥，均省略时只读查询'),
+      inputPath: z.string().trim().min(1, 'inputPath 不能为空').optional().describe('本机 JSON 文件路径（包含 operations 数组或 { operations: [...] }）；与 operations 互斥'),
+      outputPath: z.string().trim().min(1, 'outputPath 不能为空').optional().describe('可选输出 JSON 路径，写出全部标记仅返回摘要')
+    }).superRefine((input, context) => {
+      if (input.operations !== undefined && input.inputPath !== undefined) {
+        context.addIssue({ code: 'custom', message: 'operations 与 inputPath 不能同时传入' })
+      }
+    }),
+    async (input) => {
+      const outPath = input.outputPath ? await assertWritableOutputPath(input.outputPath, 'outputPath') : undefined
+      let resolvedOps = input.operations
+      if (input.inputPath !== undefined) {
+        const { parsed } = await readJsonFile(input.inputPath, 'inputPath')
+        const candidate = Array.isArray(parsed) ? parsed : (isRecord(parsed) ? parsed.operations : undefined)
+        resolvedOps = markerOpsArraySchema.parse(candidate)
+      }
+      return compactGenericResult(await callEditor('editor.manageMarkers', {
+        ...(resolvedOps ? { operations: resolvedOps } : {}),
+        ...(outPath ? { outputPath: outPath } : {})
+      }))
+    }
+  )
+  const beatSubdivisionSchema = z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8)])
+  const bpmSegmentDraftSchema = z.strictObject({
+    timeMs: z.number().finite().min(-600_000).max(3_600_000).describe('该变速段起点时间（ms；首段允许负值偏移，后续段 >= 0）'),
+    bpm: z.number().finite().min(20).max(400).describe('BPM（20~400）'),
+    beatsPerBar: z.number().int().min(2).max(12).optional().describe('每小节拍数（2~12，默认沿用前段或 4）'),
+    subdivisions: beatSubdivisionSchema.optional().describe('拍内细分（1/2/4/8）'),
+    label: z.string().max(64).optional().describe('可选段名，如 Intro / 副歌')
+  })
+  const bpmOpSchema = z.discriminatedUnion('op', [
+    z.strictObject({
+      op: z.literal('setConfig'),
+      enabled: z.boolean().optional().describe('是否显示时间轴 BPM 节拍网格'),
+      snapEnabled: z.boolean().optional().describe('是否启用吸附到节拍线')
+    }).refine(
+      (op) => op.enabled !== undefined || op.snapEnabled !== undefined,
+      'setConfig 至少需提供 enabled 或 snapEnabled'
+    ),
+    z.strictObject({
+      op: z.literal('add'),
+      timeMs: z.number().finite().min(-600_000).max(3_600_000),
+      bpm: z.number().finite().min(20).max(400),
+      beatsPerBar: z.number().int().min(2).max(12).optional(),
+      subdivisions: beatSubdivisionSchema.optional(),
+      label: z.string().max(64).optional()
+    }),
+    z.strictObject({
+      op: z.literal('update'),
+      id: z.string().trim().min(1),
+      timeMs: z.number().finite().min(-600_000).max(3_600_000).optional(),
+      bpm: z.number().finite().min(20).max(400).optional(),
+      beatsPerBar: z.number().int().min(2).max(12).optional(),
+      subdivisions: beatSubdivisionSchema.optional(),
+      label: z.union([z.string().max(64), z.null()]).optional()
+    }).refine(
+      (op) => op.timeMs !== undefined || op.bpm !== undefined || op.beatsPerBar !== undefined || op.subdivisions !== undefined || op.label !== undefined,
+      'update 至少需提供 timeMs、bpm、beatsPerBar、subdivisions 或 label 之一'
+    ),
+    z.strictObject({
+      op: z.literal('remove'),
+      ids: z.array(z.string().trim().min(1)).min(1).max(500)
+    }),
+    z.strictObject({
+      op: z.literal('replaceSegments'),
+      segments: z.array(bpmSegmentDraftSchema).min(1).max(500)
+    })
+  ])
+  const bpmOpsArraySchema = z.array(bpmOpSchema).min(1).max(500)
+  const bpmBeatQuerySchema = z.strictObject({
+    startMs: z.number().finite().nonnegative().describe('查询起点（ms）'),
+    endMs: z.number().finite().positive().describe('查询终点（ms，必须大于 startMs）'),
+    level: z.enum(['bar', 'beat', 'sub']).default('beat').describe('查询粒度：bar（小节线）、beat（整拍，默认）或 sub（按各段细分 subdivisions）'),
+    maxCount: z.number().int().min(1).max(20_000).optional().describe('最多返回条数；未传 outputPath 时上限 1000，传 outputPath 时最高 20000')
+  }).superRefine((q, ctx) => {
+    if (q.endMs <= q.startMs) {
+      ctx.addIssue({ code: 'custom', message: 'queryBeats.endMs 必须大于 queryBeats.startMs' })
+    }
+  })
+  registerTool(
+    'manage_bpm',
+    '读取、批量编辑可变 BPM 分段或查询节拍时间点',
+    '管理时间轴分段可变 BPM（Tempo Map：支持多变速段与独立拍号/细分）。省略 operations 与 inputPath 时只读返回当前分段配置；传入 operations（或本机 JSON 文件 inputPath）时单次原子批量执行 setConfig / add / update / remove / replaceSegments。额外支持 queryBeats 按时间区间跨变速段精确计算小节/拍/细分时间戳（大批量建议传 outputPath 写盘供脚本对齐卡点）。',
+    z.strictObject({
+      operations: bpmOpsArraySchema.optional().describe('批量 BPM 分段操作列表（最多 500 项）；与 inputPath 互斥，均省略时只读查询'),
+      inputPath: z.string().trim().min(1, 'inputPath 不能为空').optional().describe('本机 JSON 文件路径（包含 operations 数组或 { operations: [...] }）；与 operations 互斥'),
+      queryBeats: bpmBeatQuerySchema.optional().describe('可选：基于操作后的最新分段配置，按时间区间计算精确节拍/小节时间戳列表'),
+      outputPath: z.string().trim().min(1, 'outputPath 不能为空').optional().describe('可选输出 JSON 路径，将分段与 queryBeats 结果写入磁盘仅返回摘要')
+    }).superRefine((input, context) => {
+      if (input.operations !== undefined && input.inputPath !== undefined) {
+        context.addIssue({ code: 'custom', message: 'operations 与 inputPath 不能同时传入' })
+      }
+      if (input.outputPath === undefined && input.queryBeats?.maxCount !== undefined && input.queryBeats.maxCount > 1000) {
+        context.addIssue({ code: 'custom', message: '未使用 outputPath 时 queryBeats.maxCount 不能超过 1000' })
+      }
+    }),
+    async (input) => {
+      const outPath = input.outputPath ? await assertWritableOutputPath(input.outputPath, 'outputPath') : undefined
+      let resolvedOps = input.operations
+      if (input.inputPath !== undefined) {
+        const { parsed } = await readJsonFile(input.inputPath, 'inputPath')
+        const candidate = Array.isArray(parsed) ? parsed : (isRecord(parsed) ? parsed.operations : undefined)
+        resolvedOps = bpmOpsArraySchema.parse(candidate)
+      }
+      const queryBeats = input.queryBeats
+        ? {
+            ...input.queryBeats,
+            maxCount: input.queryBeats.maxCount ?? (outPath ? 20_000 : 1000)
+          }
+        : undefined
+      return compactGenericResult(await callEditor('editor.manageBpm', {
+        ...(resolvedOps ? { operations: resolvedOps } : {}),
+        ...(queryBeats ? { queryBeats } : {}),
+        ...(outPath ? { outputPath: outPath } : {})
+      }))
+    }
   )
   registerTool(
     'apply_stroke',
-    '生成描边弹幕',
-    '为当前选择生成描边副本。',
+    '为目标弹幕生成描边副本',
+    '为目标弹幕在 8 个方向生成描边副本（若源弹幕属于编组，新副本自动继承该编组），不改变人类界面选区。必须通过 select、ids 或 idsPath 三选一指定目标。',
     z.strictObject({
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
       width: z.number().finite().min(1).max(1000),
-      color: colorStringInput
-    }),
-    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@toolbar.stroke', method: input }))
+      color: colorStringInput,
+      allowNegative: allowNegativeParamInput
+    }).superRefine((input, context) => validateTargetSelection(input, context, true)),
+    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+      ...(await resolveTargetPayload(input)),
+      field: '@toolbar.stroke',
+      method: { width: input.width, color: input.color },
+      ...(input.allowNegative !== undefined ? { allowNegative: input.allowNegative } : {})
+    }))
   )
   registerTool(
     'center_danmakus',
-    '弹幕居中',
-    '按画布尺寸和文字测量结果居中当前选择的 X 或 Y 坐标（含 zRotate 旋转包围盒补偿）。测量失败时整次操作取消。axis=x 居中 X 坐标（将 transform.start.x / transform.end.x 设为 ((screenWidth - box.width) / 2) - box.minX，沿画布垂直中轴线左右居中）；axis=y 居中 Y 坐标（将 transform.start.y / transform.end.y 设为 ((screenHeight - box.height) / 2) - box.minY，沿画布水平中轴线上下居中）。',
+    '居中目标弹幕',
+    '按画布尺寸和文字测量结果居中目标弹幕的 X 或 Y 坐标（含 zRotate 旋转包围盒补偿），不改变人类界面选区。必须通过 select、ids 或 idsPath 三选一指定目标。axis=x 左右居中，axis=y 上下居中。',
     z.strictObject({
-      axis: z.enum(['x', 'y']).describe('x：居中 X 坐标（左右居中，对应工具栏“垂直居中”）；y：居中 Y 坐标（上下居中，对应工具栏“水平居中”）'),
-      scope: scopeInput.optional()
-    }),
-    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@toolbar.center', method: input }))
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
+      axis: z.enum(['x', 'y']).describe('x：居中 X 坐标（左右居中）；y：居中 Y 坐标（上下居中）'),
+      scope: scopeInput.optional(),
+      allowNegative: allowNegativeParamInput
+    }).superRefine((input, context) => validateTargetSelection(input, context, true)),
+    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+      ...(await resolveTargetPayload(input)),
+      field: '@toolbar.center',
+      method: { axis: input.axis, ...(input.scope !== undefined ? { scope: input.scope } : {}) },
+      ...(input.allowNegative !== undefined ? { allowNegative: input.allowNegative } : {})
+    }))
   )
   registerTool(
     'copy_coordinates',
-    '复制弹幕坐标',
-    '在每条当前选择的弹幕内部复制起始坐标或结束坐标（省略 direction 时默认 startToEnd）。',
+    '复制目标弹幕坐标',
+    '在每条目标弹幕内部复制起始坐标或结束坐标（省略 direction 时默认 startToEnd），不改变人类界面选区。必须通过 select、ids 或 idsPath 三选一指定目标。',
     z.strictObject({
-      direction: z.enum(['startToEnd', 'endToStart']).default('startToEnd').describe('复制方向：startToEnd（默认，起点复制到终点）或 endToStart（终点复制到起点）')
-    }),
-    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@toolbar.copy', method: input }))
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
+      direction: z.enum(['startToEnd', 'endToStart']).default('startToEnd').describe('复制方向：startToEnd（默认）或 endToStart'),
+      allowNegative: allowNegativeParamInput
+    }).superRefine((input, context) => validateTargetSelection(input, context, true)),
+    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+      ...(await resolveTargetPayload(input)),
+      field: '@toolbar.copy',
+      method: { direction: input.direction },
+      ...(input.allowNegative !== undefined ? { allowNegative: input.allowNegative } : {})
+    }))
   )
   registerTool(
     'swap_coordinates',
-    '互换弹幕坐标',
-    '互换当前选择的起始坐标与结束坐标。',
-    emptyInput,
-    async () => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@toolbar.swap', method: {} }))
+    '互换目标弹幕坐标',
+    '互换目标弹幕的起始坐标与结束坐标，不改变人类界面选区。必须通过 select、ids 或 idsPath 三选一指定目标。',
+    z.strictObject({
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
+      allowNegative: allowNegativeParamInput
+    }).superRefine((input, context) => validateTargetSelection(input, context, true)),
+    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+      ...(await resolveTargetPayload(input)),
+      field: '@toolbar.swap',
+      method: {},
+      ...(input.allowNegative !== undefined ? { allowNegative: input.allowNegative } : {})
+    }))
   )
   registerTool(
     'mirror_danmakus',
-    '镜像弹幕',
-    '按画布宽度或高度镜像当前选择。',
-    z.strictObject({ axis: z.enum(['horizontal', 'vertical']) }),
-    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@toolbar.mirror', method: input }))
+    '镜像目标弹幕',
+    '按画布宽度或高度镜像目标弹幕，不改变人类界面选区。必须通过 select、ids 或 idsPath 三选一指定目标。',
+    z.strictObject({
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
+      axis: z.enum(['horizontal', 'vertical']),
+      allowNegative: allowNegativeParamInput
+    }).superRefine((input, context) => validateTargetSelection(input, context, true)),
+    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+      ...(await resolveTargetPayload(input)),
+      field: '@toolbar.mirror',
+      method: { axis: input.axis },
+      ...(input.allowNegative !== undefined ? { allowNegative: input.allowNegative } : {})
+    }))
   )
   registerTool(
     'calculate_rotation',
-    '根据坐标计算旋转角',
-    '根据当前选择的起点和终点重新计算 Z 轴旋转角。',
-    emptyInput,
-    async () => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@toolbar.calculateRotation', method: {} }))
+    '根据坐标计算目标弹幕旋转角',
+    '根据目标弹幕的起点和终点重新计算 Z 轴旋转角，不改变人类界面选区。必须通过 select、ids 或 idsPath 三选一指定目标。',
+    z.strictObject({
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
+      allowNegative: allowNegativeParamInput
+    }).superRefine((input, context) => validateTargetSelection(input, context, true)),
+    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+      ...(await resolveTargetPayload(input)),
+      field: '@toolbar.calculateRotation',
+      method: {},
+      ...(input.allowNegative !== undefined ? { allowNegative: input.allowNegative } : {})
+    }))
   )
   const angleInputSchema = z.string().trim().refine(
     (value) => value === '' || /^[+-]?\d+(?:\.\d+)?$/.test(value),
@@ -1572,32 +2270,55 @@ function createMcpServer() {
   ).default('')
   registerTool(
     'set_movement_length',
-    '设置弹幕运动长度',
-    '保留起点，按长度和角度设置当前选择的终点坐标。角度留空时沿用弹幕现有角度。',
+    '设置目标弹幕运动长度',
+    '保留起点，按长度和角度设置目标弹幕的终点坐标，不改变人类界面选区。必须通过 select、ids 或 idsPath 三选一指定目标。角度留空时沿用弹幕现有角度。',
     z.strictObject({
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
       angle: angleInputSchema,
-      length: z.number().finite().min(-100_000).max(100_000)
-    }),
-    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@toolbar.length', method: input }))
+      length: z.number().finite().min(-100_000).max(100_000),
+      allowNegative: allowNegativeParamInput
+    }).superRefine((input, context) => validateTargetSelection(input, context, true)),
+    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+      ...(await resolveTargetPayload(input)),
+      field: '@toolbar.length',
+      method: { angle: input.angle, length: input.length },
+      ...(input.allowNegative !== undefined ? { allowNegative: input.allowNegative } : {})
+    }))
   )
   registerTool(
     'lock_movement_angle',
-    '锁定运动角度',
-    '在指定坐标轴变化后投影另一个坐标，保持角度不变。angle 可留空沿用弹幕旋转角，也可传绝对角度或相对角度。',
+    '锁定目标弹幕运动角度',
+    '在指定坐标轴变化后投影另一个坐标保持角度不变，不改变人类界面选区。必须通过 select、ids 或 idsPath 三选一指定目标。',
     z.strictObject({
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
       changedAxis: z.enum(['x', 'y']),
-      angle: angleInputSchema
-    }),
-    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@toolbar.lockAngle', method: input }))
+      angle: angleInputSchema,
+      allowNegative: allowNegativeParamInput
+    }).superRefine((input, context) => validateTargetSelection(input, context, true)),
+    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+      ...(await resolveTargetPayload(input)),
+      field: '@toolbar.lockAngle',
+      method: { changedAxis: input.changedAxis, angle: input.angle },
+      ...(input.allowNegative !== undefined ? { allowNegative: input.allowNegative } : {})
+    }))
   )
   registerTool(
     'split_danmakus',
-    '分割弹幕',
-    '将当前选择按行（line）、按字（letter）或按指定时间点（time，需传入 timeMs）分割。按字分割依赖界面文字测量，测量失败时整次操作取消。',
+    '分割目标弹幕',
+    '将目标弹幕按行（line）、按字（letter）或按指定时间点（time，必填 timeMs）分割（若源弹幕属于编组，新片段自动继承该编组），不改变人类界面选区。必须通过 select、ids 或 idsPath 三选一指定目标。',
     z.strictObject({
+      select: selectParamInput.optional(),
+      ids: idsParamInput.optional(),
+      idsPath: idsPathParamInput.optional(),
       mode: z.enum(['line', 'letter', 'time']),
-      timeMs: z.number().finite().nonnegative().optional().describe('时间分割目标时间点（毫秒）；mode 为 time 时必填，mode 为 line 或 letter 时不可传入')
+      timeMs: z.number().finite().nonnegative().optional().describe('时间分割目标时间点（毫秒）；mode 为 time 时必填，mode 为 line 或 letter 时不可传入'),
+      allowNegative: allowNegativeParamInput
     }).superRefine((input, context) => {
+      validateTargetSelection(input, context, true)
       if (input.mode === 'time' && input.timeMs === undefined) {
         context.addIssue({ code: 'custom', message: 'mode 为 time 时必须传入 timeMs' })
       }
@@ -1605,7 +2326,12 @@ function createMcpServer() {
         context.addIssue({ code: 'custom', message: '只有 mode 为 time 时才能传入 timeMs' })
       }
     }),
-    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@toolbar.split', method: input }))
+    async (input) => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', {
+      ...(await resolveTargetPayload(input)),
+      field: '@toolbar.split',
+      method: { mode: input.mode, ...(input.timeMs !== undefined ? { timeMs: input.timeMs } : {}) },
+      ...(input.allowNegative !== undefined ? { allowNegative: input.allowNegative } : {})
+    }))
   )
   registerTool(
     'undo_edit',

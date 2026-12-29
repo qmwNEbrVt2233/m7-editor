@@ -716,17 +716,19 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <p><strong>选择筛选命令：</strong></p>
     <ul>
       <li>命令类型声明 <code>/s</code></li>
-      <li>规则列表（或）使用 <code>;</code> 分隔，筛选规则（与）使用 <code>,</code> 分隔</li>
+      <li>规则列表（或）使用 <code>;</code> 分隔，筛选规则（与）使用 <code>,</code> 分隔；任意单条规则前可加 <code>!</code> 取反（如 <code>!group:"'背景'"</code>、<code>!selecting</code>）</li>
       <li>关键字条件：<code>all</code>（全选）、<code>none</code>（清空选择）、<code>selecting</code>（保持当前选择）</li>
       <li>单个筛选规则格式：<code>筛选字段名:"规则"</code>（双引号内多个条件用 <code>,</code> 表示或）</li>
       <ul>
-        <li><code>id</code> 与数值字段统一支持：单个数值/表达式（如 <code>"7"</code>）、闭区间（<code>"1~3"</code> / <code>"1000~5000"</code>）、半开区间（<code>"10~"</code> / <code>"~5000"</code>）</li>
+        <li><code>id</code> 与数值字段（含计算字段 <code>endTime</code> = <code>startTime + duration</code>）统一支持：单个数值/表达式（如 <code>"7"</code>）、闭区间（<code>"1~3"</code> / <code>"1000~5000"</code>）、半开区间（<code>"10~"</code> / <code>"~5000"</code>）</li>
         <li>正则表达式：<code>"&lt;^Hello.*$&gt;"</code></li>
         <li>严格字符串匹配：<code>"'匹配值'"</code>（非数字字符串 ID 或文本精确匹配）</li>
-        <li><code>stroke</code> 支持直接写 <code>true</code>/<code>false</code>；<code>easing</code> 支持直接写 <code>speedup</code>/<code>speeddown</code></li>
+        <li><code>group</code> / <code>groupId</code>：按编组名或 ID 筛选，额外支持 <code>none</code>（未编组）与 <code>any</code>（已编组）</li>
+        <li><code>track</code>（或 <code>trackName</code>）：按轨道显示名（自定义名或 <code>L1</code>/<code>L2</code>…）精确或正则筛选</li>
+        <li><code>stroke</code> / <code>trackLocked</code> / <code>trackHidden</code> / <code>trackSolo</code> / <code>trackVisible</code> 支持直接写 <code>true</code>/<code>false</code>；<code>easing</code> 支持直接写 <code>speedup</code>/<code>speeddown</code></li>
       </ul>
     </ul>
-    <ul><li><strong>例：</strong><kbd>/s id:"1~3,7,19"; startTime:"1000~56000,300",text:"<^sample>"; size:"127"</kbd></li></ul>
+    <ul><li><strong>例：</strong><kbd>/s id:"1~3,7,19"; startTime:"1000~56000,300",text:"<^sample>",!group:"'背景'"; size:"127"</kbd></li></ul>
 
     <p><strong>命令增强特性：</strong></p>
     <ul>
@@ -767,13 +769,13 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li><strong>自动参与吸附</strong>：拖动或缩放弹幕块以及拖动 A-B 循环手柄时，时间轴会自动将标记点纳入吸附目标</li>
     </ul>
 
-    <h3>BPM 节拍网格与吸附</h3>
+    <h3>BPM 节拍网格、分段变速（Tempo Map）与吸附</h3>
     <ul>
-      <li><strong>开关快捷键</strong>：按 <kbd>G</kbd> 键快速显示或隐藏 BPM 节拍网格，也可在顶边栏「辅助 → BPM」面板中配置</li>
-      <li><strong>参数配置</strong>：支持 BPM（20~400，支持小数）、偏移量（ms，支持一键“对齐播放头”）、每小节拍数（2~12，默认 4）以及拍内细分（1 / 2 / 4 / 8）</li>
-      <li><strong>Tap Tempo 测速</strong>：在 BPM 面板中跟随音乐节奏连续点击「Tap 测速」按钮，系统会根据点击间隔滑动平均自动计算并应用 BPM</li>
-      <li><strong>自适应防遮挡密度</strong>：小节线高亮显示并标注小节号，拍线与细分线层次分明；当缩放比例较小时自动隐藏过密细分/拍线并按倍小节显示，避免形成密不透风的线条墙</li>
-      <li><strong>节拍线吸附</strong>：开启节拍网格与「吸附节拍线」后，拖动或调整弹幕块、标记和 A-B 手柄时会自动吸附到当前可见的节拍线上</li>
+      <li><strong>开关快捷键</strong>：按 <kbd>G</kbd> 键快速显示或隐藏 BPM 节拍网格，在设置面板（<kbd>Ctrl + ,</kbd>）的「时间轴与辅助」中统一配置</li>
+      <li><strong>可变 BPM 与分段拍号</strong>：支持任意数量的变速段（按起点时间自动升序排列），每段可独立设定起点时间（首段支持负值偏移以对齐提前起拍，后续段均 ≥ 0）、BPM（20~400，支持小数）、每小节拍数（2~12，如 4/4、3/4、6/8）、拍内细分（1 / 2 / 4 / 8）及可选段名；向下兼容旧工程的单 BPM 配置</li>
+      <li><strong>标尺变速旗标与连续小节号</strong>：存在多段或命名段时，时间轴标尺自动渲染青色变速旗标（如 <code>♩160 3/4 副歌</code>）与高亮分界线，单击跳转、双击直达设置；小节号跨变速段自动衔接且自适应防重叠</li>
+      <li><strong>Tap Tempo 测速</strong>：在设置面板点击「Tap 测速」按钮跟随音乐节奏连续点击，系统会自动测算并更新<strong>当前播放头所在分段</strong>的 BPM</li>
+      <li><strong>自适应密度与跨段吸附</strong>：各变速段按自身 BPM 独立决定可见的细分/拍/小节密度；开启「吸附节拍线」后，拖动或调整弹幕块、标记和 A-B 手柄时会自动跨段吸附到最近的节拍线或变速分界点</li>
     </ul>
 
     <h3>A-B 循环播放</h3>

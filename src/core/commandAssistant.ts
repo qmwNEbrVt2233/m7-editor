@@ -49,19 +49,28 @@ const NUMERIC_FIELD_SUGGESTIONS: readonly CommandSuggestion[] = [
 
 const FILTER_ONLY_FIELD_SUGGESTIONS: readonly CommandSuggestion[] = [
   { label: 'id', insertText: 'id', category: 'field', description: '弹幕 ID（仅筛选）' },
+  { label: 'endTime', insertText: 'endTime', category: 'field', description: '结束时间 startTime + duration（仅筛选）' },
   { label: 'text', insertText: 'text', category: 'field', description: '文本内容（仅筛选）' },
   { label: 'font', insertText: 'font', category: 'field', description: '字体名称（仅筛选）' },
   { label: 'color', insertText: 'color', category: 'field', description: '颜色值（仅筛选）' },
   { label: 'stroke', insertText: 'stroke', category: 'field', description: '是否描边（true/false）' },
-  { label: 'easing', insertText: 'easing', category: 'field', description: '缓动模式（speedup/speeddown）' }
+  { label: 'easing', insertText: 'easing', category: 'field', description: '缓动模式（speedup/speeddown）' },
+  { label: 'group', insertText: 'group', category: 'field', description: '所属编组名/ID（支持 none/any）' },
+  { label: 'groupId', insertText: 'groupId', category: 'field', description: '所属编组 ID（支持 none/any）' },
+  { label: 'track', insertText: 'track', category: 'field', description: '所在轨道名（自定义名或 L1/L2…）' },
+  { label: 'trackLocked', insertText: 'trackLocked', category: 'field', description: '轨道是否锁定（true/false）' },
+  { label: 'trackHidden', insertText: 'trackHidden', category: 'field', description: '轨道是否隐藏（true/false）' },
+  { label: 'trackSolo', insertText: 'trackSolo', category: 'field', description: '轨道是否独奏（true/false）' },
+  { label: 'trackVisible', insertText: 'trackVisible', category: 'field', description: '轨道预览是否可见（true/false）' }
 ]
 
 const FILTER_KEYWORD_SUGGESTIONS: readonly CommandSuggestion[] = [
   { label: 'all', insertText: 'all', category: 'keyword', description: '选择全部弹幕' },
-  { label: 'none', insertText: 'none', category: 'keyword', description: '清空选择' },
+  { label: 'none', insertText: 'none', category: 'keyword', description: '清空选择 / 无编组' },
+  { label: 'any', insertText: 'any', category: 'keyword', description: '任意已编组（用于 group/groupId）' },
   { label: 'selecting', insertText: 'selecting', category: 'keyword', description: '保留当前已选弹幕' },
-  { label: 'true', insertText: 'true', category: 'keyword', description: '布尔真（用于 stroke）' },
-  { label: 'false', insertText: 'false', category: 'keyword', description: '布尔假（用于 stroke）' },
+  { label: 'true', insertText: 'true', category: 'keyword', description: '布尔真（用于 stroke / track*）' },
+  { label: 'false', insertText: 'false', category: 'keyword', description: '布尔假（用于 stroke / track*）' },
   { label: 'speedup', insertText: 'speedup', category: 'keyword', description: '加速缓动' },
   { label: 'speeddown', insertText: 'speeddown', category: 'keyword', description: '减速缓动' }
 ]
