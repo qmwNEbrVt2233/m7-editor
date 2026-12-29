@@ -882,6 +882,8 @@ export const useEditorStore = defineStore('editor', {
       showCharArtGenerator: false,
       showTemplateManager: false,
       showSpecialCharPicker: false,
+      showSubtitleImporter: false,
+      showPreflightDialog: false,
       danmakuTemplates: [] as DanmakuTemplateRecord[],
       selectedDanmakuTemplateName: savedGlobalSettings?.selectedDanmakuTemplateName || '',
       replaceDefaultDanmakuWithTemplate: savedGlobalSettings?.replaceDefaultDanmakuWithTemplate || false,
@@ -3904,6 +3906,105 @@ export const useEditorStore = defineStore('editor', {
       this.selectedIds = danmakusToAdd.map((danmaku) => danmaku.id)
       historyManager.recordSnapshot(this.danmakus, `${historyLabel}${danmakusToAdd.length}条`, true)
       return danmakusToAdd
+    },
+
+    async importSubtitleDanmakus(
+      drafts: DanmakuItem[],
+      options: { mode: 'merge' | 'replace'; historyLabel?: string }
+    ): Promise<{ createdIds: string[]; count: number }> {
+      return withEditorOperationLock(async () => {
+        if (!Array.isArray(drafts) || drafts.length === 0) {
+          return { createdIds: [], count: 0 }
+        }
+        this._flushPendingHistoryTimers()
+        historyManager.ensureBaseline(this.danmakus)
+
+        const defaultDuration = this.getDefaultDanmakuDuration()
+        const prepared = drafts.map((draft) => {
+          const cloned = cloneDanmakuShallowDeep(draft)
+          cloned.startTime = Math.max(0, Math.round(cloned.startTime))
+          cloned.layer = Math.max(0, Math.round(cloned.layer))
+          cloned.content.size = Math.max(10, Math.min(127, Math.round(cloned.content.size)))
+          cloned.content.color = normalizeColor(cloned.content.color) || '#FFFFFF'
+          cloned.animation.duration = Math.max(
+            1,
+            Math.round(Number.isFinite(draft?.animation?.duration) && draft.animation.duration > 0
+              ? draft.animation.duration
+              : defaultDuration)
+          )
+          cloned.animation.moveDuration = Math.max(0, Math.round(cloned.animation.moveDuration))
+          cloned.animation.delay = Math.max(0, Math.round(cloned.animation.delay))
+          return cloned
+        })
+
+        if (options.mode === 'replace') {
+          prepared.forEach((danmaku, index) => {
+            danmaku.id = String(index + 1)
+          })
+          this.danmakus = []
+          this.assignLayersForDanmakusSequentially(prepared)
+          this.danmakus = prepared
+        } else {
+          const usedIds = new Set<string>()
+          let currentMaxId = 0
+          for (const danmaku of this.danmakus as DanmakuItem[]) {
+            if (!danmaku?.id) continue
+            usedIds.add(danmaku.id)
+            if (/^\d+$/.test(danmaku.id)) {
+              const id = Number.parseInt(danmaku.id, 10)
+              if (Number.isSafeInteger(id) && id > currentMaxId) {
+                currentMaxId = id
+              }
+            }
+          }
+          prepared.forEach((danmaku) => {
+            do {
+              ++currentMaxId
+            } while (usedIds.has(String(currentMaxId)))
+            const nextId = String(currentMaxId)
+            usedIds.add(nextId)
+            danmaku.id = nextId
+          })
+          this.assignLayersForDanmakusSequentially(prepared)
+          this.danmakus.push(...prepared)
+        }
+
+        this.markDanmakusDirty()
+        const createdIds = prepared.map((danmaku) => danmaku.id)
+        this.selectedIds = createdIds
+        const label = options.historyLabel
+          || (options.mode === 'replace'
+            ? `替换导入字幕/工程(${prepared.length}条)`
+            : `导入字幕/工程(${prepared.length}条)`)
+        historyManager.recordSnapshot(this.danmakus, label, true)
+        return { createdIds, count: prepared.length }
+      })
+    },
+
+    async applyPreflightBatchMutation(
+      mutator: (danmakus: readonly DanmakuItem[]) => { danmakus: DanmakuItem[]; affectedIds?: string[] },
+      historyLabel: string
+    ): Promise<{ changed: boolean; affectedIds: string[] }> {
+      return withEditorOperationLock(async () => {
+        this._flushPendingHistoryTimers()
+        historyManager.ensureBaseline(this.danmakus)
+
+        const result = mutator(this.danmakus)
+        const affectedIds = result.affectedIds ?? []
+        if (affectedIds.length === 0 && result.danmakus.length === this.danmakus.length) {
+          return { changed: false, affectedIds: [] }
+        }
+
+        this.danmakus = result.danmakus
+        const validIds = new Set(this.danmakus.map((d: DanmakuItem) => d.id))
+        const remainingAffected = affectedIds.filter((id) => validIds.has(id))
+        this.selectedIds = remainingAffected.length > 0
+          ? remainingAffected
+          : this.selectedIds.filter((id: string) => validIds.has(id))
+        this.markDanmakusDirty()
+        historyManager.recordSnapshot(this.danmakus, historyLabel, true)
+        return { changed: true, affectedIds }
+      })
     },
 
     insertSelectedDanmakuTemplate(): boolean {

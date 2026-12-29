@@ -355,6 +355,8 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li><strong>导出 XML</strong></li>
       <li><strong>导出 BAS</strong></li>
       <li><strong>导入 XML</strong></li>
+      <li><strong>导入字幕/工程</strong>（<kbd>Ctrl + Shift + I</kbd>）</li>
+      <li><strong>发送前体检</strong>（<kbd>Ctrl + Shift + K</kbd>）</li>
       <li><strong>保存缓存</strong></li>
       <li><strong>加载缓存</strong></li>
       <li><strong>清空缓存工程</strong></li>
@@ -936,6 +938,55 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li><strong>黑色描边自动规避</strong>：由于 BAS 将 <code>strokeColor = 0x000000</code> 判为假值并跳过描边，启用描边时自动输出 <code>strokeWidth = 1</code> 与 <code>strokeColor = 0x000001</code>，关闭描边时显式输出 <code>textShadow = 0</code>。</li>
       <li><strong>3D 旋转与透视</strong>：<code>yRotate</code> 按 <code>-yRotate</code> 映射以匹配 M7 的 <code>rotateY(360 - yRotate)</code>；同时包含 <code>zRotate</code> 与 <code>yRotate</code> 时自动通过矩阵分解转为 BAS 的 <code>rotateX/rotateY/rotateZ</code> 顺序。注意 BAS 舞台采用 55° 水平视场角透视，画布边缘 3D 效果可能与 M7 存在轻微差异。</li>
       <li><strong>严格语法合规</strong>：所有 <code>def</code> 严格位于 <code>set</code> 之前，仅使用 ASCII 标识符与单行 <code>//</code> 注释，每条 <code>set</code> 显式附带时长，禁止嵌套并联与串联块。</li>
+    </ul>
+  `,
+
+  'import-export-subtitles': `
+    <subtitle>字幕 / 工程导入</subtitle>
+    <p>在顶边栏「文件」菜单点击 <code>导入字幕/工程</code> 或按下 <kbd>Ctrl + Shift + I</kbd> 打开多格式字幕与外部工程导入器（按 <kbd>Escape</kbd> 关闭）。</p>
+
+    <h3>支持的格式与解析能力</h3>
+    <table class="help-table">
+      <thead><tr><th>格式</th><th>扩展名</th><th>解析特性</th></tr></thead>
+      <tbody>
+        <tr><td><strong>SubRip</strong></td><td><code>.srt</code></td><td>解析时间轴区间（支持逗号与小数点毫秒），提取 <code>&lt;font color="..."&gt;</code> 颜色并清理 <code>&lt;i&gt;</code>/<code>&lt;b&gt;</code> 等基础 HTML 标签，保留多行文本</td></tr>
+        <tr><td><strong>LRC 歌词</strong></td><td><code>.lrc</code></td><td>支持 <code>[mm:ss.xx]</code> / <code>[mm:ss.xxx]</code>、单行多时间戳（如副歌复用）、增强卡拉 OK 标签 <code>&lt;mm:ss.xx&gt;</code>（可选移除或按词拆分）、自动应用 <code>[offset:]</code> 偏移并跳过元数据标签；可配置末行默认时长与单行最大时长上限</td></tr>
+        <tr><td><strong>ASS / SSA</strong></td><td><code>.ass</code> / <code>.ssa</code></td><td>解析 <code>[Script Info]</code>（PlayResX/Y）、<code>[V4+ Styles]</code>（字体/字号/BGR颜色/描边/对齐）与 <code>[Events]</code>；支持 <code>\\pos</code>、<code>\\move(x1,y1,x2,y2[,t1,t2])</code>、<code>\\c</code>/<code>\\1c</code>、<code>\\fs</code>、<code>\\frz</code>、<code>\\fad</code>、<code>\\alpha</code>/<code>\\1a</code> 与 <code>\\N</code> 换行，并自动按当前画布比例缩放坐标与字号</td></tr>
+        <tr><td><strong>AviUtl EXO</strong></td><td><code>.exo</code></td><td>自动识别 UTF-8 与日文 Shift-JIS 编码；读取 <code>[exedit]</code> 分辨率与精确帧率（rate/scale），解码文本对象 <code>text=</code> 的 UTF-16LE 十六进制字段，并映射 <code>X</code>/<code>Y</code>/<code>拡大率</code>/<code>透明度</code>/<code>回転</code> 及起止线性关键帧至 M7 起止坐标、旋转与透明度动画</td></tr>
+      </tbody>
+    </table>
+
+    <h3>输入方式与导入选项</h3>
+    <ul>
+      <li><strong>文件导入 / 拖拽</strong>：支持点击浏览或直接拖拽文件进弹窗（桌面端与网页版通用），自动嗅探文件编码与格式</li>
+      <li><strong>直接粘贴文本</strong>：无需本地文件，直接粘贴字幕原文即可实时解析与预览</li>
+      <li><strong>样式与定位</strong>：可配置默认字体、字号（10~127）、颜色、描边、位置模式（底部居中 / 屏幕正中 / 顶部居中 / 保留源坐标）以及是否将多行字幕拆分为独立弹幕</li>
+      <li><strong>时间与写入模式</strong>：支持正负毫秒偏移、将最早一条对齐至当前播放头、以及「合并到当前工程」（自动分配 ID 与避让 Layer）或「替换当前工程」；写入均记录单条可撤销历史快照（<kbd>Ctrl + Z</kbd> 一键撤回）</li>
+    </ul>
+  `,
+
+  'interface-preflight': `
+    <subtitle>发送前体检（Bilibili M7 Preflight）</subtitle>
+    <p>在顶边栏「文件」菜单点击 <code>发送前体检</code> 或按下 <kbd>Ctrl + Shift + K</kbd> 打开体检面板（按 <kbd>Escape</kbd> 关闭），在导出 XML 或发送至 B 站前全面排查弹幕规范与性能风险。</p>
+
+    <h3>检测规则</h3>
+    <ul>
+      <li><strong>错误级</strong>：文本超出 B 站 M7 <code>255</code> 个 UTF-16 字符硬上限、生存时间 ≤ 0ms、字号超出 <code>10~127</code> 规范区间、开启「XML 按百分比导出」时坐标超出当前画布（导出将被强制截断为 <code>0.999</code>）</li>
+      <li><strong>警告级</strong>：不可见废弹幕（起止透明度均为 0）、空文本/纯空白弹幕、纯黑 <code>#000000</code>（十进制为 0，B 站存在特殊处理，建议改为 <code>#000001</code>）、运动时间 + 延迟超过生存时间（位移被截断）、坐标越界、完全重复弹幕、同屏弹幕峰值超过告警阈值</li>
+      <li><strong>提示级</strong>：行尾冗余空格/制表符（浪费 255 字符上限）、静止弹幕运动时长溢出、以及非跨平台本地冷门字体</li>
+    </ul>
+
+    <h3>同屏密度热力图与时间轴联动</h3>
+    <ul>
+      <li>采用精确扫描线算法计算全工程任意时刻的同屏活跃弹幕数，绘制绿 → 琥珀 → 红三段热力曲线与分桶热度带</li>
+      <li>支持自定义密度告警阈值（100 / 200 / 300 或自定义值），自动列出全局峰值与 Top 5 峰值尖峰</li>
+      <li>点击热力图任意位置或峰值芯片，即可立即将播放头跳转至对应时刻，并可选同步选中当前帧所有活跃弹幕</li>
+    </ul>
+
+    <h3>字体兼容性清单与一键安全修复</h3>
+    <ul>
+      <li><strong>字体盘点</strong>：统计工程中所有字体的使用数量与占比，自动区分「跨平台常见」「单平台常见」「本地冷门」三级，点击即可全选对应字体的弹幕以便批量替换</li>
+      <li><strong>一键安全自动修复</strong>：提供 5 项安全批量修复（纯黑 <code>#000000 → #000001</code>、清理不可见/空文本废弹幕、裁剪行尾空格、去重完全重复弹幕、修正越界字号至 <code>10~127</code>），每项修复均生成单条可撤销历史快照，可随时 <kbd>Ctrl + Z</kbd> 还原</li>
     </ul>
   `,
 

@@ -28,6 +28,14 @@
     />
     <VideoExportDialog v-model:visible="showVideoExport" />
     <BasExportDialog v-model:visible="showBasExport" />
+    <SubtitleImportDialog
+      :visible="editorReady && store.showSubtitleImporter && !store.screenRecordingMode"
+      @update:visible="store.showSubtitleImporter = $event"
+    />
+    <PreflightDialog
+      :visible="editorReady && store.showPreflightDialog && !store.screenRecordingMode"
+      @update:visible="store.showPreflightDialog = $event"
+    />
 
     <CreationTools
       :visible="editorReady && store.showCreationTools && !store.screenRecordingMode"
@@ -59,6 +67,8 @@ import { listen } from '@tauri-apps/api/event'
 import Player from './components/player/Player.vue'
 import VideoExportDialog from './components/preference/VideoExportDialog.vue'
 import BasExportDialog from './components/preference/BasExportDialog.vue'
+import SubtitleImportDialog from './components/preference/SubtitleImportDialog.vue'
+import PreflightDialog from './components/preference/PreflightDialog.vue'
 import TopSidebar from './components/preference/TopSideBar.vue'
 import EditorPanel from './components/editor/editorPanel.vue'
 import Timeline from './components/timeline/timeline.vue'
@@ -405,6 +415,8 @@ function canApplyDanmakuVisibilityShortcut() {
     !store.showProjectManager &&
     !store.showTemplateManager &&
     !showBasExport.value &&
+    !store.showSubtitleImporter &&
+    !store.showPreflightDialog &&
     !help.isVisible &&
     !notice.isVisible &&
     !isTextEditingTarget(document.activeElement)
@@ -472,6 +484,24 @@ function showContextualHelp() {
   if (store.showCharArtGenerator) {
     if (!help.isVisible) {
       help.show('interface-char-art')
+    } else {
+      help.hide()
+    }
+    return
+  }
+
+  if (store.showSubtitleImporter) {
+    if (!help.isVisible) {
+      help.show('import-export-subtitles')
+    } else {
+      help.hide()
+    }
+    return
+  }
+
+  if (store.showPreflightDialog) {
+    if (!help.isVisible) {
+      help.show('interface-preflight')
     } else {
       help.hide()
     }
@@ -562,7 +592,9 @@ async function handleKeyDown(e: KeyboardEvent) {
       !help.isVisible &&
       !store.showCreationTools &&
       !store.showCharArtGenerator &&
-      !showBasExport.value
+      !showBasExport.value &&
+      !store.showSubtitleImporter &&
+      !store.showPreflightDialog
     ) {
       if (isTextEditingTarget(e.target) && e.target instanceof HTMLElement) {
         e.target.blur()
@@ -586,6 +618,20 @@ async function handleKeyDown(e: KeyboardEvent) {
     e.preventDefault()
     store.showSpecialCharPicker = false
     return
+  }
+
+  // Esc 关闭字幕导入 / 发送前体检弹窗（输入框聚焦时也可直接关闭，避免 select 下拉被误拦截）
+  if (e.key === 'Escape' && !help.isVisible && !(e.target instanceof HTMLSelectElement)) {
+    if (store.showSubtitleImporter) {
+      e.preventDefault()
+      store.showSubtitleImporter = false
+      return
+    }
+    if (store.showPreflightDialog) {
+      e.preventDefault()
+      store.showPreflightDialog = false
+      return
+    }
   }
 
   if (isTextEditingTarget(e.target)) {
@@ -667,6 +713,8 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showTemplateManager = !store.showTemplateManager
     store.showCreationTools = false
     store.showCharArtGenerator = false
+    store.showSubtitleImporter = false
+    store.showPreflightDialog = false
     help.hide()
     return
   }
@@ -676,7 +724,35 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showCharArtGenerator = !store.showCharArtGenerator
     store.showCreationTools = false
     store.showTemplateManager = false
+    store.showSubtitleImporter = false
+    store.showPreflightDialog = false
     help.hide()
+    return
+  }
+
+  if ((e.code === 'KeyI' || lowerKey === 'i') && isCtrl && !isAlt && isShift && !store.screenRecordingMode && !store.showProjectManager && !help.isVisible) {
+    e.preventDefault()
+    const nextVisible = !store.showSubtitleImporter
+    store.showSubtitleImporter = nextVisible
+    if (nextVisible) {
+      store.showPreflightDialog = false
+      store.showCreationTools = false
+      store.showCharArtGenerator = false
+      store.showTemplateManager = false
+    }
+    return
+  }
+
+  if ((e.code === 'KeyK' || lowerKey === 'k') && isCtrl && !isAlt && isShift && !store.screenRecordingMode && !store.showProjectManager && !help.isVisible) {
+    e.preventDefault()
+    const nextVisible = !store.showPreflightDialog
+    store.showPreflightDialog = nextVisible
+    if (nextVisible) {
+      store.showSubtitleImporter = false
+      store.showCreationTools = false
+      store.showCharArtGenerator = false
+      store.showTemplateManager = false
+    }
     return
   }
 
@@ -710,6 +786,8 @@ async function handleKeyDown(e: KeyboardEvent) {
     store.showCreationTools = !store.showCreationTools
     store.showCharArtGenerator = false
     store.showTemplateManager = false
+    store.showSubtitleImporter = false
+    store.showPreflightDialog = false
     help.hide()
     return
   }
@@ -749,7 +827,15 @@ async function handleKeyDown(e: KeyboardEvent) {
     return
   }
 
-  if (store.showProjectManager || store.showTemplateManager || store.showCharArtGenerator || showBasExport.value || help.isVisible) {
+  if (
+    store.showProjectManager ||
+    store.showTemplateManager ||
+    store.showCharArtGenerator ||
+    showBasExport.value ||
+    store.showSubtitleImporter ||
+    store.showPreflightDialog ||
+    help.isVisible
+  ) {
     return
   }
 
@@ -816,6 +902,8 @@ async function handleKeyDown(e: KeyboardEvent) {
       store.showCharArtGenerator = false
       store.showSpecialCharPicker = false
       showBasExport.value = false
+      store.showSubtitleImporter = false
+      store.showPreflightDialog = false
       help.hide()
       store.screenRecordingMode = true
       store.setPlaybackRate(1)
@@ -892,6 +980,8 @@ watch(
     !store.showProjectManager &&
     !store.showTemplateManager &&
     !showBasExport.value &&
+    !store.showSubtitleImporter &&
+    !store.showPreflightDialog &&
     !help.isVisible &&
     !notice.isVisible,
   (available) => {
