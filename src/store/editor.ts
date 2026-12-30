@@ -1812,8 +1812,6 @@ export const useEditorStore = defineStore('editor', {
         timeOrigin: options.timeOrigin,
         format: options.format,
         mergeChains: options.mergeChains,
-        seamToleranceMs: options.seamToleranceMs,
-        positionTolerancePx: options.positionTolerancePx,
         includeComments: options.includeComments,
         splitScenes: options.splitScenes,
         sceneGapThresholdMs: options.sceneGapThresholdMs,

@@ -1195,15 +1195,15 @@ const sectionContents = computed<Record<string, string>>(() => ({
 
     <h3>智能链路合并</h3>
     <ul>
-      <li>M7 单条弹幕仅能表达一段线性位移，多段路径往往拆成首尾相接的多条弹幕（常带 +50ms 抗闪烁重叠）。</li>
-      <li>开启<strong>智能链路合并</strong>后，导出器自动识别文本、字体、字号、颜色、描边一致且在<code>衔接容差 (ms)</code>与<code>位置容差 (px)</code>内连续的分段，合并为<strong>单个 <code>def text</code> 对象 + 单条 <code>then</code> 链</strong>，显著减少 DOM 节点与脚本体积。</li>
-      <li>同一对象自动采用正交通道拆分：<code>transform</code>（位置与旋转）与 <code>alpha</code>（透明度）分属不同顶层 <code>then</code> 链，彻底避免 BAS 冲突消解导致的动画丢失。</li>
+      <li>开启<strong>智能链路合并</strong>后，导出器在<strong>严格零时间重叠、零容差截断</strong>的前提下（优先保证与 M7 画面和层级 100% 一致），按 BAS 不可变样式（字体与描边）复用非重叠弹幕对象，对象总数可压缩逼近最大同屏数。</li>
+      <li>合并后的对象会按 M7 全局排序规则（<code>startTime ASC, layer ASC, 原始顺序 ASC</code>）在每段起点通过 <code>steps(1,start)</code> <strong>动态更新 <code>zIndex</code> 与颜色</strong>，不会遗漏后续层级变化。</li>
+      <li>仅变换位姿、透明度、颜色与层级时自动采用 4 条正交顶层 <code>then</code> 链（<code>transform</code> / <code>alpha</code> / <code>color</code> / <code>zIndex</code>）；涉及跨段复用不同文本（<code>content</code>）或字号（<code>fontSize</code>）时自动切换为严格单条顶层 <code>then</code> 链（并省略 <code>def.duration</code>），确保 BAS v2 瞬变触发序号精确同步。</li>
     </ul>
 
     <h3>输出格式与场景拆分</h3>
     <ul>
       <li><strong>纯 BAS 脚本 (.bas)</strong>：支持「相对首条归零（0s 起，面板同步给出建议触发 <code>stime</code>）」或「保留工程绝对时间轴偏移」，可直接复制粘贴到 B 站 BAS 编辑器或保存为文件。</li>
-      <li><strong>B 站模式 9 XML (.xml)</strong>：以 <code>&lt;d p="stime,9,25,16777215,sendTime,0,0,0,10"&gt;</code> 封装并自动完成 XML 实体转义；可选开启<strong>按场景空隙 / 体积自动拆分</strong>，在长间隔空白处或超出单条体积上限时自动切分为多条独立触发的 BAS 弹幕。</li>
+      <li><strong>B 站模式 9 XML (.xml)</strong>：以 <code>&lt;d p="stime,9,25,16777215,sendTime,0,0,0,10"&gt;</code> 封装，自动完成 XML 实体转义并将脚本内的真实换行替换为字面 <code>\\n</code>；可选开启<strong>按场景空隙 / 体积自动拆分</strong>，在长间隔空白处或超出单条体积上限时自动切分为多条独立触发的 BAS 弹幕。</li>
     </ul>
 
     <h3>M7 ↔ BAS 映射细节与注意事项</h3>

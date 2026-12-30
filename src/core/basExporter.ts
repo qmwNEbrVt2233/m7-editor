@@ -6,10 +6,12 @@ import type { DanmakuItem } from './danmaku'
  * 严格遵循 B 站 BAS v2 词法、文法与渲染器编译规范：
  * 1. 仅使用 `[a-zA-Z_][a-zA-Z0-9_]*` 标识符、单行 `//` 注释、双引号字符串与合法转义
  * 2. 所有 `def` 声明严格位于所有 `set` 语句之前
- * 3. 每条 `set` 显式携带时长；缓动字符串严格不含空格
- * 4. 严禁嵌套 `{ ... }` 与 `then`；正交通道拆分（`transform` 与 `alpha` 各自独占顶层 `then` 链）
+ * 3. 每条 `set` 显式携带时长；缓动字符串严格不含空格（使用 `cubic-bezier(...)` 与 `steps(1,start)`）
+ * 4. 严禁嵌套 `{ ... }` 与 `then`；纯 CSS 复用采用正交通道拆分（`transform` / `alpha` / `color` / `zIndex`），
+ *    含 `content`/`fontSize` 瞬变复用采用严格单条顶层 `then` 链（省略 `def.duration`，由链长驱动销毁）
  * 5. `anchorX/Y` 与 `alpha` 为无单位小数；`strokeColor` 纯黑自动写为 `0x000001`
- * 6. 精确匹配 M7 二次缓动（`speedup` / `speeddown` 及其截断曲线）、3D 旋转顺序、层级与生命周期
+ * 6. 严格按 M7 `(startTime ASC, layer ASC, originalIndex ASC)` 规则为每段分配唯一 `zIndex` 并动态切换，
+ *    零时间重叠、零容差截断，优先保证与 M7 100% 视觉与层级一致，同时将对象数压缩逼近最大同屏数
  */
 
 export type BasCoordinateMode = 'percent' | 'pixel'
@@ -23,8 +25,6 @@ export interface BasExportOptions {
   timeOrigin?: BasTimeOriginMode
   format?: BasExportFormat
   mergeChains?: boolean
-  seamToleranceMs?: number
-  positionTolerancePx?: number
   includeComments?: boolean
   splitScenes?: boolean
   sceneGapThresholdMs?: number
@@ -56,6 +56,7 @@ export interface BasExportStats {
   skippedCount: number
   basObjectCount: number
   mergedChainCount: number
+  maxConcurrentCount: number
   reductionPercent: number
   baseTimeMs: number
   totalDurationMs: number
@@ -91,13 +92,11 @@ const DEFAULT_SCREEN_HEIGHT = 450
 const DEFAULT_FONT = 'Microsoft YaHei'
 const DEFAULT_COLOR_HEX = '0xffffff'
 const BLACK_STROKE_HEX = '0x000001'
-const DEFAULT_SEAM_TOLERANCE_MS = 50
-const DEFAULT_POSITION_TOLERANCE_PX = 2
+const STEP_START_EASING = 'steps(1,start)'
 const DEFAULT_SCENE_GAP_THRESHOLD_MS = 3000
 const DEFAULT_MAX_SCENE_BYTES = 65536
 const LARGE_SCRIPT_WARN_BYTES = 50 * 1024
 const LARGE_OBJECT_COUNT_WARN = 200
-const MAX_CHAIN_ROTATION_STEP_DEG = 30
 const EPSILON = 1e-6
 
 const NAMED_COLORS_HEX: Readonly<Record<string, string>> = {
@@ -118,6 +117,7 @@ interface NormalizedSegment {
   id: string
   originalIndex: number
   layer: number
+  m7ZIndex: number
   startTime: number
   duration: number
   endTime: number
@@ -139,7 +139,13 @@ interface NormalizedSegment {
   euler: BasEulerRotation
   opacityFrom: number
   opacityTo: number
-  appearanceKey: string
+  /** BAS `def text` 不可在 `set` 中动态变更的样式键（字体 + 描边） */
+  immutableKey: string
+  hasAnimatedMove: boolean
+  hasAnimatedAlpha: boolean
+  /** 同时存在二次缓动位移与线性透明度渐变时，需要拆分为独立的正交通道 */
+  needsParallel: boolean
+  estimatedStepBytes: number
 }
 
 interface MergedChain {
@@ -148,7 +154,15 @@ interface MergedChain {
   firstLayer: number
   firstOriginalIndex: number
   lastEndTime: number
-  zIndex: number
+  immutableKey: string
+  firstText: string
+  firstSize: number
+  /** 是否存在 `content` 或 `fontSize` 跨段变化（决定是否使用单链瞬变模式） */
+  hasTransienceChange: boolean
+  needsParallel: boolean
+  /** 链内是否出现过 `< 12px` 小字号（规避 BAS v2 瞬变从 `<12px` 切回 `>=12px` 残留 `scale()` 的缺陷） */
+  hasSmallFont: boolean
+  estimatedBytes: number
 }
 
 interface TransformAttrs {
@@ -170,6 +184,40 @@ interface AlphaStep {
   kind: 'wait' | 'set'
   durationMs: number
   alpha?: number
+  easingCss?: string
+}
+
+interface ColorStep {
+  kind: 'wait' | 'set'
+  durationMs: number
+  colorHex?: string
+  easingCss?: string
+}
+
+interface ZIndexStep {
+  kind: 'wait' | 'set'
+  durationMs: number
+  zIndex?: number
+  easingCss?: string
+}
+
+interface UnifiedAttrs {
+  content?: string
+  fontSize?: number
+  x?: number
+  y?: number
+  rotateX?: number
+  rotateY?: number
+  rotateZ?: number
+  alpha?: number
+  colorHex?: string
+  zIndex?: number
+}
+
+interface UnifiedStep {
+  durationMs: number
+  attrs: UnifiedAttrs
+  easingCss?: string
 }
 
 interface BuiltBasObject {
@@ -178,6 +226,16 @@ interface BuiltBasObject {
   defCode: string
   setCodes: string[]
   relEndMs: number
+}
+
+interface CandidateScore {
+  breaksPureCss: number
+  diffText: number
+  diffSize: number
+  convertsPureCss: number
+  diffCost: number
+  gapMs: number
+  distPx: number
 }
 
 function finiteOr(value: unknown, fallback: number): number {
@@ -476,16 +534,10 @@ function getSegmentInitialPosition(seg: NormalizedSegment): { x: number; y: numb
   return { x: seg.startX, y: seg.startY }
 }
 
-function shortestAngleDiffDeg(a: number, b: number): number {
-  const raw = ((b - a + 180) % 360 + 360) % 360 - 180
-  return Math.abs(raw)
-}
-
 function getUtf8ByteLength(text: string): number {
   if (typeof TextEncoder !== 'undefined') {
     return new TextEncoder().encode(text).length
   }
-  // Fallback UTF-8 byte calculation
   let bytes = 0
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i)
@@ -499,45 +551,92 @@ function getUtf8ByteLength(text: string): number {
   return bytes
 }
 
+/**
+ * XML 模式 9 文本转义：转义 XML 特殊字符并将真实换行统一替换为字面 `\n`。
+ */
 function escapeXmlTextContent(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
+    .replace(/\r\n|\r|\n/g, '\\n')
 }
 
 /**
- * 智能链路合并：将具备一致外观且首尾时空连续的多条 M7 分段合并为单条链路
+ * 扫描线精确计算半开区间 `[startTime, endTime)` 的最大同屏弹幕数
+ */
+function computeMaxConcurrentCount(segments: readonly NormalizedSegment[]): number {
+  if (segments.length === 0) return 0
+  const events: Array<{ time: number; delta: number }> = []
+  for (let i = 0; i < segments.length; i += 1) {
+    events.push({ time: segments[i].startTime, delta: 1 })
+    events.push({ time: segments[i].endTime, delta: -1 })
+  }
+  // 同时间点先出后进（-1 在 +1 之前），与严格非重叠 `prev.endTime <= seg.startTime` 语义一致
+  events.sort((a, b) => a.time - b.time || a.delta - b.delta)
+
+  let active = 0
+  let maxActive = 0
+  for (let i = 0; i < events.length; i += 1) {
+    active += events[i].delta
+    if (active > maxActive) {
+      maxActive = active
+    }
+  }
+  return maxActive
+}
+
+function isBetterCandidateScore(next: CandidateScore, best: CandidateScore): boolean {
+  if (next.breaksPureCss !== best.breaksPureCss) return next.breaksPureCss < best.breaksPureCss
+  if (next.diffText !== best.diffText) return next.diffText < best.diffText
+  if (next.diffSize !== best.diffSize) return next.diffSize < best.diffSize
+  if (next.convertsPureCss !== best.convertsPureCss) return next.convertsPureCss < best.convertsPureCss
+  if (next.diffCost !== best.diffCost) return next.diffCost < best.diffCost
+  if (next.gapMs !== best.gapMs) return next.gapMs < best.gapMs
+  return next.distPx < best.distPx
+}
+
+/**
+ * 智能链路合并（区间复用 / 对象池优化）：
+ *
+ * 在严格保证与 M7 渲染 100% 一致的前提下（零时间重叠、零容差截断、每段严格动态切换 M7 `zIndex`）：
+ * 1. 按 BAS `def text` 不可变样式 `(font, stroke)` 分桶。
+ * 2. 仅允许严格非重叠衔接（`prev.endTime <= seg.startTime`），绝不截断前段生命周期。
+ * 3. 充分利用 BAS `then` 串联自由度：动态更新 `x/y/rotate*`、`alpha`、`color`、`zIndex`，
+ *    并在满足 BAS v2 单链瞬变约束（无并发二次位移+线性渐变冲突、无 `<12px -> >=12px` 缩放残留）
+ *    时动态复用 `content` 与 `fontSize`，将总对象数压缩逼近最大同屏数。
+ * 4. 多个空闲链路可用时，优先衔接同文本/同字号/连续位置与零间隙链路，减少多余属性变更并尽量保持纯 CSS 模式。
  */
 function buildMergedChains(
-  segments: NormalizedSegment[],
+  segments: readonly NormalizedSegment[],
   enabled: boolean,
-  seamToleranceMs: number,
-  positionTolerancePx: number
-): { chains: MergedChain[]; rotationSteppedIds: string[] } {
+  maxChainBytes = 0
+): MergedChain[] {
   if (!enabled || segments.length <= 1) {
-    return {
-      chains: segments.map((seg, idx) => ({
-        segments: [seg],
-        firstStartTime: seg.startTime,
-        firstLayer: seg.layer,
-        firstOriginalIndex: seg.originalIndex,
-        lastEndTime: seg.endTime,
-        zIndex: idx + 1,
-      })),
-      rotationSteppedIds: [],
-    }
+    return segments.map((seg) => ({
+      segments: [seg],
+      firstStartTime: seg.startTime,
+      firstLayer: seg.layer,
+      firstOriginalIndex: seg.originalIndex,
+      lastEndTime: seg.endTime,
+      immutableKey: seg.immutableKey,
+      firstText: seg.text,
+      firstSize: seg.size,
+      hasTransienceChange: false,
+      needsParallel: seg.needsParallel,
+      hasSmallFont: seg.size < 12,
+      estimatedBytes: 240 + seg.estimatedStepBytes,
+    }))
   }
 
   const chains: MergedChain[] = []
-  const byAppearance = new Map<string, MergedChain[]>()
-  const rotationSteppedIds: string[] = []
+  const byImmutableKey = new Map<string, MergedChain[]>()
 
   for (const seg of segments) {
-    const candidates = byAppearance.get(seg.appearanceKey)
+    const candidates = byImmutableKey.get(seg.immutableKey)
     let bestChain: MergedChain | null = null
-    let bestScore = Infinity
-    let bestHasRotationStep = false
+    let bestScore: CandidateScore | null = null
+    let bestWillVaryTransience = false
 
     if (candidates && candidates.length > 0) {
       const nextInitPos = getSegmentInitialPosition(seg)
@@ -545,45 +644,67 @@ function buildMergedChains(
       for (const chain of candidates) {
         const prev = chain.segments[chain.segments.length - 1]
 
-        // 严格时间先后：不能与前段同起播点，且衔接差在容差范围内
-        if (seg.startTime <= prev.startTime) {
-          continue
-        }
-        const timeDelta = seg.startTime - prev.endTime
-        if (Math.abs(timeDelta) > seamToleranceMs) {
+        // 1. 严格非重叠约束：绝不截断前段，确保与 M7 同屏叠画完全一致
+        if (prev.endTime > seg.startTime) {
           continue
         }
 
-        // 若前段存在移动动画且会启动，不能在前段运动尚未到达终点前强行截断（允许 seamToleranceMs 内误差）
-        if (prev.moveDuration > 0 && prev.startTime + prev.delay < prev.endTime) {
-          const prevMotionEnd = Math.min(prev.endTime, prev.startTime + prev.delay + prev.moveDuration)
-          if (seg.startTime < prevMotionEnd - seamToleranceMs) {
-            continue
-          }
-        }
-
-        // 旋转连续性：同角度优先，允许小步进旋转连贯（如逐帧旋转动画）
-        const dZ = shortestAngleDiffDeg(prev.zRotate, seg.zRotate)
-        const dY = shortestAngleDiffDeg(prev.yRotate, seg.yRotate)
-        if (dZ > MAX_CHAIN_ROTATION_STEP_DEG || dY > MAX_CHAIN_ROTATION_STEP_DEG) {
+        // 2. 开启体积分场景时，防止单链膨胀超过单场景上限而无法切分
+        if (maxChainBytes > 0 && chain.estimatedBytes + seg.estimatedStepBytes > maxChainBytes) {
           continue
         }
 
-        // 空间连续性：前段在交接时刻的位置与后段起始位置距离在容差内
-        const handoffTime = Math.min(prev.endTime, seg.startTime)
-        const prevEndPos = evaluateSegmentPositionAt(prev, handoffTime)
+        // 3. BAS v2 瞬变与并行通道互斥约束：
+        //    - 改变 content/fontSize 的对象必须编译为单条顶层 then 链（避免多组 animationend 乱序导致瞬变错位）
+        //    - 同时含二次位移与线性透明度渐变的段必须拆为并行正交通道
+        const willVaryTransience =
+          chain.hasTransienceChange ||
+          seg.text !== chain.firstText ||
+          Math.abs(seg.size - chain.firstSize) >= 1e-4
+        const willNeedParallel = chain.needsParallel || seg.needsParallel
+        if (willVaryTransience && willNeedParallel) {
+          continue
+        }
+
+        // 4. BAS v2 小字号瞬变缺陷规避：从 <12px 切回 >=12px 时不会清除旧 scale()
+        if (chain.hasSmallFont && seg.size >= 12) {
+          continue
+        }
+
+        const sameText = prev.text === seg.text
+        const sameSize = Math.abs(prev.size - seg.size) < 1e-4
+        const gapMs = seg.startTime - prev.endTime
+        const prevEndPos = evaluateSegmentPositionAt(prev, prev.endTime)
         const distPx = Math.hypot(nextInitPos.x - prevEndPos.x, nextInitPos.y - prevEndPos.y)
-        if (distPx > positionTolerancePx) {
-          continue
+        const samePos = distPx < 1e-4
+        const sameRot =
+          Math.abs(prev.euler.rotateX - seg.euler.rotateX) < 1e-4 &&
+          Math.abs(prev.euler.rotateY - seg.euler.rotateY) < 1e-4 &&
+          Math.abs(prev.euler.rotateZ - seg.euler.rotateZ) < 1e-4
+        const sameColor = prev.colorHex === seg.colorHex
+        const sameAlpha = gapMs === 0 && Math.abs(prev.opacityTo - seg.opacityFrom) < 1e-4
+        const sameLayer = prev.layer === seg.layer
+
+        const score: CandidateScore = {
+          breaksPureCss: willVaryTransience ? 1 : 0,
+          diffText: sameText ? 0 : 1,
+          diffSize: sameSize ? 0 : 1,
+          convertsPureCss: willVaryTransience && !chain.hasTransienceChange ? 1 : 0,
+          diffCost:
+            (gapMs === 0 ? 0 : 2) +
+            (samePos ? 0 : 2) +
+            (sameColor ? 0 : 1) +
+            (sameRot ? 0 : 1) +
+            (sameAlpha ? 0 : 1) +
+            (sameLayer ? 0 : 0.25),
+          gapMs,
+          distPx,
         }
 
-        const rotPenalty = (dZ + dY) * 10
-        const layerPenalty = prev.layer === seg.layer ? 0 : 0.25
-        const score = distPx * 1000 + Math.abs(timeDelta) + rotPenalty + layerPenalty
-        if (score < bestScore) {
+        if (!bestScore || isBetterCandidateScore(score, bestScore)) {
           bestScore = score
           bestChain = chain
-          bestHasRotationStep = dZ > EPSILON || dY > EPSILON
+          bestWillVaryTransience = willVaryTransience
         }
       }
     }
@@ -591,9 +712,10 @@ function buildMergedChains(
     if (bestChain) {
       bestChain.segments.push(seg)
       bestChain.lastEndTime = Math.max(bestChain.lastEndTime, seg.endTime)
-      if (bestHasRotationStep) {
-        rotationSteppedIds.push(seg.id)
-      }
+      bestChain.hasTransienceChange = bestWillVaryTransience
+      bestChain.needsParallel = bestChain.needsParallel || seg.needsParallel
+      bestChain.hasSmallFont = bestChain.hasSmallFont || seg.size < 12
+      bestChain.estimatedBytes += seg.estimatedStepBytes
     } else {
       const chain: MergedChain = {
         segments: [seg],
@@ -601,29 +723,31 @@ function buildMergedChains(
         firstLayer: seg.layer,
         firstOriginalIndex: seg.originalIndex,
         lastEndTime: seg.endTime,
-        zIndex: chains.length + 1,
+        immutableKey: seg.immutableKey,
+        firstText: seg.text,
+        firstSize: seg.size,
+        hasTransienceChange: false,
+        needsParallel: seg.needsParallel,
+        hasSmallFont: seg.size < 12,
+        estimatedBytes: 240 + seg.estimatedStepBytes,
       }
       chains.push(chain)
-      const bucket = byAppearance.get(seg.appearanceKey)
+      const bucket = byImmutableKey.get(seg.immutableKey)
       if (bucket) {
         bucket.push(chain)
       } else {
-        byAppearance.set(seg.appearanceKey, [chain])
+        byImmutableKey.set(seg.immutableKey, [chain])
       }
     }
   }
 
-  // 按首段 (startTime, layer, originalIndex) 重新赋予严格递增 zIndex
   chains.sort((a, b) =>
     a.firstStartTime - b.firstStartTime ||
     a.firstLayer - b.firstLayer ||
     a.firstOriginalIndex - b.firstOriginalIndex
   )
-  chains.forEach((chain, idx) => {
-    chain.zIndex = idx + 1
-  })
 
-  return { chains, rotationSteppedIds }
+  return chains
 }
 
 function formatCoordValue(
@@ -649,12 +773,12 @@ function formatFontSizeValue(
   return formatBasNumber(sizePx, 3)
 }
 
-function compressAndNormalizeTransformSteps(
-  rawSteps: TransformStep[],
-  chainRelEndMs: number
-): TransformStep[] {
-  // 1. 过滤 0ms 空等待并合并相邻等待
-  const merged: TransformStep[] = []
+function compressChannelSteps<T extends { kind: 'wait' | 'set'; durationMs: number }>(
+  rawSteps: T[],
+  chainRelEndMs: number,
+  cloneHoldStep?: (step: T, durationMs: number) => T
+): T[] {
+  const merged: T[] = []
   for (const step of rawSteps) {
     if (step.kind === 'wait') {
       const dur = Math.max(0, Math.round(step.durationMs))
@@ -663,75 +787,7 @@ function compressAndNormalizeTransformSteps(
       if (prev && prev.kind === 'wait') {
         prev.durationMs += dur
       } else {
-        merged.push({ kind: 'wait', durationMs: dur })
-      }
-    } else {
-      merged.push({
-        ...step,
-        durationMs: Math.max(0, Math.round(step.durationMs)),
-      })
-    }
-  }
-
-  // 2. 移除末尾纯等待（animation-fill-mode: forwards + def.duration 会自然保持终态）
-  while (merged.length > 0 && merged[merged.length - 1].kind === 'wait') {
-    merged.pop()
-  }
-
-  // 若无任何实质变换步，直接返回空
-  if (!merged.some((s) => s.kind === 'set')) {
-    return []
-  }
-
-  // 3. 加固 0s 瞬跳步骤：若 0s set 紧跟等待或位于链尾，用正向时长关键帧兜底保持终态
-  const stabilized: TransformStep[] = []
-  let elapsedMs = 0
-  for (let i = 0; i < merged.length; i += 1) {
-    const step = merged[i]
-    stabilized.push(step)
-    elapsedMs += step.durationMs
-
-    if (step.kind === 'set' && step.durationMs === 0 && step.attrs) {
-      const next = merged[i + 1]
-      if (next && next.kind === 'wait' && next.durationMs > 0) {
-        stabilized.push({
-          kind: 'set',
-          durationMs: next.durationMs,
-          attrs: { ...step.attrs },
-        })
-        elapsedMs += next.durationMs
-        i += 1
-      } else if (!next) {
-        const remaining = Math.max(0, Math.round(chainRelEndMs - elapsedMs))
-        if (remaining > 0) {
-          stabilized.push({
-            kind: 'set',
-            durationMs: remaining,
-            attrs: { ...step.attrs },
-          })
-          elapsedMs += remaining
-        }
-      }
-    }
-  }
-
-  return stabilized
-}
-
-function compressAndNormalizeAlphaSteps(
-  rawSteps: AlphaStep[],
-  chainRelEndMs: number
-): AlphaStep[] {
-  const merged: AlphaStep[] = []
-  for (const step of rawSteps) {
-    if (step.kind === 'wait') {
-      const dur = Math.max(0, Math.round(step.durationMs))
-      if (dur <= 0) continue
-      const prev = merged[merged.length - 1]
-      if (prev && prev.kind === 'wait') {
-        prev.durationMs += dur
-      } else {
-        merged.push({ kind: 'wait', durationMs: dur })
+        merged.push({ ...step, durationMs: dur })
       }
     } else {
       merged.push({
@@ -749,32 +805,27 @@ function compressAndNormalizeAlphaSteps(
     return []
   }
 
-  // 加固 0s 透明度跳变，确保在等待期或链尾由正时长关键帧显式保持
-  const stabilized: AlphaStep[] = []
+  if (!cloneHoldStep) {
+    return merged
+  }
+
+  const stabilized: T[] = []
   let elapsedMs = 0
   for (let i = 0; i < merged.length; i += 1) {
     const step = merged[i]
     stabilized.push(step)
     elapsedMs += step.durationMs
 
-    if (step.kind === 'set' && step.durationMs === 0 && step.alpha !== undefined) {
+    if (step.kind === 'set' && step.durationMs === 0) {
       const next = merged[i + 1]
       if (next && next.kind === 'wait' && next.durationMs > 0) {
-        stabilized.push({
-          kind: 'set',
-          durationMs: next.durationMs,
-          alpha: step.alpha,
-        })
+        stabilized.push(cloneHoldStep(step, next.durationMs))
         elapsedMs += next.durationMs
         i += 1
       } else if (!next) {
         const remaining = Math.max(0, Math.round(chainRelEndMs - elapsedMs))
         if (remaining > 0) {
-          stabilized.push({
-            kind: 'set',
-            durationMs: remaining,
-            alpha: step.alpha,
-          })
+          stabilized.push(cloneHoldStep(step, remaining))
           elapsedMs += remaining
         }
       }
@@ -784,35 +835,92 @@ function compressAndNormalizeAlphaSteps(
   return stabilized
 }
 
-function buildBasObjectForChain(
+function isUnifiedAttrsEmpty(attrs: UnifiedAttrs): boolean {
+  return (
+    attrs.content === undefined &&
+    attrs.fontSize === undefined &&
+    attrs.x === undefined &&
+    attrs.y === undefined &&
+    attrs.rotateX === undefined &&
+    attrs.rotateY === undefined &&
+    attrs.rotateZ === undefined &&
+    attrs.alpha === undefined &&
+    attrs.colorHex === undefined &&
+    attrs.zIndex === undefined
+  )
+}
+
+function hasUnifiedCssAttrs(attrs: UnifiedAttrs): boolean {
+  return (
+    attrs.x !== undefined ||
+    attrs.y !== undefined ||
+    attrs.rotateX !== undefined ||
+    attrs.rotateY !== undefined ||
+    attrs.rotateZ !== undefined ||
+    attrs.alpha !== undefined ||
+    attrs.colorHex !== undefined ||
+    attrs.zIndex !== undefined
+  )
+}
+
+function hasUnifiedTransienceAttrs(attrs: UnifiedAttrs): boolean {
+  return attrs.content !== undefined || attrs.fontSize !== undefined
+}
+
+/**
+ * 压缩单链瞬变步骤：仅合并相邻纯空等待步；严禁裁剪末尾等待（单链总时长直接决定对象寿命）。
+ */
+function compressUnifiedSteps(rawSteps: UnifiedStep[]): UnifiedStep[] {
+  const result: UnifiedStep[] = []
+  for (const step of rawSteps) {
+    const dur = Math.max(0, Math.round(step.durationMs))
+    const empty = isUnifiedAttrsEmpty(step.attrs) && !step.easingCss
+    if (empty && dur <= 0) {
+      continue
+    }
+    const prev = result[result.length - 1]
+    if (empty && prev && isUnifiedAttrsEmpty(prev.attrs) && !prev.easingCss) {
+      prev.durationMs += dur
+    } else {
+      result.push({
+        durationMs: dur,
+        attrs: step.attrs,
+        ...(step.easingCss ? { easingCss: step.easingCss } : {}),
+      })
+    }
+  }
+  return result
+}
+
+function buildDefCode(
   chain: MergedChain,
   varName: string,
-  baseTimeMs: number,
+  firstRelStart: number,
+  chainRelEnd: number,
+  initPos: { x: number; y: number },
+  initAlpha: number,
   screenWidth: number,
   screenHeight: number,
   coordinateMode: BasCoordinateMode,
   includeComments: boolean,
-  clippedMotionIds: string[]
-): BuiltBasObject {
+  includeDuration: boolean
+): string {
   const firstSeg = chain.segments[0]
-  const firstRelStart = Math.max(0, Math.round(firstSeg.startTime - baseTimeMs))
-  const chainRelEnd = Math.max(firstRelStart + 1, Math.round(chain.lastEndTime - baseTimeMs))
-
-  const initPos = getSegmentInitialPosition(firstSeg)
   const initEuler = firstSeg.euler
-  const initAlpha = firstRelStart > 0 ? 0 : firstSeg.opacityFrom
-
-  // ── 1. 构建 def text 声明 ──
   const defLines: string[] = []
+
   if (includeComments) {
     if (chain.segments.length > 1) {
-      const ids = chain.segments.map((s) => `#${s.id}`).join(' -> ')
+      const previewIds = chain.segments.length <= 8
+        ? chain.segments.map((s) => `#${s.id}`).join(' -> ')
+        : `${chain.segments.slice(0, 4).map((s) => `#${s.id}`).join(' -> ')} -> ... -> #${chain.segments[chain.segments.length - 1].id}`
+      const modeLabel = chain.hasTransienceChange ? '单链复用' : '正交通道'
       defLines.push(
-        `// M7 合并链 (${chain.segments.length} 段: ${sanitizeBasComment(ids)}) [${formatBasTime(firstRelStart)}..${formatBasTime(chainRelEnd)}]`
+        `// M7 合并链 (${chain.segments.length} 段, ${modeLabel}: ${sanitizeBasComment(previewIds)}) [${formatBasTime(firstRelStart)}..${formatBasTime(chainRelEnd)}]`
       )
     } else {
       defLines.push(
-        `// M7 #${sanitizeBasComment(firstSeg.id)} layer=${firstSeg.layer} [${formatBasTime(firstRelStart)}..${formatBasTime(chainRelEnd)}]`
+        `// M7 #${sanitizeBasComment(firstSeg.id)} layer=${firstSeg.layer} z=${firstSeg.m7ZIndex} [${formatBasTime(firstRelStart)}..${formatBasTime(chainRelEnd)}]`
       )
     }
   }
@@ -844,11 +952,50 @@ function buildBasObjectForChain(
   if (Math.abs(initEuler.rotateZ) >= EPSILON) {
     defLines.push(`    rotateZ = ${formatBasNumber(initEuler.rotateZ, 3)}`)
   }
-  defLines.push(`    zIndex = ${chain.zIndex}`)
-  defLines.push(`    duration = ${formatBasTime(chainRelEnd)}`)
+  defLines.push(`    zIndex = ${firstSeg.m7ZIndex}`)
+  if (includeDuration) {
+    defLines.push(`    duration = ${formatBasTime(chainRelEnd)}`)
+  }
   defLines.push(`}`)
 
-  // ── 2. 构建 transform 正交通道（仅 x, y, rotateX, rotateY, rotateZ） ──
+  return defLines.join('\n')
+}
+
+/**
+ * 路径 A：纯 CSS 正交通道编译（无 `content`/`fontSize` 瞬变，100% 支持并行缓动与时间轴 seek）
+ * 独立输出最多 4 条正交顶层 `then` 链：`transform`、`alpha`、`color`、`zIndex`。
+ */
+function buildOrthogonalBasObject(
+  chain: MergedChain,
+  varName: string,
+  baseTimeMs: number,
+  screenWidth: number,
+  screenHeight: number,
+  coordinateMode: BasCoordinateMode,
+  includeComments: boolean,
+  clippedMotionIds: string[]
+): BuiltBasObject {
+  const firstSeg = chain.segments[0]
+  const firstRelStart = Math.max(0, Math.round(firstSeg.startTime - baseTimeMs))
+  const chainRelEnd = Math.max(firstRelStart + 1, Math.round(chain.lastEndTime - baseTimeMs))
+  const initPos = getSegmentInitialPosition(firstSeg)
+  const initEuler = firstSeg.euler
+  const initAlpha = firstRelStart > 0 ? 0 : firstSeg.opacityFrom
+
+  const defCode = buildDefCode(
+    chain,
+    varName,
+    firstRelStart,
+    chainRelEnd,
+    initPos,
+    initAlpha,
+    screenWidth,
+    screenHeight,
+    coordinateMode,
+    includeComments,
+    true
+  )
+
   const transformRawSteps: TransformStep[] = []
   let tCursor = 0
   let curX = initPos.x
@@ -857,92 +1004,95 @@ function buildBasObjectForChain(
   let curRy = initEuler.rotateY
   let curRz = initEuler.rotateZ
 
-  // ── 3. 构建 alpha 正交通道（仅 alpha） ──
   const alphaRawSteps: AlphaStep[] = []
   let aCursor = 0
   let curAlpha = initAlpha
 
+  const colorRawSteps: ColorStep[] = []
+  let cCursor = 0
+  let curColor = firstSeg.colorHex
+
+  const zIndexRawSteps: ZIndexStep[] = []
+  let zCursor = 0
+  let curZIndex = firstSeg.m7ZIndex
+
   for (let i = 0; i < chain.segments.length; i += 1) {
     const seg = chain.segments[i]
-    const nextSeg = chain.segments[i + 1]
-
     const segRelStart = Math.max(0, Math.round(seg.startTime - baseTimeMs))
-    const rawSegRelEnd = Math.max(segRelStart + 1, Math.round(seg.endTime - baseTimeMs))
-    // 若与下一段存在抗闪烁重叠（如 +50ms），平滑交接于下一段起点
-    const segRelEnd = nextSeg
-      ? Math.max(segRelStart + 1, Math.min(rawSegRelEnd, Math.round(nextSeg.startTime - baseTimeMs)))
-      : rawSegRelEnd
+    const segRelEnd = Math.max(segRelStart + 1, Math.round(seg.endTime - baseTimeMs))
     const segSpan = segRelEnd - segRelStart
 
-    // --- Transform 步进 ---
-    if (segRelStart > tCursor) {
-      transformRawSteps.push({ kind: 'wait', durationMs: segRelStart - tCursor })
-      tCursor = segRelStart
+    // --- 1. Transform 通道 ---
+    const prevRelEnd = i > 0 ? Math.max(0, Math.round(chain.segments[i - 1].endTime - baseTimeMs)) : 0
+    if (i > 0 && prevRelEnd > tCursor) {
+      transformRawSteps.push({ kind: 'wait', durationMs: prevRelEnd - tCursor })
+      tCursor = prevRelEnd
     }
 
     const segInitPos = getSegmentInitialPosition(seg)
     const segEuler = seg.euler
-    const snapAttrs: TransformAttrs = {}
-    let hasSnap = false
+    const entryAttrs: TransformAttrs = {}
+    let hasEntryDiff = false
 
-    if (Math.abs(segInitPos.x - curX) >= 1e-4) {
-      snapAttrs.x = segInitPos.x
+    if (Math.abs(segInitPos.x - curX) >= 1e-4) { entryAttrs.x = segInitPos.x; hasEntryDiff = true }
+    if (Math.abs(segInitPos.y - curY) >= 1e-4) { entryAttrs.y = segInitPos.y; hasEntryDiff = true }
+    if (Math.abs(segEuler.rotateX - curRx) >= 1e-4) { entryAttrs.rotateX = segEuler.rotateX; hasEntryDiff = true }
+    if (Math.abs(segEuler.rotateY - curRy) >= 1e-4) { entryAttrs.rotateY = segEuler.rotateY; hasEntryDiff = true }
+    if (Math.abs(segEuler.rotateZ - curRz) >= 1e-4) { entryAttrs.rotateZ = segEuler.rotateZ; hasEntryDiff = true }
+
+    const commitTransformEntry = () => {
       curX = segInitPos.x
-      hasSnap = true
-    }
-    if (Math.abs(segInitPos.y - curY) >= 1e-4) {
-      snapAttrs.y = segInitPos.y
       curY = segInitPos.y
-      hasSnap = true
-    }
-    if (Math.abs(segEuler.rotateX - curRx) >= 1e-4) {
-      snapAttrs.rotateX = segEuler.rotateX
       curRx = segEuler.rotateX
-      hasSnap = true
-    }
-    if (Math.abs(segEuler.rotateY - curRy) >= 1e-4) {
-      snapAttrs.rotateY = segEuler.rotateY
       curRy = segEuler.rotateY
-      hasSnap = true
-    }
-    if (Math.abs(segEuler.rotateZ - curRz) >= 1e-4) {
-      snapAttrs.rotateZ = segEuler.rotateZ
       curRz = segEuler.rotateZ
-      hasSnap = true
-    }
-    if (hasSnap) {
-      transformRawSteps.push({ kind: 'set', durationMs: 0, attrs: snapAttrs })
+      hasEntryDiff = false
     }
 
-    if (seg.moveDuration <= 0) {
-      if (seg.delay > 0 && seg.delay < segSpan) {
-        transformRawSteps.push({ kind: 'wait', durationMs: seg.delay })
-        tCursor += seg.delay
-        const teleportAttrs: TransformAttrs = {}
-        let hasTeleport = false
-        if (Math.abs(seg.endX - curX) >= 1e-4) {
-          teleportAttrs.x = seg.endX
-          curX = seg.endX
-          hasTeleport = true
-        }
-        if (Math.abs(seg.endY - curY) >= 1e-4) {
-          teleportAttrs.y = seg.endY
-          curY = seg.endY
-          hasTeleport = true
-        }
-        if (hasTeleport) {
-          transformRawSteps.push({ kind: 'set', durationMs: 0, attrs: teleportAttrs })
-        }
+    if (segRelStart > tCursor) {
+      const gapMs = segRelStart - tCursor
+      if (i > 0 && hasEntryDiff) {
+        // 段间空隙期 alpha=0 不可见，直接在空隙内预置下段起始位姿，免去额外 0s 跳变
+        transformRawSteps.push({
+          kind: 'set',
+          durationMs: gapMs,
+          attrs: entryAttrs,
+          easingCss: STEP_START_EASING,
+        })
+        commitTransformEntry()
+      } else {
+        transformRawSteps.push({ kind: 'wait', durationMs: gapMs })
       }
-    } else if (seg.delay < segSpan) {
+      tCursor = segRelStart
+    }
+
+    const hasMidTeleport =
+      seg.moveDuration <= 0 &&
+      seg.delay > 0 &&
+      seg.delay < segSpan &&
+      (Math.abs(seg.endX - segInitPos.x) >= 1e-4 || Math.abs(seg.endY - segInitPos.y) >= 1e-4)
+
+    if (seg.hasAnimatedMove) {
       if (seg.delay > 0) {
-        transformRawSteps.push({ kind: 'wait', durationMs: seg.delay })
+        if (hasEntryDiff) {
+          transformRawSteps.push({
+            kind: 'set',
+            durationMs: seg.delay,
+            attrs: entryAttrs,
+            easingCss: STEP_START_EASING,
+          })
+          commitTransformEntry()
+        } else {
+          transformRawSteps.push({ kind: 'wait', durationMs: seg.delay })
+        }
         tCursor += seg.delay
+      } else if (hasEntryDiff) {
+        transformRawSteps.push({ kind: 'set', durationMs: 0, attrs: entryAttrs })
+        commitTransformEntry()
       }
+
       const availMs = Math.max(0, segRelEnd - tCursor)
-      const dx = seg.endX - curX
-      const dy = seg.endY - curY
-      if (availMs > 0 && (Math.abs(dx) >= 1e-4 || Math.abs(dy) >= 1e-4)) {
+      if (availMs > 0) {
         let actualDur = seg.moveDuration
         let targetX = seg.endX
         let targetY = seg.endY
@@ -957,61 +1107,148 @@ function buildBasObjectForChain(
           clippedMotionIds.push(seg.id)
         }
 
-        const moveAttrs: TransformAttrs = {
-          x: targetX,
-          y: targetY,
+        const moveAttrs: TransformAttrs = {}
+        if (Math.abs(targetX - curX) >= 1e-4) {
+          moveAttrs.x = targetX
+          curX = targetX
         }
-        curX = targetX
-        curY = targetY
-        const bezier = getQuadraticCubicBezier(seg.easing, clipRatio)
+        if (Math.abs(targetY - curY) >= 1e-4) {
+          moveAttrs.y = targetY
+          curY = targetY
+        }
+        if (moveAttrs.x !== undefined || moveAttrs.y !== undefined) {
+          const bezier = getQuadraticCubicBezier(seg.easing, clipRatio)
+          transformRawSteps.push({
+            kind: 'set',
+            durationMs: actualDur,
+            attrs: moveAttrs,
+            easingCss: bezier.css,
+          })
+          tCursor += actualDur
+        }
+      }
+    } else if (hasMidTeleport) {
+      if (hasEntryDiff) {
         transformRawSteps.push({
           kind: 'set',
-          durationMs: actualDur,
-          attrs: moveAttrs,
-          easingCss: bezier.css,
+          durationMs: seg.delay,
+          attrs: entryAttrs,
+          easingCss: STEP_START_EASING,
         })
-        tCursor += actualDur
+        commitTransformEntry()
+      } else {
+        transformRawSteps.push({ kind: 'wait', durationMs: seg.delay })
       }
+      tCursor += seg.delay
+
+      const teleAttrs: TransformAttrs = {}
+      if (Math.abs(seg.endX - curX) >= 1e-4) { teleAttrs.x = seg.endX; curX = seg.endX }
+      if (Math.abs(seg.endY - curY) >= 1e-4) { teleAttrs.y = seg.endY; curY = seg.endY }
+      if (teleAttrs.x !== undefined || teleAttrs.y !== undefined) {
+        transformRawSteps.push({
+          kind: 'set',
+          durationMs: segRelEnd - tCursor,
+          attrs: teleAttrs,
+          easingCss: STEP_START_EASING,
+        })
+        tCursor = segRelEnd
+      }
+    } else if (hasEntryDiff) {
+      transformRawSteps.push({
+        kind: 'set',
+        durationMs: segSpan,
+        attrs: entryAttrs,
+        easingCss: STEP_START_EASING,
+      })
+      commitTransformEntry()
+      tCursor = segRelEnd
     }
 
-    // --- Alpha 步进 ---
+    // --- 2. Alpha 通道 ---
     if (segRelStart > aCursor) {
-      // 若为段间正向空隙（非首段延迟），在空隙期将透明度归 0 以严格忠实 M7 不可见状态
+      const gapMs = segRelStart - aCursor
       if (i > 0 && Math.abs(curAlpha) >= 1e-4) {
-        alphaRawSteps.push({ kind: 'set', durationMs: 0, alpha: 0 })
+        alphaRawSteps.push({
+          kind: 'set',
+          durationMs: gapMs,
+          alpha: 0,
+          easingCss: STEP_START_EASING,
+        })
         curAlpha = 0
+      } else {
+        alphaRawSteps.push({ kind: 'wait', durationMs: gapMs })
       }
-      alphaRawSteps.push({ kind: 'wait', durationMs: segRelStart - aCursor })
       aCursor = segRelStart
     }
 
-    let snappedAlphaThisSeg = false
-    if (Math.abs(seg.opacityFrom - curAlpha) >= 1e-4) {
-      alphaRawSteps.push({ kind: 'set', durationMs: 0, alpha: seg.opacityFrom })
+    if (seg.hasAnimatedAlpha) {
+      if (Math.abs(seg.opacityFrom - curAlpha) >= 1e-4) {
+        alphaRawSteps.push({ kind: 'set', durationMs: 0, alpha: seg.opacityFrom })
+        curAlpha = seg.opacityFrom
+      }
+      alphaRawSteps.push({ kind: 'set', durationMs: segSpan, alpha: seg.opacityTo })
+      curAlpha = seg.opacityTo
+      aCursor = segRelEnd
+    } else if (Math.abs(seg.opacityFrom - curAlpha) >= 1e-4) {
+      alphaRawSteps.push({
+        kind: 'set',
+        durationMs: segSpan,
+        alpha: seg.opacityFrom,
+        easingCss: STEP_START_EASING,
+      })
       curAlpha = seg.opacityFrom
-      snappedAlphaThisSeg = true
-    }
-
-    const effectiveOpacityTo = segSpan < seg.duration
-      ? clamp01(seg.opacityFrom + (seg.opacityTo - seg.opacityFrom) * (segSpan / seg.duration))
-      : seg.opacityTo
-
-    if (Math.abs(effectiveOpacityTo - curAlpha) >= 1e-4) {
-      alphaRawSteps.push({ kind: 'set', durationMs: segSpan, alpha: effectiveOpacityTo })
-      curAlpha = effectiveOpacityTo
-      aCursor += segSpan
-    } else if (snappedAlphaThisSeg) {
-      // 紧跟 0s 跳变后的恒定透明段，显式写出正时长关键帧兜底保持透明度
-      alphaRawSteps.push({ kind: 'set', durationMs: segSpan, alpha: effectiveOpacityTo })
-      aCursor += segSpan
+      aCursor = segRelEnd
     } else {
       alphaRawSteps.push({ kind: 'wait', durationMs: segSpan })
-      aCursor += segSpan
+      aCursor = segRelEnd
+    }
+
+    // --- 3. Color 通道（离散瞬切，严禁段内跨色渐变） ---
+    if (seg.colorHex !== curColor) {
+      if (segRelStart > cCursor) {
+        colorRawSteps.push({ kind: 'wait', durationMs: segRelStart - cCursor })
+        cCursor = segRelStart
+      }
+      colorRawSteps.push({
+        kind: 'set',
+        durationMs: segSpan,
+        colorHex: seg.colorHex,
+        easingCss: STEP_START_EASING,
+      })
+      curColor = seg.colorHex
+      cCursor = segRelEnd
+    }
+
+    // --- 4. zIndex 通道（严格按 M7 全局排序动态切换，steps(1,start) 防止整数插值越层） ---
+    if (seg.m7ZIndex !== curZIndex) {
+      if (segRelStart > zCursor) {
+        zIndexRawSteps.push({ kind: 'wait', durationMs: segRelStart - zCursor })
+        zCursor = segRelStart
+      }
+      zIndexRawSteps.push({
+        kind: 'set',
+        durationMs: segSpan,
+        zIndex: seg.m7ZIndex,
+        easingCss: STEP_START_EASING,
+      })
+      curZIndex = seg.m7ZIndex
+      zCursor = segRelEnd
     }
   }
 
-  const transformSteps = compressAndNormalizeTransformSteps(transformRawSteps, chainRelEnd)
-  const alphaSteps = compressAndNormalizeAlphaSteps(alphaRawSteps, chainRelEnd)
+  const transformSteps = compressChannelSteps(transformRawSteps, chainRelEnd, (step, dur) => ({
+    kind: 'set',
+    durationMs: dur,
+    attrs: step.attrs ? { ...step.attrs } : undefined,
+  }))
+  const alphaSteps = compressChannelSteps(alphaRawSteps, chainRelEnd, (step, dur) => ({
+    kind: 'set',
+    durationMs: dur,
+    alpha: step.alpha,
+  }))
+  const colorSteps = compressChannelSteps(colorRawSteps, chainRelEnd)
+  const zIndexSteps = compressChannelSteps(zIndexRawSteps, chainRelEnd)
+
   const setCodes: string[] = []
 
   if (transformSteps.length > 0) {
@@ -1047,7 +1284,30 @@ function buildBasObjectForChain(
       if (step.kind === 'wait' || step.alpha === undefined) {
         return `set ${varName} {} ${formatBasTime(step.durationMs)}`
       }
-      return `set ${varName} { alpha = ${formatBasNumber(step.alpha, 4)} } ${formatBasTime(step.durationMs)}`
+      const easingSuffix = step.easingCss ? `, "${step.easingCss}"` : ''
+      return `set ${varName} { alpha = ${formatBasNumber(step.alpha, 4)} } ${formatBasTime(step.durationMs)}${easingSuffix}`
+    })
+    setCodes.push(parts.join('\nthen '))
+  }
+
+  if (colorSteps.length > 0) {
+    const parts = colorSteps.map((step) => {
+      if (step.kind === 'wait' || !step.colorHex) {
+        return `set ${varName} {} ${formatBasTime(step.durationMs)}`
+      }
+      const easingSuffix = step.easingCss ? `, "${step.easingCss}"` : ''
+      return `set ${varName} { color = ${step.colorHex} } ${formatBasTime(step.durationMs)}${easingSuffix}`
+    })
+    setCodes.push(parts.join('\nthen '))
+  }
+
+  if (zIndexSteps.length > 0) {
+    const parts = zIndexSteps.map((step) => {
+      if (step.kind === 'wait' || step.zIndex === undefined) {
+        return `set ${varName} {} ${formatBasTime(step.durationMs)}`
+      }
+      const easingSuffix = step.easingCss ? `, "${step.easingCss}"` : ''
+      return `set ${varName} { zIndex = ${step.zIndex} } ${formatBasTime(step.durationMs)}${easingSuffix}`
     })
     setCodes.push(parts.join('\nthen '))
   }
@@ -1055,10 +1315,317 @@ function buildBasObjectForChain(
   return {
     varName,
     chain,
-    defCode: defLines.join('\n'),
+    defCode,
     setCodes,
     relEndMs: chainRelEnd,
   }
+}
+
+/**
+ * 路径 B：统一单链编译（含 `content` / `fontSize` 瞬变复用）。
+ *
+ * 严格遵循 BAS v2 `transience(name)` 机制：
+ * - 对象仅输出**唯一一条**顶层 `then` 链，且 `def` 省略 `duration`（总时长由单链严格等于 `chainRelEnd` 驱动）
+ * - 杜绝并行组与显式 `duration` 导致的 `animationend` 计数错位
+ * - 在同一条链内精确驱动 `content`、`fontSize`、`x/y/rotate*`、`alpha`、`color` 与 M7 `zIndex`
+ */
+function buildUnifiedSingleChainObject(
+  chain: MergedChain,
+  varName: string,
+  baseTimeMs: number,
+  screenWidth: number,
+  screenHeight: number,
+  coordinateMode: BasCoordinateMode,
+  includeComments: boolean,
+  clippedMotionIds: string[]
+): BuiltBasObject {
+  const firstSeg = chain.segments[0]
+  const firstRelStart = Math.max(0, Math.round(firstSeg.startTime - baseTimeMs))
+  const chainRelEnd = Math.max(firstRelStart + 1, Math.round(chain.lastEndTime - baseTimeMs))
+  const initPos = getSegmentInitialPosition(firstSeg)
+  const initEuler = firstSeg.euler
+  const initAlpha = firstRelStart > 0 ? 0 : firstSeg.opacityFrom
+
+  // 省略 def.duration，避免追加 group=-1 空动画干扰 transience 计数
+  const defCode = buildDefCode(
+    chain,
+    varName,
+    firstRelStart,
+    chainRelEnd,
+    initPos,
+    initAlpha,
+    screenWidth,
+    screenHeight,
+    coordinateMode,
+    includeComments,
+    false
+  )
+
+  const rawSteps: UnifiedStep[] = []
+  let cursor = 0
+  let curX = initPos.x
+  let curY = initPos.y
+  let curRx = initEuler.rotateX
+  let curRy = initEuler.rotateY
+  let curRz = initEuler.rotateZ
+  let curAlpha = initAlpha
+  let curColor = firstSeg.colorHex
+  let curZIndex = firstSeg.m7ZIndex
+  let curText = firstSeg.text
+  let curSize = firstSeg.size
+
+  for (let i = 0; i < chain.segments.length; i += 1) {
+    const seg = chain.segments[i]
+    const segRelStart = Math.max(0, Math.round(seg.startTime - baseTimeMs))
+    const segRelEnd = Math.max(segRelStart + 1, Math.round(seg.endTime - baseTimeMs))
+    const segSpan = segRelEnd - segRelStart
+    const segInitPos = getSegmentInitialPosition(seg)
+    const segEuler = seg.euler
+
+    // 1. 段前空隙
+    if (segRelStart > cursor) {
+      const gapMs = segRelStart - cursor
+      if (i === 0) {
+        rawSteps.push({ durationMs: gapMs, attrs: {} })
+      } else {
+        // 段间空隙期：立即 alpha=0 隐藏，同时在不可见状态下预置下段全部起始属性（含文本/字号/层级/颜色/位姿）
+        const gapAttrs: UnifiedAttrs = {}
+        if (Math.abs(curAlpha) >= 1e-4) { gapAttrs.alpha = 0; curAlpha = 0 }
+        if (seg.text !== curText) { gapAttrs.content = seg.text; curText = seg.text }
+        if (Math.abs(seg.size - curSize) >= 1e-4) { gapAttrs.fontSize = seg.size; curSize = seg.size }
+        if (Math.abs(segInitPos.x - curX) >= 1e-4) { gapAttrs.x = segInitPos.x; curX = segInitPos.x }
+        if (Math.abs(segInitPos.y - curY) >= 1e-4) { gapAttrs.y = segInitPos.y; curY = segInitPos.y }
+        if (Math.abs(segEuler.rotateX - curRx) >= 1e-4) { gapAttrs.rotateX = segEuler.rotateX; curRx = segEuler.rotateX }
+        if (Math.abs(segEuler.rotateY - curRy) >= 1e-4) { gapAttrs.rotateY = segEuler.rotateY; curRy = segEuler.rotateY }
+        if (Math.abs(segEuler.rotateZ - curRz) >= 1e-4) { gapAttrs.rotateZ = segEuler.rotateZ; curRz = segEuler.rotateZ }
+        if (seg.colorHex !== curColor) { gapAttrs.colorHex = seg.colorHex; curColor = seg.colorHex }
+        if (seg.m7ZIndex !== curZIndex) { gapAttrs.zIndex = seg.m7ZIndex; curZIndex = seg.m7ZIndex }
+
+        rawSteps.push({
+          durationMs: gapMs,
+          attrs: gapAttrs,
+          easingCss: hasUnifiedCssAttrs(gapAttrs) ? STEP_START_EASING : undefined,
+        })
+      }
+      cursor = segRelStart
+    }
+
+    // 2. 段起点差量属性
+    const entryAttrs: UnifiedAttrs = {}
+    if (seg.text !== curText) { entryAttrs.content = seg.text; curText = seg.text }
+    if (Math.abs(seg.size - curSize) >= 1e-4) { entryAttrs.fontSize = seg.size; curSize = seg.size }
+    if (Math.abs(segInitPos.x - curX) >= 1e-4) { entryAttrs.x = segInitPos.x; curX = segInitPos.x }
+    if (Math.abs(segInitPos.y - curY) >= 1e-4) { entryAttrs.y = segInitPos.y; curY = segInitPos.y }
+    if (Math.abs(segEuler.rotateX - curRx) >= 1e-4) { entryAttrs.rotateX = segEuler.rotateX; curRx = segEuler.rotateX }
+    if (Math.abs(segEuler.rotateY - curRy) >= 1e-4) { entryAttrs.rotateY = segEuler.rotateY; curRy = segEuler.rotateY }
+    if (Math.abs(segEuler.rotateZ - curRz) >= 1e-4) { entryAttrs.rotateZ = segEuler.rotateZ; curRz = segEuler.rotateZ }
+    if (Math.abs(seg.opacityFrom - curAlpha) >= 1e-4) { entryAttrs.alpha = seg.opacityFrom; curAlpha = seg.opacityFrom }
+    if (seg.colorHex !== curColor) { entryAttrs.colorHex = seg.colorHex; curColor = seg.colorHex }
+    if (seg.m7ZIndex !== curZIndex) { entryAttrs.zIndex = seg.m7ZIndex; curZIndex = seg.m7ZIndex }
+
+    let hasCssEntry = hasUnifiedCssAttrs(entryAttrs)
+    let hasTransienceEntry = hasUnifiedTransienceAttrs(entryAttrs)
+
+    const hasMidTeleport =
+      seg.moveDuration <= 0 &&
+      seg.delay > 0 &&
+      seg.delay < segSpan &&
+      (Math.abs(seg.endX - curX) >= 1e-4 || Math.abs(seg.endY - curY) >= 1e-4)
+
+    // 3. 段内执行（已由建链约束保证 !seg.needsParallel，不会同时存在二次位移与线性透明度渐变）
+    if (seg.hasAnimatedAlpha) {
+      if (hasCssEntry) {
+        rawSteps.push({ durationMs: 0, attrs: entryAttrs })
+        hasCssEntry = false
+        hasTransienceEntry = false
+      }
+
+      if (hasMidTeleport) {
+        const midAlpha = clamp01(seg.opacityFrom + (seg.opacityTo - seg.opacityFrom) * (seg.delay / segSpan))
+        const part1Attrs: UnifiedAttrs = hasTransienceEntry
+          ? { ...entryAttrs, alpha: midAlpha }
+          : { alpha: midAlpha }
+        rawSteps.push({ durationMs: seg.delay, attrs: part1Attrs })
+        cursor += seg.delay
+
+        const teleAttrs: UnifiedAttrs = {}
+        if (Math.abs(seg.endX - curX) >= 1e-4) { teleAttrs.x = seg.endX; curX = seg.endX }
+        if (Math.abs(seg.endY - curY) >= 1e-4) { teleAttrs.y = seg.endY; curY = seg.endY }
+        if (!isUnifiedAttrsEmpty(teleAttrs)) {
+          rawSteps.push({ durationMs: 0, attrs: teleAttrs })
+        }
+
+        rawSteps.push({ durationMs: segRelEnd - cursor, attrs: { alpha: seg.opacityTo } })
+        curAlpha = seg.opacityTo
+        cursor = segRelEnd
+      } else {
+        const fadeAttrs: UnifiedAttrs = hasTransienceEntry
+          ? { ...entryAttrs, alpha: seg.opacityTo }
+          : { alpha: seg.opacityTo }
+        rawSteps.push({ durationMs: segSpan, attrs: fadeAttrs })
+        curAlpha = seg.opacityTo
+        cursor = segRelEnd
+      }
+    } else if (seg.hasAnimatedMove) {
+      if (seg.delay > 0) {
+        rawSteps.push({
+          durationMs: seg.delay,
+          attrs: entryAttrs,
+          easingCss: hasCssEntry ? STEP_START_EASING : undefined,
+        })
+        cursor += seg.delay
+        hasCssEntry = false
+        hasTransienceEntry = false
+      } else if (hasCssEntry) {
+        rawSteps.push({ durationMs: 0, attrs: entryAttrs })
+        hasCssEntry = false
+        hasTransienceEntry = false
+      }
+
+      const availMs = Math.max(0, segRelEnd - cursor)
+      if (availMs > 0) {
+        let actualDur = seg.moveDuration
+        let targetX = seg.endX
+        let targetY = seg.endY
+        let clipRatio = 1
+
+        if (seg.moveDuration > availMs) {
+          clipRatio = availMs / seg.moveDuration
+          actualDur = availMs
+          const eased = applyM7Easing(clipRatio, seg.easing)
+          targetX = seg.startX + (seg.endX - seg.startX) * eased
+          targetY = seg.startY + (seg.endY - seg.startY) * eased
+          clippedMotionIds.push(seg.id)
+        }
+
+        const moveAttrs: UnifiedAttrs = hasTransienceEntry ? { ...entryAttrs } : {}
+        if (Math.abs(targetX - curX) >= 1e-4) {
+          moveAttrs.x = targetX
+          curX = targetX
+        }
+        if (Math.abs(targetY - curY) >= 1e-4) {
+          moveAttrs.y = targetY
+          curY = targetY
+        }
+        const bezier = getQuadraticCubicBezier(seg.easing, clipRatio)
+        rawSteps.push({
+          durationMs: actualDur,
+          attrs: moveAttrs,
+          easingCss: hasUnifiedCssAttrs(moveAttrs) ? bezier.css : undefined,
+        })
+        cursor += actualDur
+      }
+
+      if (segRelEnd > cursor) {
+        rawSteps.push({ durationMs: segRelEnd - cursor, attrs: {} })
+        cursor = segRelEnd
+      }
+    } else if (hasMidTeleport) {
+      rawSteps.push({
+        durationMs: seg.delay,
+        attrs: entryAttrs,
+        easingCss: hasCssEntry ? STEP_START_EASING : undefined,
+      })
+      cursor += seg.delay
+
+      const teleAttrs: UnifiedAttrs = {}
+      if (Math.abs(seg.endX - curX) >= 1e-4) { teleAttrs.x = seg.endX; curX = seg.endX }
+      if (Math.abs(seg.endY - curY) >= 1e-4) { teleAttrs.y = seg.endY; curY = seg.endY }
+      rawSteps.push({
+        durationMs: segRelEnd - cursor,
+        attrs: teleAttrs,
+        easingCss: hasUnifiedCssAttrs(teleAttrs) ? STEP_START_EASING : undefined,
+      })
+      cursor = segRelEnd
+    } else {
+      rawSteps.push({
+        durationMs: segSpan,
+        attrs: entryAttrs,
+        easingCss: hasCssEntry ? STEP_START_EASING : undefined,
+      })
+      cursor = segRelEnd
+    }
+  }
+
+  const steps = compressUnifiedSteps(rawSteps)
+  const parts = steps.map((step) => {
+    const attrParts: string[] = []
+    if (step.attrs.content !== undefined) {
+      attrParts.push(`content = "${escapeBasString(step.attrs.content)}"`)
+    }
+    if (step.attrs.fontSize !== undefined) {
+      attrParts.push(`fontSize = ${formatFontSizeValue(step.attrs.fontSize, screenWidth, coordinateMode)}`)
+    }
+    if (step.attrs.x !== undefined) {
+      attrParts.push(`x = ${formatCoordValue(step.attrs.x, screenWidth, coordinateMode)}`)
+    }
+    if (step.attrs.y !== undefined) {
+      attrParts.push(`y = ${formatCoordValue(step.attrs.y, screenHeight, coordinateMode)}`)
+    }
+    if (step.attrs.rotateX !== undefined) {
+      attrParts.push(`rotateX = ${formatBasNumber(step.attrs.rotateX, 3)}`)
+    }
+    if (step.attrs.rotateY !== undefined) {
+      attrParts.push(`rotateY = ${formatBasNumber(step.attrs.rotateY, 3)}`)
+    }
+    if (step.attrs.rotateZ !== undefined) {
+      attrParts.push(`rotateZ = ${formatBasNumber(step.attrs.rotateZ, 3)}`)
+    }
+    if (step.attrs.alpha !== undefined) {
+      attrParts.push(`alpha = ${formatBasNumber(step.attrs.alpha, 4)}`)
+    }
+    if (step.attrs.colorHex !== undefined) {
+      attrParts.push(`color = ${step.attrs.colorHex}`)
+    }
+    if (step.attrs.zIndex !== undefined) {
+      attrParts.push(`zIndex = ${step.attrs.zIndex}`)
+    }
+    const body = attrParts.length > 0 ? `{ ${attrParts.join(' ')} }` : '{}'
+    const easingSuffix = step.easingCss ? `, "${step.easingCss}"` : ''
+    return `set ${varName} ${body} ${formatBasTime(step.durationMs)}${easingSuffix}`
+  })
+
+  return {
+    varName,
+    chain,
+    defCode,
+    setCodes: parts.length > 0 ? [parts.join('\nthen ')] : [],
+    relEndMs: chainRelEnd,
+  }
+}
+
+function buildBasObjectForChain(
+  chain: MergedChain,
+  varName: string,
+  baseTimeMs: number,
+  screenWidth: number,
+  screenHeight: number,
+  coordinateMode: BasCoordinateMode,
+  includeComments: boolean,
+  clippedMotionIds: string[]
+): BuiltBasObject {
+  if (chain.hasTransienceChange) {
+    return buildUnifiedSingleChainObject(
+      chain,
+      varName,
+      baseTimeMs,
+      screenWidth,
+      screenHeight,
+      coordinateMode,
+      includeComments,
+      clippedMotionIds
+    )
+  }
+  return buildOrthogonalBasObject(
+    chain,
+    varName,
+    baseTimeMs,
+    screenWidth,
+    screenHeight,
+    coordinateMode,
+    includeComments,
+    clippedMotionIds
+  )
 }
 
 function assembleBasSceneScript(
@@ -1130,10 +1697,47 @@ function assembleBasSceneScript(
 }
 
 /**
- * 将链路按时间空隙与单脚本字节上限拆分为多个场景窗口
+ * 在执行链路合并前先按静默间隔切分时间窗，防止长空隙两侧被对象复用跨窗桥接。
  */
-function partitionChainsIntoScenes(
-  chains: MergedChain[],
+function splitSegmentsBySilenceGap(
+  segments: readonly NormalizedSegment[],
+  sceneGapThresholdMs: number
+): NormalizedSegment[][] {
+  if (segments.length === 0) return []
+  if (sceneGapThresholdMs <= 0) return [[...segments]]
+
+  const windows: NormalizedSegment[][] = []
+  let currentWindow: NormalizedSegment[] = []
+  let currentMaxEnd = -Infinity
+
+  for (const seg of segments) {
+    if (currentWindow.length === 0) {
+      currentWindow.push(seg)
+      currentMaxEnd = seg.endTime
+      continue
+    }
+    if (seg.startTime - currentMaxEnd >= sceneGapThresholdMs) {
+      windows.push(currentWindow)
+      currentWindow = [seg]
+      currentMaxEnd = seg.endTime
+    } else {
+      currentWindow.push(seg)
+      currentMaxEnd = Math.max(currentMaxEnd, seg.endTime)
+    }
+  }
+
+  if (currentWindow.length > 0) {
+    windows.push(currentWindow)
+  }
+  return windows
+}
+
+/**
+ * 构建链路并按静默间隔与单脚本字节上限拆分为多个场景窗口
+ */
+function buildScenePartitions(
+  segments: readonly NormalizedSegment[],
+  mergeChains: boolean,
   splitEnabled: boolean,
   timeOrigin: BasTimeOriginMode,
   sceneGapThresholdMs: number,
@@ -1143,21 +1747,21 @@ function partitionChainsIntoScenes(
   coordinateMode: BasCoordinateMode,
   includeComments: boolean
 ): Array<{ chains: MergedChain[]; baseTimeMs: number }> {
-  if (chains.length === 0) {
+  if (segments.length === 0) {
     return []
   }
 
   if (!splitEnabled) {
+    const chains = buildMergedChains(segments, mergeChains, 0)
     const baseTimeMs = timeOrigin === 'relative'
       ? Math.max(0, Math.round(chains[0].firstStartTime))
       : 0
     return [{ chains, baseTimeMs }]
   }
 
+  const windows = splitSegmentsBySilenceGap(segments, sceneGapThresholdMs)
+  const maxChainBytes = maxSceneBytes > 0 ? Math.max(1024, maxSceneBytes - 512) : 0
   const groups: MergedChain[][] = []
-  let currentGroup: MergedChain[] = []
-  let currentMaxEnd = -Infinity
-  let currentEstimatedBytes = 0
 
   const estimateChainBytes = (chain: MergedChain, groupBaseMs: number): number => {
     const dummyClipped: string[] = []
@@ -1175,37 +1779,39 @@ function partitionChainsIntoScenes(
     return getUtf8ByteLength(sample)
   }
 
-  for (const chain of chains) {
-    if (currentGroup.length === 0) {
-      currentGroup.push(chain)
-      currentMaxEnd = chain.lastEndTime
-      currentEstimatedBytes = 256 + estimateChainBytes(chain, Math.max(0, Math.round(chain.firstStartTime)))
+  for (const windowSegments of windows) {
+    const windowChains = buildMergedChains(windowSegments, mergeChains, maxChainBytes)
+    if (maxSceneBytes <= 0) {
+      groups.push(windowChains)
       continue
     }
 
-    const gapMs = chain.firstStartTime - currentMaxEnd
-    const hitGapSplit = sceneGapThresholdMs > 0 && gapMs >= sceneGapThresholdMs
-    const groupBaseMs = Math.max(0, Math.round(currentGroup[0].firstStartTime))
-    const nextBytes = maxSceneBytes > 0 ? estimateChainBytes(chain, groupBaseMs) : 0
-    const hitSizeSplit = maxSceneBytes > 0 && currentEstimatedBytes + nextBytes > maxSceneBytes
+    let currentGroup: MergedChain[] = []
+    let currentEstimatedBytes = 0
 
-    if (hitGapSplit || hitSizeSplit) {
+    for (const chain of windowChains) {
+      if (currentGroup.length === 0) {
+        currentGroup.push(chain)
+        currentEstimatedBytes = 256 + estimateChainBytes(chain, Math.max(0, Math.round(chain.firstStartTime)))
+        continue
+      }
+      const groupBaseMs = Math.max(0, Math.round(currentGroup[0].firstStartTime))
+      const nextBytes = estimateChainBytes(chain, groupBaseMs)
+      if (currentEstimatedBytes + nextBytes > maxSceneBytes) {
+        groups.push(currentGroup)
+        currentGroup = [chain]
+        currentEstimatedBytes = 256 + estimateChainBytes(chain, Math.max(0, Math.round(chain.firstStartTime)))
+      } else {
+        currentGroup.push(chain)
+        currentEstimatedBytes += nextBytes
+      }
+    }
+
+    if (currentGroup.length > 0) {
       groups.push(currentGroup)
-      currentGroup = [chain]
-      currentMaxEnd = chain.lastEndTime
-      currentEstimatedBytes = 256 + estimateChainBytes(chain, Math.max(0, Math.round(chain.firstStartTime)))
-    } else {
-      currentGroup.push(chain)
-      currentMaxEnd = Math.max(currentMaxEnd, chain.lastEndTime)
-      currentEstimatedBytes += nextBytes
     }
   }
 
-  if (currentGroup.length > 0) {
-    groups.push(currentGroup)
-  }
-
-  // 单场景时尊重用户的 timeOrigin；多场景时各场景以自身起点作为 stime
   if (groups.length === 1 && timeOrigin === 'absolute') {
     return [{ chains: groups[0], baseTimeMs: 0 }]
   }
@@ -1253,8 +1859,6 @@ export function exportM7ToBas(
   const timeOrigin: BasTimeOriginMode = options.timeOrigin === 'absolute' ? 'absolute' : 'relative'
   const format: BasExportFormat = options.format === 'xml' ? 'xml' : 'bas'
   const mergeChains = options.mergeChains ?? true
-  const seamToleranceMs = Math.max(0, finiteOr(options.seamToleranceMs, DEFAULT_SEAM_TOLERANCE_MS))
-  const positionTolerancePx = Math.max(0, finiteOr(options.positionTolerancePx, DEFAULT_POSITION_TOLERANCE_PX))
   const includeComments = options.includeComments ?? true
   const splitScenes = format === 'xml' && Boolean(options.splitScenes)
   const sceneGapThresholdMs = Math.max(0, finiteOr(options.sceneGapThresholdMs, DEFAULT_SCENE_GAP_THRESHOLD_MS))
@@ -1322,12 +1926,20 @@ export function exportM7ToBas(
       outOfBoundsIds.push(id)
     }
 
-    const appearanceKey = `${text}\0${font}\0${formatBasNumber(size, 3)}\0${colorHex}\0${stroke ? 1 : 0}`
+    const hasAnimatedMove =
+      moveDuration > 0 &&
+      delay < duration &&
+      (Math.abs(endX - startX) >= 1e-4 || Math.abs(endY - startY) >= 1e-4)
+    const hasAnimatedAlpha = Math.abs(opacityTo - opacityFrom) >= 1e-4
+    const needsParallel = hasAnimatedMove && hasAnimatedAlpha
+    const immutableKey = `${font}\0${stroke ? 1 : 0}`
+    const estimatedStepBytes = 140 + getUtf8ByteLength(text)
 
     normalizedSegments.push({
       id,
       originalIndex: i,
       layer,
+      m7ZIndex: 0,
       startTime,
       duration,
       endTime: startTime + duration,
@@ -1349,16 +1961,23 @@ export function exportM7ToBas(
       euler,
       opacityFrom,
       opacityTo,
-      appearanceKey,
+      immutableKey,
+      hasAnimatedMove,
+      hasAnimatedAlpha,
+      needsParallel,
+      estimatedStepBytes,
     })
   }
 
-  // 严格按 M7 渲染层级排序：(startTime ASC, layer ASC, originalIndex ASC)
+  // 严格按 M7 渲染层级排序：(startTime ASC, layer ASC, originalIndex ASC) 并赋予全局唯一 m7ZIndex
   normalizedSegments.sort((a, b) =>
     a.startTime - b.startTime ||
     a.layer - b.layer ||
     a.originalIndex - b.originalIndex
   )
+  for (let i = 0; i < normalizedSegments.length; i += 1) {
+    normalizedSegments[i].m7ZIndex = i + 1
+  }
 
   if (skippedIds.length > 0) {
     diagnostics.push({
@@ -1386,6 +2005,7 @@ export function exportM7ToBas(
         skippedCount: skippedIds.length,
         basObjectCount: 0,
         mergedChainCount: 0,
+        maxConcurrentCount: 0,
         reductionPercent: 0,
         baseTimeMs: 0,
         totalDurationMs: 0,
@@ -1396,15 +2016,11 @@ export function exportM7ToBas(
     }
   }
 
-  const { chains, rotationSteppedIds } = buildMergedChains(
+  const maxConcurrentCount = computeMaxConcurrentCount(normalizedSegments)
+
+  const scenePartitions = buildScenePartitions(
     normalizedSegments,
     mergeChains,
-    seamToleranceMs,
-    positionTolerancePx
-  )
-
-  const scenePartitions = partitionChainsIntoScenes(
-    chains,
     splitScenes,
     timeOrigin,
     sceneGapThresholdMs,
@@ -1414,6 +2030,9 @@ export function exportM7ToBas(
     coordinateMode,
     includeComments
   )
+
+  const allChains = scenePartitions.flatMap((part) => part.chains)
+  const transienceChainCount = allChains.filter((c) => c.hasTransienceChange).length
 
   const clippedMotionIds: string[] = []
   const scenes: BasSceneChunk[] = scenePartitions.map((part, idx) =>
@@ -1438,17 +2057,24 @@ export function exportM7ToBas(
     : basScript
 
   const exportedSourceCount = normalizedSegments.length
-  const basObjectCount = chains.length
-  const mergedChainCount = chains.filter((c) => c.segments.length > 1).length
+  const basObjectCount = allChains.length
+  const mergedChainCount = allChains.filter((c) => c.segments.length > 1).length
   const reductionPercent = exportedSourceCount > 0
     ? Number((((exportedSourceCount - basObjectCount) / exportedSourceCount) * 100).toFixed(1))
     : 0
   const baseTimeMs = scenes[0]?.baseTimeMs ?? 0
-  const maxAbsEnd = chains.reduce((max, c) => Math.max(max, c.lastEndTime), 0)
+  const maxAbsEnd = normalizedSegments.reduce((max, s) => Math.max(max, s.endTime), 0)
   const totalDurationMs = Math.max(0, Math.round(maxAbsEnd - baseTimeMs))
   const scriptByteSize = getUtf8ByteLength(output)
 
   // ── 收集结构化诊断提示 ──
+  if (transienceChainCount > 0) {
+    diagnostics.push({
+      level: 'info',
+      message: `智能链路合并已对 ${transienceChainCount} 个对象启用单链动态文本/字号复用（无并行通道干扰）；正常连贯播放与 M7 完全一致，注意在播放器中直接拖拽进度条（seek）至链路中后段时，浏览器可能跳过前置动画的瞬变事件。`,
+    })
+  }
+
   if (strokedIds.length > 0) {
     diagnostics.push({
       level: 'info',
@@ -1476,14 +2102,6 @@ export function exportM7ToBas(
       level: 'info',
       message: `${clippedMotionIds.length} 条弹幕的运动时间超出其生存时间，已按二次缓动公式精确截断并重参数化等效贝塞尔曲线。`,
       danmakuIds: clippedMotionIds,
-    })
-  }
-
-  if (rotationSteppedIds.length > 0) {
-    diagnostics.push({
-      level: 'info',
-      message: `智能链路合并对 ${rotationSteppedIds.length} 个带小幅旋转步进的衔接段插入了 0s 旋转跳变，以复现 M7 逐段旋转效果。`,
-      danmakuIds: rotationSteppedIds,
     })
   }
 
@@ -1522,7 +2140,7 @@ export function exportM7ToBas(
   if (basObjectCount > LARGE_OBJECT_COUNT_WARN && scenes.length === 1) {
     diagnostics.push({
       level: 'warn',
-      message: `当前单个 BAS 脚本包含 ${basObjectCount} 个对象节点，同屏或高频播放可能增加浏览器重绘开销，建议开启链路合并或按场景拆分。`,
+      message: `当前单个 BAS 脚本包含 ${basObjectCount} 个对象节点（峰值同屏 ${maxConcurrentCount} 条），同屏或高频播放可能增加浏览器重绘开销，建议开启链路合并或按场景拆分。`,
     })
   }
 
@@ -1536,6 +2154,7 @@ export function exportM7ToBas(
       skippedCount: skippedIds.length,
       basObjectCount,
       mergedChainCount,
+      maxConcurrentCount,
       reductionPercent,
       baseTimeMs,
       totalDurationMs,

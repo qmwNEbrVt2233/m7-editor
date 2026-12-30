@@ -3512,6 +3512,7 @@ function onMouseUp(e?: MouseEvent) {
   color: #e0f7fa;
   border-color: #4dd0e1;
   opacity: 1;
+  z-index: 8;
 }
 
 .beat-grid-line.beat-beat {

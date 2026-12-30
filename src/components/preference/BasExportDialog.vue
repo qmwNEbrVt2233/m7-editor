@@ -93,32 +93,10 @@
           <div class="control-block">
             <label class="checkbox-row">
               <input v-model="mergeChains" type="checkbox" />
-              <span>智能链路合并（连续分段合并为单个 <code>then</code> 链）</span>
+              <span>智能链路合并（复用非重叠对象为 <code>then</code> 链）</span>
             </label>
-            <div v-if="mergeChains" class="inline-fields">
-              <label class="mini-field">
-                <span>衔接容差 (ms)</span>
-                <input
-                  v-model.number="seamToleranceMs"
-                  type="number"
-                  min="0"
-                  max="2000"
-                  step="10"
-                />
-              </label>
-              <label class="mini-field">
-                <span>位置容差 (px)</span>
-                <input
-                  v-model.number="positionTolerancePx"
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.5"
-                />
-              </label>
-            </div>
             <p class="control-hint">
-              自动识别外观一致、首尾衔接的多条 M7 分段（含 +50ms 抗闪烁重叠），合并为单个 BAS 对象并大幅压缩脚本体积。
+              严格保证画面与 M7 层级完全一致（零时间重叠、零容差截断），按字体与描边复用非重叠对象并动态串联位置、旋转、透明度、颜色、<code>zIndex</code> 与文本/字号，对象数可逼近最大同屏数。
             </p>
           </div>
 
@@ -222,7 +200,10 @@
                 {{ exportResult.stats.basObjectCount }} 个
               </strong>
               <span v-if="exportResult.stats.mergedChainCount > 0" class="stat-sub accent">
-                含 {{ exportResult.stats.mergedChainCount }} 条合并链
+                含 {{ exportResult.stats.mergedChainCount }} 条合并链 · 同屏峰值 {{ exportResult.stats.maxConcurrentCount }}
+              </span>
+              <span v-else-if="exportResult.stats.maxConcurrentCount > 0" class="stat-sub">
+                同屏峰值 {{ exportResult.stats.maxConcurrentCount }} 条
               </span>
             </div>
             <div class="stat-card">
@@ -321,7 +302,7 @@
 
       <footer class="dialog-footer">
         <span class="footer-tip">
-          严格遵循 BAS v2 规范：def 先于 set · 无空格缓动 · 正交通道无冲突 · 黑描边 0x000001
+          严格遵循 BAS v2 规范：def 先于 set · 无空格缓动 · 动态 M7 zIndex · 黑描边 0x000001
         </span>
         <div class="footer-buttons">
           <button type="button" class="secondary-button" @click="close">关闭</button>
@@ -379,8 +360,6 @@ const help = useHelpStore()
 const scope = ref<'selected' | 'all'>('all')
 const coordinateMode = ref<BasCoordinateMode>('percent')
 const mergeChains = ref(true)
-const seamToleranceMs = ref(50)
-const positionTolerancePx = ref(2)
 const timeOrigin = ref<BasTimeOriginMode>('relative')
 const format = ref<BasExportFormat>('bas')
 const splitScenes = ref(false)
@@ -407,16 +386,6 @@ const targetDanmakus = computed(() => {
   return rawList
 })
 
-const safeSeamToleranceMs = computed(() => {
-  const n = Number(seamToleranceMs.value)
-  return Number.isFinite(n) ? Math.max(0, Math.min(2000, n)) : 50
-})
-
-const safePositionTolerancePx = computed(() => {
-  const n = Number(positionTolerancePx.value)
-  return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 2
-})
-
 const safeSceneGapThresholdMs = computed(() => {
   const n = Number(sceneGapThresholdMs.value)
   return Number.isFinite(n) ? Math.max(0, Math.min(60000, n)) : 3000
@@ -439,8 +408,6 @@ const exportResult = computed(() => {
     timeOrigin: timeOrigin.value,
     format: format.value,
     mergeChains: mergeChains.value,
-    seamToleranceMs: safeSeamToleranceMs.value,
-    positionTolerancePx: safePositionTolerancePx.value,
     includeComments: includeComments.value,
     splitScenes: splitScenes.value,
     sceneGapThresholdMs: safeSceneGapThresholdMs.value,

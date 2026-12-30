@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible" class="project-manager">
+  <div v-if="visible" class="project-manager no-select">
     <div class="manager-shell">
       <header class="manager-header">
         <div>

@@ -192,6 +192,7 @@
                     type="button"
                     class="font-option"
                     :class="{ 'font-option-selected': isSelectedFont(option.value) }"
+                    :style="{ 'font-family': option.value}"
                     @click="selectFontOption(option.value)"
                   >
                     {{ option.label }}
@@ -226,6 +227,7 @@
                           type="button"
                           class="font-option"
                           :class="{ 'font-option-selected': isSelectedFont(option.value) }"
+                          :style="{ 'font-family': option.value}"
                           @click="selectFontOption(option.value)"
                         >
                           {{ option.label }}
