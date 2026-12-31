@@ -15,24 +15,69 @@
         </header>
 
         <div class="modal-content">
-          <section class="panel-block preview-block">
-            <div class="block-header">
+          <section class="panel-block preview-block" :class="{ 'preview-expanded': previewExpanded }">
+            <div class="block-header preview-block-header">
               <div>
-                <h3>预备弹幕数据</h3>
-                <p>支持单条对象、对象数组，或包含 `danmakus` 字段的对象</p>
+                <h3>预备弹幕数据与实时预览</h3>
+                <p>支持直接编辑 JSON 或写入规则后即时查看渲染动画</p>
               </div>
-              <div class="preview-summary" :class="{ error: previewSummary.hasError }">
-                {{ previewSummary.message }}
+              <div class="preview-header-right">
+                <div class="toggle-group compact-toggle" role="tablist" aria-label="预览区域布局">
+                  <button
+                    type="button"
+                    class="toggle-btn"
+                    :class="{ active: previewPaneLayout === 'split' }"
+                    @click="previewPaneLayout = 'split'"
+                  >
+                    双栏
+                  </button>
+                  <button
+                    type="button"
+                    class="toggle-btn"
+                    :class="{ active: previewPaneLayout === 'visual' }"
+                    @click="previewPaneLayout = 'visual'"
+                  >
+                    仅画面
+                  </button>
+                  <button
+                    type="button"
+                    class="toggle-btn"
+                    :class="{ active: previewPaneLayout === 'json' }"
+                    @click="previewPaneLayout = 'json'"
+                  >
+                    仅 JSON
+                  </button>
+                </div>
+                <div class="preview-summary" :class="{ error: previewSummary.hasError }">
+                  {{ previewSummary.message }}
+                </div>
               </div>
             </div>
 
-            <textarea
-              v-model="previewText"
-              class="preview-editor have-scrollbar"
-              data-special-char-target="高级创建工具 · 预备 JSON"
-              spellcheck="false"
-              placeholder="在此编辑待创建的弹幕 JSON"
-            />
+            <div class="preview-workspace" :class="`layout-${previewPaneLayout}`">
+              <div v-if="previewPaneLayout !== 'json'" class="preview-visual-pane">
+                <CreationPreviewCanvas
+                  ref="previewCanvasRef"
+                  :drafts="parsedPreviewDrafts"
+                  :screen-width="store.screenWidth"
+                  :screen-height="store.screenHeight"
+                  :existing-danmakus="store.danmakus"
+                  :expanded="previewExpanded"
+                  :active="visible"
+                  @toggle-expand="previewExpanded = !previewExpanded"
+                />
+              </div>
+
+              <div v-if="previewPaneLayout !== 'visual'" class="preview-json-pane">
+                <textarea
+                  v-model="previewText"
+                  class="preview-editor have-scrollbar"
+                  data-special-char-target="高级创建工具 · 预备 JSON"
+                  spellcheck="false"
+                  placeholder="在此编辑待创建的弹幕 JSON"
+                />
+              </div>
+            </div>
 
             <div class="preview-actions">
               <button class="btn-primary" type="button" @click="handleCreate">
@@ -243,64 +288,263 @@
                   </div>
 
                   <div v-else-if="field.kind === 'color'" class="field-card-body">
-                    <label v-if="colorRule.mode === 'cycle'" class="stack-field">
-                      <span>颜色循环列表</span>
-                      <textarea
-                        v-model="colorRule.cycleList"
-                        rows="4"
-                        placeholder="每项填写一个颜色，使用 ; + 换行 分隔"
-                      />
-                    </label>
-
-                    <div v-else class="input-grid two-column">
-                      <label class="stack-field">
-                        <span>起始颜色</span>
-                        <div class="color-input-row">
-                          <input
-                            v-model="colorRule.start"
-                            type="color"
-                            class="color-picker"
-                            @input="syncColorInput('start')"
-                          />
-                          <input
-                            v-model="colorRule.startText"
-                            type="text"
-                            placeholder="#FFFFFF"
-                            @change="normalizeColorInput('start')"
-                            style="width: 80%;"
-                          />
-                        </div>
-                      </label>
-
-                      <label class="stack-field">
-                        <span>{{ colorRule.mode === 'range' ? '目标颜色' : '叠加颜色' }}</span>
-                        <div class="color-input-row">
-                          <input
-                            v-model="colorRule.target"
-                            type="color"
-                            class="color-picker"
-                            @input="syncColorInput('target')"
-                          />
-                          <input
-                            v-model="colorRule.targetText"
-                            type="text"
-                            placeholder="#FFAA00"
-                            @change="normalizeColorInput('target')"
-                            style="width: 80%;"
-                          />
-                        </div>
-                      </label>
+                    <!-- 实时颜色序列预览条 -->
+                    <div class="color-preview-wrap">
+                      <div
+                        v-if="colorPreview.error"
+                        class="color-preview-msg error"
+                      >
+                        ⚠ {{ colorPreview.error }}
+                      </div>
+                      <div
+                        v-else-if="colorPreview.hasFieldDependency"
+                        class="color-preview-msg info"
+                      >
+                        含字段引用（{{ colorPreview.slotCount }} 项规则，点击「写入」时按实际字段求值）
+                      </div>
+                      <div
+                        v-else-if="colorPreview.colors.length > 0"
+                        class="color-swatch-strip"
+                        :title="`预览 ${colorPreview.colors.length} 个采样色（共生成 ${previewQuantityValue} 条）`"
+                      >
+                        <span
+                          v-for="(hex, idx) in colorPreview.colors"
+                          :key="`cs-${idx}`"
+                          class="color-swatch-cell"
+                          :style="{ backgroundColor: hex }"
+                          :title="`#${idx + 1}: ${hex}`"
+                        />
+                      </div>
+                      <div v-else class="color-preview-msg muted">
+                        {{ colorRule.mode === 'cycle' ? '输入颜色或点选下方调色板/快捷语法即可实时预览' : '暂无颜色预览' }}
+                      </div>
                     </div>
 
-                    <label class="stack-field" v-if="colorRule.mode === 'relative'">
-                      <span>Alpha混合每次偏移值（加法，0-1）</span>
-                      <input
-                        v-model="colorRule.alpha"
-                        type="text"
-                        :placeholder="'例如 0.1'"
-                        @change="normalizeColorAlphaInput"
-                      />
-                    </label>
+                    <template v-if="colorRule.mode === 'cycle'">
+                      <!-- 快捷取色插入与列表操作 -->
+                      <div class="color-cycle-toolbar">
+                        <div class="color-quick-add">
+                          <input
+                            v-model="quickCycleColor"
+                            type="color"
+                            class="color-picker compact-picker"
+                            title="选择颜色"
+                          />
+                          <button
+                            type="button"
+                            class="color-chip-btn accent"
+                            @click="appendColorToCycleList(quickCycleColor.toUpperCase())"
+                          >
+                            + 插入色值
+                          </button>
+                        </div>
+                        <div class="color-toolbar-right">
+                          <button
+                            type="button"
+                            class="color-chip-btn"
+                            title="反转颜色循环列表顺序"
+                            @click="reverseColorCycleList"
+                          >
+                            ⇄ 反转
+                          </button>
+                          <button
+                            type="button"
+                            class="color-chip-btn"
+                            :class="{ active: showColorSyntaxHelp }"
+                            @click="showColorSyntaxHelp = !showColorSyntaxHelp"
+                          >
+                            语法速查
+                          </button>
+                          <button
+                            type="button"
+                            class="color-chip-btn"
+                            :disabled="!colorRule.cycleList.trim()"
+                            @click="colorRule.cycleList = ''"
+                          >
+                            清空
+                          </button>
+                        </div>
+                      </div>
+
+                      <!-- 常用单色快捷点选 -->
+                      <div class="quick-swatch-dots">
+                        <button
+                          v-for="sw in QUICK_COLOR_SWATCHES"
+                          :key="sw"
+                          type="button"
+                          class="swatch-dot"
+                          :style="{ backgroundColor: sw }"
+                          :title="`点击追加 ${sw}`"
+                          @click="appendColorToCycleList(sw)"
+                        />
+                      </div>
+
+                      <!-- 预设调色板与快捷语法芯片 -->
+                      <div class="color-snippet-row">
+                        <span class="snippet-label">色板:</span>
+                        <button
+                          v-for="pal in QUICK_PALETTE_CHIPS"
+                          :key="pal.key"
+                          type="button"
+                          class="color-chip-btn"
+                          :title="`填充 palette(${pal.key}, n)`"
+                          @click="setColorCycleSnippet(`palette(${pal.key}, n)`)"
+                        >
+                          {{ pal.label }}
+                        </button>
+                      </div>
+
+                      <div class="color-snippet-row">
+                        <span class="snippet-label">语法:</span>
+                        <button
+                          v-for="snip in COLOR_SYNTAX_SNIPPETS"
+                          :key="snip.label"
+                          type="button"
+                          class="color-chip-btn"
+                          :title="snip.title"
+                          @click="appendColorToCycleList(snip.code)"
+                        >
+                          {{ snip.label }}
+                        </button>
+                      </div>
+
+                      <div v-if="showColorSyntaxHelp" class="color-syntax-help">
+                        <div><code>#FF4D6D; #38BDF8</code> 或换行分隔，支持 <code>// 注释</code> 与常用色名（如 <code>red</code>、<code>cyan</code>）</div>
+                        <div><code>#FF4D6D * 3</code> — 重复该色 3 次（亦支持 <code>x 3</code>）</div>
+                        <div><code>#FF4D6D -&gt; #FFD166 -&gt; #06D6A0 : 12 lab</code> — 多色渐变展开（省略 <code>:数量</code> 或写 <code>:n</code> 自动适配生成数量；支持 <code>lab/rgb/hsl/hsl-long</code>）</div>
+                        <div><code>#FF4D6D &lt;-&gt; #38BDF8 : n</code> — 往返镜像渐变；<code>pingpong(...)</code> / <code>reverse(...)</code></div>
+                        <div><code>hsl(t * 360, 85, 60)</code> / <code>hsv(...)</code> / <code>rgb(...)</code> / <code>lab(...)</code> — 表达式动态色（支持 <code>i, n, t, sin, seededRandom</code> 与字段引用）</div>
+                        <div><code>rainbow(n, 85, 60)</code> / <code>palette(cyber, n)</code> / <code>mix(#F00, #0FF, t)</code> / <code>shift(#FF4D6D, i * 25)</code> / <code>rand(#F00 -&gt; #00F)</code> / <code>#FF4D6D + #FFF@0.3</code></div>
+                      </div>
+
+                      <label class="stack-field">
+                        <span>颜色循环列表（支持换行或 ; 分隔及高级语法）</span>
+                        <textarea
+                          v-model="colorRule.cycleList"
+                          class="color-cycle-textarea"
+                          rows="4"
+                          placeholder="示例：&#10;#FF4D6D -> #38BDF8 : n&#10;或 hsl(t * 360, 85, 60)&#10;或 #FF4D6D * 3; #FFD166"
+                        />
+                      </label>
+                    </template>
+
+                    <template v-else>
+                      <div class="input-grid two-column">
+                        <label class="stack-field">
+                          <span>起始颜色</span>
+                          <div class="color-input-row">
+                            <input
+                              v-model="colorRule.start"
+                              type="color"
+                              class="color-picker"
+                              @input="syncColorInput('start')"
+                            />
+                            <input
+                              v-model="colorRule.startText"
+                              type="text"
+                              class="color-hex-input"
+                              placeholder="#FFFFFF"
+                              @change="normalizeColorInput('start')"
+                            />
+                          </div>
+                        </label>
+
+                        <label class="stack-field">
+                          <span>{{ colorRule.mode === 'range' ? '目标颜色' : '叠加颜色' }}</span>
+                          <div class="color-input-row">
+                            <input
+                              v-model="colorRule.target"
+                              type="color"
+                              class="color-picker"
+                              @input="syncColorInput('target')"
+                            />
+                            <input
+                              v-model="colorRule.targetText"
+                              type="text"
+                              class="color-hex-input"
+                              placeholder="#FFAA00"
+                              @change="normalizeColorInput('target')"
+                            />
+                          </div>
+                        </label>
+                      </div>
+
+                      <div class="color-range-controls">
+                        <div class="color-space-seg">
+                          <button
+                            type="button"
+                            class="color-chip-btn"
+                            :class="{ active: (colorRule.colorSpace || 'rgb') === 'rgb' }"
+                            title="RGB 线性 Alpha 混合（默认兼容）"
+                            @click="colorRule.colorSpace = 'rgb'"
+                          >
+                            RGB
+                          </button>
+                          <button
+                            type="button"
+                            class="color-chip-btn"
+                            :class="{ active: colorRule.colorSpace === 'lab' }"
+                            title="CIE Lab 感知均匀渐变（更自然平滑）"
+                            @click="colorRule.colorSpace = 'lab'"
+                          >
+                            CIE Lab
+                          </button>
+                          <button
+                            type="button"
+                            class="color-chip-btn"
+                            :class="{ active: colorRule.colorSpace === 'hsl' }"
+                            title="HSL 色相环渐变（彩度更鲜艳）"
+                            @click="colorRule.colorSpace = 'hsl'"
+                          >
+                            HSL
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          class="color-chip-btn"
+                          title="交换起始颜色与目标颜色"
+                          @click="swapColorEndpoints"
+                        >
+                          ⇄ 交换
+                        </button>
+                      </div>
+
+                      <div class="quick-swatch-dots">
+                        <button
+                          v-for="sw in QUICK_COLOR_SWATCHES"
+                          :key="`r-${sw}`"
+                          type="button"
+                          class="swatch-dot"
+                          :style="{ backgroundColor: sw }"
+                          :title="`左键设为起始色 ${sw} · 右键设为目标色`"
+                          @click="applyQuickRangeColor('start', sw)"
+                          @contextmenu.prevent="applyQuickRangeColor('target', sw)"
+                        />
+                      </div>
+
+                      <label v-if="colorRule.mode === 'relative'" class="stack-field">
+                        <span>Alpha 混合每次偏移值（0 ~ 1）</span>
+                        <div class="alpha-slider-row">
+                          <input
+                            :value="Number(colorRule.alpha) || 0"
+                            type="range"
+                            min="0"
+                            max="1"
+                            step="0.02"
+                            class="alpha-range"
+                            @input="colorRule.alpha = ($event.target as HTMLInputElement).value"
+                          />
+                          <input
+                            v-model="colorRule.alpha"
+                            type="text"
+                            class="alpha-num-input"
+                            placeholder="0.1"
+                            @change="normalizeColorAlphaInput"
+                          />
+                        </div>
+                      </label>
+                    </template>
                   </div>
 
                   <div v-else-if="field.kind === 'text'" class="field-card-body">
@@ -518,9 +762,11 @@ import {
   createDefaultNumericRules,
   normalizeGeneratedDraft,
   parsePreviewDanmakus,
+  previewColorRuleSeries,
   writeGeneratedDanmakusToPreview
 } from '@/utils/danmakuGenerator'
 import { normalizeColor } from '@/utils/validation'
+import CreationPreviewCanvas from './CreationPreviewCanvas.vue'
 import PresetManager from './PresetManager.vue'
 import { isTauriRuntime } from '@/utils/tauriBackend'
 import {
@@ -607,7 +853,47 @@ function toFullHexColor(value: string): string {
 const previewText = ref('')
 const debouncedPreviewText = ref('')
 let previewSummaryTimer: ReturnType<typeof setTimeout> | null = null
-const previewStatus = ref('预览框中的 JSON 可直接编辑并创建')
+const previewPaneLayout = ref<'split' | 'visual' | 'json'>('split')
+const previewExpanded = ref(false)
+const previewCanvasRef = ref<InstanceType<typeof CreationPreviewCanvas> | null>(null)
+const quickCycleColor = ref('#FF4D6D')
+const showColorSyntaxHelp = ref(false)
+
+const QUICK_COLOR_SWATCHES = [
+  '#FFFFFF',
+  '#FF4D6D',
+  '#FF9F1C',
+  '#FFD166',
+  '#4CAF50',
+  '#06D6A0',
+  '#38BDF8',
+  '#7C5CFF',
+  '#F15BB5',
+  '#000000',
+] as const
+
+const QUICK_PALETTE_CHIPS = [
+  { key: 'rainbow', label: '彩虹' },
+  { key: 'cyber', label: '赛博' },
+  { key: 'sunset', label: '日落' },
+  { key: 'aurora', label: '极光' },
+  { key: 'sakura', label: '樱花' },
+  { key: 'ocean', label: '海洋' },
+  { key: 'fire', label: '火焰' },
+] as const
+
+const COLOR_SYNTAX_SNIPPETS = [
+  { label: '渐变 ->', code: '#FF4D6D -> #38BDF8 : n', title: '插入自动适配数量的双色 Lab 渐变' },
+  { label: '往返 <->', code: '#FF4D6D <-> #38BDF8 : n', title: '插入往返镜像渐变' },
+  { label: '重复 *3', code: '#FF4D6D * 3', title: '插入颜色重复语法' },
+  { label: 'hsl(...)', code: 'hsl(t * 360, 85, 60)', title: '插入按进度 t 变化的 HSL 色相环表达式' },
+  { label: 'rainbow', code: 'rainbow(n, 85, 60)', title: '插入全彩虹序列' },
+  { label: 'shift', code: 'shift(#FF4D6D, i * 24)', title: '插入基于基准色的色相递进偏移' },
+  { label: 'mix', code: 'mix(#FF4D6D, #38BDF8, t, lab)', title: '插入动态双色混合表达式' },
+  { label: '随机', code: 'rand(#FF4D6D -> #38BDF8)', title: '插入渐变区间内随机采样' },
+] as const
+
+const previewStatus = ref('预览框中的 JSON 可直接编辑并实时查看画面')
 const previewStatusTone = ref<'info' | 'success' | 'error'>('info')
 const toolStatus = ref('')
 const isToolWriting = ref(false)
@@ -723,34 +1009,61 @@ watch(previewText, (nextText) => {
   }, 150)
 })
 
-const previewSummary = computed(() => {
+const parsedPreviewResult = computed<{ drafts: DanmakuDraft[]; error: string | null }>(() => {
   try {
-    const drafts = parsePreviewDanmakus(debouncedPreviewText.value)
-    if (drafts.length === 0) {
-      return {
-        hasError: true,
-        message: '预览框中没有可创建的弹幕数据'
-      }
-    }
-    const invalidDurationCount = drafts.filter((draft) => {
-      const duration = Number(draft.animation?.duration)
-      return !Number.isFinite(duration) || duration <= 0
-    }).length
-    if (invalidDurationCount > 0) {
-      return {
-        hasError: true,
-        message: `已解析 ${drafts.length} 条，其中 ${invalidDurationCount} 条生存时间无效（须 > 0）`
-      }
-    }
     return {
-      hasError: false,
-      message: `当前可解析 ${drafts.length} 条弹幕`
+      drafts: parsePreviewDanmakus(debouncedPreviewText.value),
+      error: null
     }
   } catch (error) {
     return {
-      hasError: true,
-      message: error instanceof Error ? error.message : '预览 JSON 解析失败'
+      drafts: [],
+      error: error instanceof Error ? error.message : '预览 JSON 解析失败'
     }
+  }
+})
+
+const parsedPreviewDrafts = computed<DanmakuDraft[]>(() => parsedPreviewResult.value.drafts)
+
+const previewQuantityValue = computed(() => {
+  const parsed = Number(quantityInput.value)
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.min(MAX_CREATION_QUANTITY, Math.round(parsed)) : 10
+})
+
+const colorPreview = computed(() =>
+  previewColorRuleSeries(colorRule.value, previewQuantityValue.value, {
+    width: store.screenWidth,
+    height: store.screenHeight
+  })
+)
+
+const previewSummary = computed(() => {
+  if (parsedPreviewResult.value.error) {
+    return {
+      hasError: true,
+      message: parsedPreviewResult.value.error
+    }
+  }
+  const drafts = parsedPreviewResult.value.drafts
+  if (drafts.length === 0) {
+    return {
+      hasError: true,
+      message: '预览框中没有可创建的弹幕数据'
+    }
+  }
+  const invalidDurationCount = drafts.filter((draft) => {
+    const duration = Number(draft.animation?.duration)
+    return !Number.isFinite(duration) || duration <= 0
+  }).length
+  if (invalidDurationCount > 0) {
+    return {
+      hasError: true,
+      message: `已解析 ${drafts.length} 条，其中 ${invalidDurationCount} 条生存时间无效（须 > 0）`
+    }
+  }
+  return {
+    hasError: false,
+    message: `当前可解析 ${drafts.length} 条弹幕`
   }
 })
 
@@ -952,6 +1265,12 @@ async function handleCreationToolsShortcut(event: KeyboardEvent) {
   }
 
   if (isTextEditingTarget(event.target)) {
+    return
+  }
+
+  if (event.code === 'Space') {
+    event.preventDefault()
+    previewCanvasRef.value?.togglePlay()
     return
   }
 
@@ -1404,6 +1723,51 @@ function normalizeColorAlphaInput() {
   colorRule.value.alpha = String(parsed)
 }
 
+function swapColorEndpoints() {
+  const s = colorRule.value.start
+  const st = colorRule.value.startText
+  colorRule.value.start = colorRule.value.target
+  colorRule.value.startText = colorRule.value.targetText
+  colorRule.value.target = s
+  colorRule.value.targetText = st
+}
+
+function applyQuickRangeColor(target: ColorInputTarget, hex: string) {
+  const fullHex = toFullHexColor(hex)
+  if (target === 'start') {
+    colorRule.value.start = fullHex
+    colorRule.value.startText = fullHex
+  } else {
+    colorRule.value.target = fullHex
+    colorRule.value.targetText = fullHex
+  }
+}
+
+function appendColorToCycleList(snippet: string) {
+  const current = colorRule.value.cycleList.trim()
+  if (!current) {
+    colorRule.value.cycleList = snippet
+    return
+  }
+  const needsSep = !/[;\n]\s*$/.test(current)
+  colorRule.value.cycleList = `${current}${needsSep ? ';\n' : '\n'}${snippet}`
+}
+
+function setColorCycleSnippet(snippet: string) {
+  colorRule.value.cycleList = snippet
+}
+
+function reverseColorCycleList() {
+  const raw = colorRule.value.cycleList.trim()
+  if (!raw) return
+  const items = raw
+    .split(/[;\r\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (items.length <= 1) return
+  colorRule.value.cycleList = items.reverse().join(';\n')
+}
+
 function onQuantityChange() {
   const parsed = Number(quantityInput.value)
   if (!Number.isFinite(parsed) || parsed < 1) {
@@ -1668,10 +2032,10 @@ defineExpose({
 }
 
 .creation-tools-modal {
-  width: 85%;
+  width: 88%;
   height: 98%;
-  max-width: min(1280px, calc(100vw - 300px));
-  max-height: calc(100vh - 40px);
+  max-width: min(1420px, calc(100vw - 280px));
+  max-height: calc(100vh - 36px);
   display: flex;
   flex-direction: column;
   background: #1e1e1e;
@@ -1719,6 +2083,57 @@ defineExpose({
 .preview-block {
   border-bottom: 1px solid #333;
   background: #1b1b1c;
+  padding: 12px 18px;
+}
+
+.preview-block-header {
+  margin-bottom: 10px;
+  align-items: center;
+}
+
+.preview-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.compact-toggle .toggle-btn {
+  min-width: 48px;
+  height: 24px;
+  font-size: 11.5px;
+  padding: 0 8px;
+}
+
+.preview-workspace {
+  display: grid;
+  gap: 10px;
+  height: 205px;
+  min-height: 150px;
+  transition: height 0.16s ease;
+}
+
+.preview-block.preview-expanded .preview-workspace {
+  height: 360px;
+}
+
+.preview-workspace.layout-split {
+  grid-template-columns: minmax(280px, 1.15fr) minmax(240px, 1fr);
+}
+
+.preview-workspace.layout-visual,
+.preview-workspace.layout-json {
+  grid-template-columns: 1fr;
+}
+
+.preview-visual-pane,
+.preview-json-pane {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
 }
 
 .tool-block {
@@ -1766,13 +2181,14 @@ defineExpose({
 
 .preview-editor {
   width: 100%;
-  height: 128px;
-  padding: 12px;
+  height: 100%;
+  min-height: 110px;
+  padding: 10px 12px;
   border: 1px solid #3e3e42;
-  border-radius: 3px;
+  border-radius: 4px;
   background: #252526;
   color: #e0e0e0;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.5;
   resize: none;
   box-sizing: border-box;
@@ -2090,18 +2506,208 @@ defineExpose({
 
 .color-input-row {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
+}
+
+.color-hex-input {
+  flex: 1;
+  min-width: 0;
+  width: 0;
 }
 
 .color-picker {
-  width: 44px;
-  min-width: 44px;
-  height: 36px;
-  padding: 0;
+  width: 38px;
+  min-width: 38px;
+  height: 34px;
+  padding: 2px;
   border: 1px solid #3e3e42;
   border-radius: 3px;
   background: #3c3c3c;
   cursor: pointer;
+}
+
+.color-picker.compact-picker {
+  width: 28px;
+  min-width: 28px;
+  height: 24px;
+}
+
+.color-preview-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.color-swatch-strip {
+  display: flex;
+  height: 16px;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid #3f424a;
+  background: #1a1b1f;
+}
+
+.color-swatch-cell {
+  flex: 1;
+  min-width: 2px;
+  height: 100%;
+}
+
+.color-preview-msg {
+  font-size: 11px;
+  padding: 4px 7px;
+  border-radius: 3px;
+  line-height: 1.35;
+}
+
+.color-preview-msg.error {
+  background: #2d1e1e;
+  border: 1px solid #6e3b3b;
+  color: #ffb3b3;
+}
+
+.color-preview-msg.info {
+  background: #1d2a30;
+  border: 1px solid #335261;
+  color: #9cdcfe;
+}
+
+.color-preview-msg.muted {
+  background: #202024;
+  border: 1px dashed #3a3a42;
+  color: #8b919b;
+}
+
+.color-cycle-toolbar,
+.color-range-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.color-quick-add,
+.color-toolbar-right,
+.color-space-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.color-chip-btn {
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid #3f4148;
+  border-radius: 3px;
+  background: #2b2c31;
+  color: #d0d3da;
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.color-chip-btn:hover:not(:disabled) {
+  border-color: #5c606c;
+  background: #35373e;
+  color: #fff;
+}
+
+.color-chip-btn.accent {
+  border-color: #2f7d6e;
+  background: #1a403a;
+  color: #9be8d9;
+}
+
+.color-chip-btn.active {
+  border-color: #4ec9b0;
+  background: #224a45;
+  color: #fff;
+}
+
+.color-chip-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.quick-swatch-dots {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.swatch-dot {
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.swatch-dot:hover {
+  transform: scale(1.16);
+  border-color: #fff;
+}
+
+.color-snippet-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.snippet-label {
+  font-size: 11px;
+  color: #8f96a3;
+  margin-right: 2px;
+}
+
+.color-syntax-help {
+  padding: 7px 9px;
+  border-radius: 4px;
+  border: 1px solid #33464b;
+  background: #1a2226;
+  color: #b7d7de;
+  font-size: 11px;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.color-syntax-help code {
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #7de6d2;
+  font-family: 'Consolas', 'Courier New', monospace;
+}
+
+.color-cycle-textarea {
+  font-family: 'Consolas', 'Courier New', monospace !important;
+  font-size: 12px !important;
+  line-height: 1.45;
+}
+
+.alpha-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.alpha-range {
+  flex: 1;
+  accent-color: #4ec9b0;
+  cursor: pointer;
+}
+
+.alpha-num-input {
+  width: 66px;
+  flex-shrink: 0;
 }
 
 .checkbox-field {
@@ -2255,7 +2861,12 @@ defineExpose({
   }
 
   .modal-content {
-    grid-template-rows: 260px minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .preview-workspace.layout-split {
+    grid-template-columns: 1fr;
+    height: 320px;
   }
 
   .block-header,

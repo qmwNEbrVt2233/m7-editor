@@ -22,6 +22,8 @@ export interface PreviewRenderOptions {
   visibilityMode?: PreviewVisibilityMode
   selectedIdSet?: ReadonlySet<string> | null
   isLayerVisible?: ((layer: number) => boolean) | null
+  clear?: boolean
+  opacityMultiplier?: number
 }
 
 type AtlasPage = {
@@ -662,16 +664,21 @@ export class WebGL2DanmakuPreviewRenderer {
   private enqueueEntry(
     entry: IndexedDanmaku,
     timeMs: number,
+    opacityMultiplier = 1,
     startTimeOverride?: number,
     durationOverride?: number
-  ): void {
+  ): boolean {
     const m = this.motionScratch
     if (!evaluateDanmakuMotion(entry, timeMs, m, startTimeOverride, durationOverride)) {
-      return
+      return false
+    }
+    const finalOpacity = m.opacity * opacityMultiplier
+    if (finalOpacity <= 0.001) {
+      return false
     }
     const sprite = this.ensureSprite(entry.spriteKey, entry.spriteSpec)
     if (!sprite) {
-      return
+      return false
     }
 
     const texture = sprite.page.texture
@@ -720,20 +727,29 @@ export class WebGL2DanmakuPreviewRenderer {
     buf[offset + 12] = r
     buf[offset + 13] = g
     buf[offset + 14] = b
-    buf[offset + 15] = m.opacity
+    buf[offset + 15] = finalOpacity
 
     buf[offset + 16] = texSlot
     buf[offset + 17] = sprite.mode
 
     this.batchCount += 1
+    return true
+  }
+
+  clearFrame(): void {
+    if (this.isContextLost()) {
+      return
+    }
+    this.gl.clear(this.gl.COLOR_BUFFER_BIT)
   }
 
   /**
    * Renders all visible danmakus at `options.timeMs` in exact `(startTime asc, layer asc)` order.
+   * Returns the count of visible danmakus drawn in this pass.
    */
-  renderFrame(options: PreviewRenderOptions): void {
+  renderFrame(options: PreviewRenderOptions): number {
     if (this.isContextLost()) {
-      return
+      return 0
     }
 
     const {
@@ -743,23 +759,35 @@ export class WebGL2DanmakuPreviewRenderer {
       visibilityMode = null,
       selectedIdSet = null,
       isLayerVisible = null,
+      clear = true,
+      opacityMultiplier = 1,
     } = options
     this.frameCounter += 1
 
     const gl = this.gl
-    gl.clear(gl.COLOR_BUFFER_BIT)
+    if (clear) {
+      gl.clear(gl.COLOR_BUFFER_BIT)
+    }
+
+    const safeOpacityMul = Number.isFinite(opacityMultiplier)
+      ? Math.max(0, Math.min(1, opacityMultiplier))
+      : 1
+    if (safeOpacityMul <= 0.001) {
+      return 0
+    }
 
     const baseEntries = index.syncActiveEntries(timeMs)
     const hasDragPreview = Boolean(dragPreview && dragPreview.items.size > 0)
 
     if (!hasDragPreview && baseEntries.length === 0) {
-      return
+      return 0
     }
 
     gl.useProgram(this.program)
     gl.bindVertexArray(this.vao)
     this.batchCount = 0
     this.boundTextures.length = 0
+    let renderedCount = 0
 
     if (!hasDragPreview || !dragPreview) {
       for (let i = 0; i < baseEntries.length; i += 1) {
@@ -770,7 +798,9 @@ export class WebGL2DanmakuPreviewRenderer {
         if (!shouldRenderEntry(entry.item.id, visibilityMode, selectedIdSet)) {
           continue
         }
-        this.enqueueEntry(entry, timeMs)
+        if (this.enqueueEntry(entry, timeMs, safeOpacityMul)) {
+          renderedCount += 1
+        }
       }
     } else {
       const dragEntries = this.dragActiveScratch
@@ -833,11 +863,15 @@ export class WebGL2DanmakuPreviewRenderer {
             (baseEntries[baseIdx].startTime === dragEntries[dragIdx].startTime &&
               baseEntries[baseIdx].layer <= dragEntries[dragIdx].layer))
         ) {
-          this.enqueueEntry(baseEntries[baseIdx], timeMs)
+          if (this.enqueueEntry(baseEntries[baseIdx], timeMs, safeOpacityMul)) {
+            renderedCount += 1
+          }
           baseIdx += 1
         } else {
           const dragItem = dragEntries[dragIdx]
-          this.enqueueEntry(dragItem.entry, timeMs, dragItem.startTime, dragItem.duration)
+          if (this.enqueueEntry(dragItem.entry, timeMs, safeOpacityMul, dragItem.startTime, dragItem.duration)) {
+            renderedCount += 1
+          }
           dragIdx += 1
         }
       }
@@ -846,6 +880,7 @@ export class WebGL2DanmakuPreviewRenderer {
 
     this.flushBatch()
     gl.bindVertexArray(null)
+    return renderedCount
   }
 
   /**

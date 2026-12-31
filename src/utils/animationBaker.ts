@@ -37,6 +37,39 @@ export type SpeedProfileId =
   | 'ease-in-out'
   | 'custom-bezier'
 
+export interface SpeedCurveNode {
+  x: number
+  y: number
+  handleIn: Point2D
+  handleOut: Point2D
+  broken?: boolean
+}
+
+export type SpeedCurvePresetId =
+  | 'linear'
+  | 'ease-in'
+  | 'ease-out'
+  | 'ease-in-out'
+  | 'burst-hold'
+  | 'bounce'
+  | 'ping-pong'
+  | 'steps'
+
+export type PathBakeStyle = 'smooth' | 'step'
+export type PathSamplingMetric = 'segments' | 'fps'
+export type BatchPathMode = 'offset-start' | 'group-follow' | 'absolute'
+export type BatchTimeSpanMode = 'selection' | 'per-item' | 'custom'
+
+export type CameraPathPresetId =
+  | 'cam-pan'
+  | 'cam-zoom-in'
+  | 'cam-zoom-out'
+  | 'cam-impact'
+  | 'cam-handheld'
+  | 'cam-orbit'
+
+export type UnifiedPathPresetId = BezierPresetId | CameraPathPresetId
+
 export type ColorInterpolationSpace = 'lab' | 'rgb'
 
 export interface EvaluatedDanmakuState {
@@ -276,6 +309,282 @@ export function evaluateSpeedProfileSpeed(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Multi-Segment Cubic Bezier Speed / Timing Curve
+// ─────────────────────────────────────────────────────────────────────────────
+
+function eval1DCubic(p0: number, p1: number, p2: number, p3: number, u: number): number {
+  const inv = 1 - u
+  const inv2 = inv * inv
+  const u2 = u * u
+  return inv2 * inv * p0 + 3 * inv2 * u * p1 + 3 * inv * u2 * p2 + u2 * u * p3
+}
+
+function eval1DCubicDeriv(p0: number, p1: number, p2: number, p3: number, u: number): number {
+  const inv = 1 - u
+  return (
+    3 * inv * inv * (p1 - p0) +
+    6 * inv * u * (p2 - p1) +
+    3 * u * u * (p3 - p2)
+  )
+}
+
+function solveMonotonicCubicX(
+  x0: number,
+  x1: number,
+  x2: number,
+  x3: number,
+  targetX: number
+): number {
+  if (targetX <= x0) return 0
+  if (targetX >= x3) return 1
+  const span = x3 - x0
+  if (span <= 1e-9) return 0
+
+  let u = clamp01((targetX - x0) / span)
+  for (let iter = 0; iter < 8; iter += 1) {
+    const err = eval1DCubic(x0, x1, x2, x3, u) - targetX
+    if (Math.abs(err) < 1e-7) return u
+    const deriv = eval1DCubicDeriv(x0, x1, x2, x3, u)
+    if (Math.abs(deriv) < 1e-6) break
+    u = clamp01(u - err / deriv)
+  }
+
+  let lo = 0
+  let hi = 1
+  for (let iter = 0; iter < 28; iter += 1) {
+    const mid = 0.5 * (lo + hi)
+    const val = eval1DCubic(x0, x1, x2, x3, mid)
+    if (Math.abs(val - targetX) < 1e-7) return mid
+    if (val < targetX) lo = mid
+    else hi = mid
+  }
+  return 0.5 * (lo + hi)
+}
+
+export function createSpeedCurvePreset(preset: SpeedCurvePresetId): SpeedCurveNode[] {
+  switch (preset) {
+    case 'ease-in':
+      return [
+        { x: 0, y: 0, handleIn: { x: 0, y: 0 }, handleOut: { x: 0.42, y: 0 } },
+        { x: 1, y: 1, handleIn: { x: 1, y: 1 }, handleOut: { x: 1, y: 1 } },
+      ]
+    case 'ease-out':
+      return [
+        { x: 0, y: 0, handleIn: { x: 0, y: 0 }, handleOut: { x: 0, y: 0 } },
+        { x: 1, y: 1, handleIn: { x: 0.58, y: 1 }, handleOut: { x: 1, y: 1 } },
+      ]
+    case 'ease-in-out':
+      return [
+        { x: 0, y: 0, handleIn: { x: 0, y: 0 }, handleOut: { x: 0.42, y: 0 } },
+        { x: 1, y: 1, handleIn: { x: 0.58, y: 1 }, handleOut: { x: 1, y: 1 } },
+      ]
+    case 'burst-hold':
+      return [
+        { x: 0, y: 0, handleIn: { x: 0, y: 0 }, handleOut: { x: 0.08, y: 0.05 } },
+        { x: 0.25, y: 0.5, handleIn: { x: 0.14, y: 0.5 }, handleOut: { x: 0.4, y: 0.5 }, broken: true },
+        { x: 0.72, y: 0.5, handleIn: { x: 0.56, y: 0.5 }, handleOut: { x: 0.84, y: 0.5 }, broken: true },
+        { x: 1, y: 1, handleIn: { x: 0.9, y: 0.95 }, handleOut: { x: 1, y: 1 } },
+      ]
+    case 'bounce':
+      return [
+        { x: 0, y: 0, handleIn: { x: 0, y: 0 }, handleOut: { x: 0.16, y: 0.02 } },
+        { x: 0.55, y: 1.15, handleIn: { x: 0.36, y: 1.15 }, handleOut: { x: 0.65, y: 1.15 } },
+        { x: 0.8, y: 0.94, handleIn: { x: 0.72, y: 0.94 }, handleOut: { x: 0.87, y: 0.94 } },
+        { x: 1, y: 1, handleIn: { x: 0.94, y: 1 }, handleOut: { x: 1, y: 1 } },
+      ]
+    case 'ping-pong':
+      return [
+        { x: 0, y: 0, handleIn: { x: 0, y: 0 }, handleOut: { x: 0.2, y: 0 } },
+        { x: 0.5, y: 1, handleIn: { x: 0.3, y: 1 }, handleOut: { x: 0.7, y: 1 } },
+        { x: 1, y: 0, handleIn: { x: 0.8, y: 0 }, handleOut: { x: 1, y: 0 } },
+      ]
+    case 'steps':
+      return [
+        { x: 0, y: 0, handleIn: { x: 0, y: 0 }, handleOut: { x: 0.28, y: 0 }, broken: true },
+        { x: 0.33, y: 0.34, handleIn: { x: 0.31, y: 0.34 }, handleOut: { x: 0.61, y: 0.34 }, broken: true },
+        { x: 0.66, y: 0.67, handleIn: { x: 0.64, y: 0.67 }, handleOut: { x: 0.94, y: 0.67 }, broken: true },
+        { x: 1, y: 1, handleIn: { x: 0.97, y: 1 }, handleOut: { x: 1, y: 1 } },
+      ]
+    case 'linear':
+    default:
+      return [
+        { x: 0, y: 0, handleIn: { x: 0, y: 0 }, handleOut: { x: 0.33, y: 0.33 } },
+        { x: 1, y: 1, handleIn: { x: 0.67, y: 0.67 }, handleOut: { x: 1, y: 1 } },
+      ]
+  }
+}
+
+export function convertLegacySpeedProfileToNodes(
+  profile: SpeedProfileId,
+  customBezier: readonly [number, number, number, number] = [0.25, 0.1, 0.25, 1]
+): SpeedCurveNode[] {
+  if (profile === 'custom-bezier') {
+    const x1 = clamp(customBezier[0], 0, 1)
+    const y1 = clamp(customBezier[1], -1, 2)
+    const x2 = clamp(customBezier[2], 0, 1)
+    const y2 = clamp(customBezier[3], -1, 2)
+    return [
+      { x: 0, y: 0, handleIn: { x: 0, y: 0 }, handleOut: { x: x1, y: y1 } },
+      { x: 1, y: 1, handleIn: { x: x2, y: y2 }, handleOut: { x: 1, y: 1 } },
+    ]
+  }
+  return createSpeedCurvePreset(profile)
+}
+
+export function normalizeSpeedCurveNodes(nodes: readonly SpeedCurveNode[]): SpeedCurveNode[] {
+  if (!Array.isArray(nodes) || nodes.length < 2) {
+    return createSpeedCurvePreset('linear')
+  }
+
+  const cloned = nodes
+    .map((n) => ({
+      x: clamp01(Number.isFinite(n.x) ? n.x : 0),
+      y: clamp(Number.isFinite(n.y) ? n.y : 0, -1, 2),
+      handleIn: {
+        x: clamp01(Number.isFinite(n.handleIn?.x) ? n.handleIn.x : n.x),
+        y: clamp(Number.isFinite(n.handleIn?.y) ? n.handleIn.y : n.y, -1.5, 2.5),
+      },
+      handleOut: {
+        x: clamp01(Number.isFinite(n.handleOut?.x) ? n.handleOut.x : n.x),
+        y: clamp(Number.isFinite(n.handleOut?.y) ? n.handleOut.y : n.y, -1.5, 2.5),
+      },
+      broken: Boolean(n.broken),
+    }))
+    .sort((a, b) => a.x - b.x)
+
+  cloned[0].x = 0
+  cloned[cloned.length - 1].x = 1
+
+  const minGap = 1e-4
+  for (let i = 1; i < cloned.length - 1; i += 1) {
+    const minX = cloned[i - 1].x + minGap
+    const maxX = 1 - (cloned.length - 1 - i) * minGap
+    cloned[i].x = clamp(cloned[i].x, minX, Math.max(minX, maxX))
+  }
+
+  for (let i = 0; i < cloned.length; i += 1) {
+    const curr = cloned[i]
+    const prevX = i > 0 ? cloned[i - 1].x : 0
+    const nextX = i < cloned.length - 1 ? cloned[i + 1].x : 1
+    curr.handleIn.x = clamp(curr.handleIn.x, prevX, curr.x)
+    curr.handleOut.x = clamp(curr.handleOut.x, curr.x, nextX)
+  }
+
+  return cloned
+}
+
+export function evaluateSpeedCurve(nodes: readonly SpeedCurveNode[], t: number): number {
+  const safeNodes = normalizeSpeedCurveNodes(nodes)
+  const clampedT = clamp01(t)
+  if (clampedT <= 0) return safeNodes[0].y
+  if (clampedT >= 1) return safeNodes[safeNodes.length - 1].y
+
+  let seg = 0
+  for (let i = 0; i < safeNodes.length - 1; i += 1) {
+    if (clampedT <= safeNodes[i + 1].x || i === safeNodes.length - 2) {
+      seg = i
+      break
+    }
+  }
+
+  const a = safeNodes[seg]
+  const b = safeNodes[seg + 1]
+  const x1 = clamp(a.handleOut.x, a.x, b.x)
+  const x2 = clamp(b.handleIn.x, a.x, b.x)
+  const u = solveMonotonicCubicX(a.x, x1, x2, b.x, clampedT)
+  return eval1DCubic(a.y, a.handleOut.y, b.handleIn.y, b.y, u)
+}
+
+export function evaluateSpeedCurveDerivative(nodes: readonly SpeedCurveNode[], t: number): number {
+  const eps = 1e-4
+  const t0 = clamp01(t - eps)
+  const t1 = clamp01(t + eps)
+  if (t1 <= t0) return 0
+  return (evaluateSpeedCurve(nodes, t1) - evaluateSpeedCurve(nodes, t0)) / (t1 - t0)
+}
+
+export function sampleSpeedCurvePolyline(
+  nodes: readonly SpeedCurveNode[],
+  samplesPerSegment = 24
+): Point2D[] {
+  const safeNodes = normalizeSpeedCurveNodes(nodes)
+  const steps = Math.max(4, Math.round(samplesPerSegment))
+  const points: Point2D[] = []
+  for (let seg = 0; seg < safeNodes.length - 1; seg += 1) {
+    const a = safeNodes[seg]
+    const b = safeNodes[seg + 1]
+    const p0: Point2D = { x: a.x, y: a.y }
+    const p1: Point2D = { x: clamp(a.handleOut.x, a.x, b.x), y: a.handleOut.y }
+    const p2: Point2D = { x: clamp(b.handleIn.x, a.x, b.x), y: b.handleIn.y }
+    const p3: Point2D = { x: b.x, y: b.y }
+    const startIdx = seg === 0 ? 0 : 1
+    for (let i = startIdx; i <= steps; i += 1) {
+      points.push(evaluateCubicBezier(p0, p1, p2, p3, i / steps))
+    }
+  }
+  return points
+}
+
+export function splitSpeedCurveAt(
+  nodes: readonly SpeedCurveNode[],
+  t: number
+): { nodes: SpeedCurveNode[]; insertedIndex: number } {
+  const safeNodes = normalizeSpeedCurveNodes(nodes)
+  const clampedT = clamp(t, 0.01, 0.99)
+
+  let seg = 0
+  for (let i = 0; i < safeNodes.length - 1; i += 1) {
+    if (clampedT <= safeNodes[i + 1].x || i === safeNodes.length - 2) {
+      seg = i
+      break
+    }
+  }
+
+  const a = safeNodes[seg]
+  const b = safeNodes[seg + 1]
+  if (clampedT - a.x < 0.008 || b.x - clampedT < 0.008) {
+    return { nodes: safeNodes, insertedIndex: clampedT - a.x < b.x - clampedT ? seg : seg + 1 }
+  }
+
+  const p0: Point2D = { x: a.x, y: a.y }
+  const p1: Point2D = { x: clamp(a.handleOut.x, a.x, b.x), y: a.handleOut.y }
+  const p2: Point2D = { x: clamp(b.handleIn.x, a.x, b.x), y: b.handleIn.y }
+  const p3: Point2D = { x: b.x, y: b.y }
+  const u = solveMonotonicCubicX(p0.x, p1.x, p2.x, p3.x, clampedT)
+
+  const lerpPt = (m: Point2D, n: Point2D): Point2D => ({
+    x: lerp(m.x, n.x, u),
+    y: lerp(m.y, n.y, u),
+  })
+  const q0 = lerpPt(p0, p1)
+  const q1 = lerpPt(p1, p2)
+  const q2 = lerpPt(p2, p3)
+  const r0 = lerpPt(q0, q1)
+  const r1 = lerpPt(q1, q2)
+  const s = lerpPt(r0, r1)
+
+  const next = safeNodes.map((n) => ({
+    ...n,
+    handleIn: { ...n.handleIn },
+    handleOut: { ...n.handleOut },
+  }))
+  next[seg].handleOut = q0
+  next[seg + 1].handleIn = q2
+  const inserted: SpeedCurveNode = {
+    x: s.x,
+    y: s.y,
+    handleIn: r0,
+    handleOut: r1,
+    broken: false,
+  }
+  next.splice(seg + 1, 0, inserted)
+  return {
+    nodes: normalizeSpeedCurveNodes(next),
+    insertedIndex: seg + 1,
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Exact M7 Danmaku Motion Evaluator (matches DanmakuLayer.vue / danmakuRenderer.ts)
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -395,6 +704,11 @@ export interface BezierPathBakeOptions {
   segments: number
   speedProfile: SpeedProfileId
   customBezier?: readonly [number, number, number, number]
+  speedCurveNodes?: readonly SpeedCurveNode[]
+  bakeStyle?: PathBakeStyle
+  samplingMetric?: PathSamplingMetric
+  fps?: number
+  coalesceStaticFrames?: boolean
   seamOverlapMs: number
   opacityFrom: number
   opacityTo: number
@@ -710,7 +1024,8 @@ export function sampleBezierByArcFraction(
   nodes: readonly BezierNode[],
   closed: boolean,
   table: BezierArcLengthTable,
-  arcFraction: number
+  arcFraction: number,
+  allowOvershoot = false
 ): BezierSample {
   if (nodes.length === 0) {
     return { x: 0, y: 0, tx: 1, ty: 0, angleDeg: 0, segmentIndex: 0, u: 0 }
@@ -727,7 +1042,21 @@ export function sampleBezierByArcFraction(
     }
   }
 
-  const s = clamp01(arcFraction)
+  let effectiveFrac = Number.isFinite(arcFraction) ? arcFraction : 0
+  let overshootLen = 0
+  if (allowOvershoot) {
+    if (closed) {
+      effectiveFrac = effectiveFrac === 1 ? 1 : ((effectiveFrac % 1) + 1) % 1
+    } else if (effectiveFrac < 0) {
+      overshootLen = effectiveFrac * table.totalLength
+      effectiveFrac = 0
+    } else if (effectiveFrac > 1) {
+      overshootLen = (effectiveFrac - 1) * table.totalLength
+      effectiveFrac = 1
+    }
+  }
+
+  const s = clamp01(effectiveFrac)
   const targetLen = s * table.totalLength
   const cum = table.cumulativeLengths
   const maxIndex = cum.length - 1
@@ -776,8 +1105,8 @@ export function sampleBezierByArcFraction(
   const angleDeg = normalizeAngle((Math.atan2(ty, tx) * 180) / Math.PI)
 
   return {
-    x: pos.x,
-    y: pos.y,
+    x: pos.x + tx * overshootLen,
+    y: pos.y + ty * overshootLen,
     tx,
     ty,
     angleDeg,
@@ -807,6 +1136,30 @@ export function sampleBezierPolyline(
   return points
 }
 
+function resolveTimingNodes(
+  speedCurveNodes?: readonly SpeedCurveNode[],
+  speedProfile?: SpeedProfileId,
+  customBezier?: readonly [number, number, number, number]
+): SpeedCurveNode[] {
+  if (speedCurveNodes && speedCurveNodes.length >= 2) {
+    return normalizeSpeedCurveNodes(speedCurveNodes)
+  }
+  return convertLegacySpeedProfileToNodes(speedProfile ?? 'linear', customBezier)
+}
+
+function chooseM7EasingFromSpeedCurve(
+  timingNodes: readonly SpeedCurveNode[],
+  t0: number,
+  t1: number,
+  segmentIndex: number
+): 'speedup' | 'speeddown' {
+  const v0 = Math.abs(evaluateSpeedCurveDerivative(timingNodes, t0))
+  const v1 = Math.abs(evaluateSpeedCurveDerivative(timingNodes, t1))
+  if (v1 > v0 + 1e-3) return 'speedup'
+  if (v0 > v1 + 1e-3) return 'speeddown'
+  return segmentIndex % 2 === 0 ? 'speedup' : 'speeddown'
+}
+
 export function bakeBezierPath(options: BezierPathBakeOptions): BezierPathBakeResult {
   const warnings: string[] = []
   if (options.nodes.length < 2) {
@@ -822,18 +1175,26 @@ export function bakeBezierPath(options: BezierPathBakeOptions): BezierPathBakeRe
     1,
     Math.round(Number.isFinite(options.totalDuration) ? options.totalDuration : 2000)
   )
-  const requestedSegments = Math.round(clamp(options.segments, 2, 200))
+  const samplingMetric: PathSamplingMetric = options.samplingMetric === 'fps' ? 'fps' : 'segments'
+  const requestedSegments =
+    samplingMetric === 'fps'
+      ? Math.max(1, Math.round(clamp(Math.ceil((safeTotalDuration / 1000) * clamp(options.fps ?? 20, 1, 120)), 1, 600)))
+      : Math.round(clamp(options.segments, 2, 300))
   const effectiveSegments = Math.max(1, Math.min(requestedSegments, safeTotalDuration))
   if (effectiveSegments < requestedSegments) {
     warnings.push(`总时长 ${safeTotalDuration}ms 过短，段数已自动调整为 ${effectiveSegments}`)
   }
 
+  const bakeStyle: PathBakeStyle = options.bakeStyle === 'step' ? 'step' : 'smooth'
+  const coalesceStatic = Boolean(options.coalesceStaticFrames)
   const safeOverlap = Math.max(0, Math.min(50, Math.round(Number.isFinite(options.seamOverlapMs) ? options.seamOverlapMs : 0)))
   const safeSize = clampDanmakuSize(options.size)
   const colorStart = normalizeColor(options.colorStart) || '#FFFFFF'
   const colorEnd = normalizeColor(options.colorEnd) || colorStart
   const colorSpace: ColorInterpolationSpace = options.colorSpace === 'rgb' ? 'rgb' : 'lab'
   const customBezier = options.customBezier ?? [0.25, 0.1, 0.25, 1]
+  const useCustomSpeedCurve = Boolean(options.speedCurveNodes && options.speedCurveNodes.length >= 2)
+  const timingNodes = resolveTimingNodes(options.speedCurveNodes, options.speedProfile, customBezier)
   const safeText = options.text || '●'
   const safeFont = options.font?.trim() || 'Microsoft YaHei'
   const opFrom = clamp01(options.opacityFrom)
@@ -851,20 +1212,6 @@ export function bakeBezierPath(options: BezierPathBakeOptions): BezierPathBakeRe
     times[k] = Math.max(times[k - 1] + 1, raw)
   }
 
-  // Pre-evaluate integer waypoints so seg[k+1].start === seg[k].end identically
-  const waypoints: Point2D[] = new Array(effectiveSegments + 1)
-  const rawWaypoints: Point2D[] = new Array(effectiveSegments + 1)
-  for (let k = 0; k <= effectiveSegments; k += 1) {
-    const timeFrac = k / effectiveSegments
-    const arcFrac = evaluateSpeedProfile(options.speedProfile, timeFrac, customBezier)
-    const sample = sampleBezierByArcFraction(options.nodes, options.closed, table, arcFrac)
-    rawWaypoints[k] = { x: sample.x, y: sample.y }
-    waypoints[k] = {
-      x: sanitizeCoordinate(sample.x, options.allowNegativeValues),
-      y: sanitizeCoordinate(sample.y, options.allowNegativeValues),
-    }
-  }
-
   let minMoveDur = Infinity
   for (let k = 0; k < effectiveSegments; k += 1) {
     const moveDur = times[k + 1] - times[k]
@@ -872,6 +1219,104 @@ export function bakeBezierPath(options: BezierPathBakeOptions): BezierPathBakeRe
   }
   const layerStride =
     safeOverlap > 0 ? Math.max(2, Math.ceil((minMoveDur + safeOverlap) / Math.max(1, minMoveDur))) : 1
+
+  if (bakeStyle === 'step') {
+    const danmakus: DanmakuItem[] = []
+    let prevKey = ''
+    let prevItem: DanmakuItem | null = null
+
+    for (let k = 0; k < effectiveSegments; k += 1) {
+      const frameDur = times[k + 1] - times[k]
+      const sampleFrac = effectiveSegments > 1 ? k / (effectiveSegments - 1) : 0
+      const arcFrac = evaluateSpeedCurve(timingNodes, sampleFrac)
+      const sample = sampleBezierByArcFraction(
+        options.nodes,
+        options.closed,
+        table,
+        arcFrac,
+        useCustomSpeedCurve
+      )
+      const px = sanitizeCoordinate(sample.x, options.allowNegativeValues)
+      const py = sanitizeCoordinate(sample.y, options.allowNegativeValues)
+      const zRotate = options.autoRotateTangent
+        ? roundToInteger(normalizeAngle(sample.angleDeg + angleOffset), false)
+        : roundToInteger(normalizeAngle(angleOffset), false)
+      const color = interpolateColor(colorStart, colorEnd, sampleFrac, colorSpace)
+      const op = roundOpacityValue(lerp(opFrom, opTo, sampleFrac))
+      const key = `${px}|${py}|${zRotate}|${safeSize}|${color}|${op}`
+
+      if (coalesceStatic && prevItem && prevKey === key) {
+        prevItem.animation.duration += frameDur
+        continue
+      }
+
+      const layer = clampLayer(options.baseLayer + (danmakus.length % layerStride), options.maxLayers)
+      const duration = frameDur + (k < effectiveSegments - 1 ? safeOverlap : 0)
+      const item: DanmakuItem = {
+        id: '',
+        layer,
+        startTime: times[k],
+        content: {
+          text: safeText,
+          font: safeFont,
+          size: safeSize,
+          color,
+          stroke: Boolean(options.stroke),
+        },
+        transform: {
+          start: { x: px, y: py },
+          end: { x: px, y: py },
+          zRotate,
+          yRotate,
+        },
+        opacity: {
+          from: op,
+          to: op,
+        },
+        animation: {
+          duration: Math.max(1, duration),
+          moveDuration: 0,
+          delay: 0,
+          easing: 'speedup',
+        },
+      }
+      danmakus.push(item)
+      prevItem = item
+      prevKey = key
+    }
+
+    if (danmakus.length > 0 && safeOverlap > 0) {
+      const last = danmakus[danmakus.length - 1]
+      const expectedEnd = times[effectiveSegments]
+      last.animation.duration = Math.max(1, expectedEnd - last.startTime)
+    }
+
+    return {
+      danmakus,
+      totalArcLength: table.totalLength,
+      warnings,
+    }
+  }
+
+  // Smooth mode: pre-evaluate integer waypoints so seg[k+1].start === seg[k].end identically
+  const waypoints: Point2D[] = new Array(effectiveSegments + 1)
+  const rawWaypoints: Point2D[] = new Array(effectiveSegments + 1)
+  for (let k = 0; k <= effectiveSegments; k += 1) {
+    const timeFrac = k / effectiveSegments
+    const arcFrac = evaluateSpeedCurve(timingNodes, timeFrac)
+    const sample = sampleBezierByArcFraction(
+      options.nodes,
+      options.closed,
+      table,
+      arcFrac,
+      useCustomSpeedCurve
+    )
+    rawWaypoints[k] = { x: sample.x, y: sample.y }
+    waypoints[k] = {
+      x: sanitizeCoordinate(sample.x, options.allowNegativeValues),
+      y: sanitizeCoordinate(sample.y, options.allowNegativeValues),
+    }
+  }
 
   const danmakus: DanmakuItem[] = new Array(effectiveSegments)
   for (let k = 0; k < effectiveSegments; k += 1) {
@@ -881,8 +1326,14 @@ export function bakeBezierPath(options: BezierPathBakeOptions): BezierPathBakeRe
     const t0 = k / effectiveSegments
     const t1 = (k + 1) / effectiveSegments
     const tMid = (k + 0.5) / effectiveSegments
-    const arcMid = evaluateSpeedProfile(options.speedProfile, tMid, customBezier)
-    const midSample = sampleBezierByArcFraction(options.nodes, options.closed, table, arcMid)
+    const arcMid = evaluateSpeedCurve(timingNodes, tMid)
+    const midSample = sampleBezierByArcFraction(
+      options.nodes,
+      options.closed,
+      table,
+      arcMid,
+      useCustomSpeedCurve
+    )
 
     let zRotate: number
     if (options.autoRotateTangent) {
@@ -897,18 +1348,15 @@ export function bakeBezierPath(options: BezierPathBakeOptions): BezierPathBakeRe
       zRotate = roundToInteger(normalizeAngle(angleOffset), false)
     }
 
-    let easing: 'speedup' | 'speeddown'
-    if (options.speedProfile === 'ease-in') {
-      easing = 'speedup'
-    } else if (options.speedProfile === 'ease-out') {
-      easing = 'speeddown'
-    } else if (options.speedProfile === 'linear') {
-      easing = k % 2 === 0 ? 'speedup' : 'speeddown'
-    } else {
-      const v0 = evaluateSpeedProfileSpeed(options.speedProfile, t0, customBezier)
-      const v1 = evaluateSpeedProfileSpeed(options.speedProfile, t1, customBezier)
-      easing = v1 > v0 + 1e-4 ? 'speedup' : 'speeddown'
-    }
+    const easing = useCustomSpeedCurve
+      ? chooseM7EasingFromSpeedCurve(timingNodes, t0, t1, k)
+      : options.speedProfile === 'ease-in'
+        ? 'speedup'
+        : options.speedProfile === 'ease-out'
+          ? 'speeddown'
+          : options.speedProfile === 'linear'
+            ? (k % 2 === 0 ? 'speedup' : 'speeddown')
+            : chooseM7EasingFromSpeedCurve(timingNodes, t0, t1, k)
 
     const colorFrac = effectiveSegments > 1 ? k / (effectiveSegments - 1) : 0
     const color = interpolateColor(colorStart, colorEnd, colorFrac, colorSpace)
@@ -949,6 +1397,813 @@ export function bakeBezierPath(options: BezierPathBakeOptions): BezierPathBakeRe
   return {
     danmakus,
     totalArcLength: table.totalLength,
+    warnings,
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Unified Batch Bezier Path + 2D Camera / Shake Baker (For Existing Danmakus)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface CameraPathPresetConfig {
+  nodes: BezierNode[]
+  closed: boolean
+  pathMode: BatchPathMode
+  speedCurvePreset: SpeedCurvePresetId
+  zoomStart: number
+  zoomEnd: number
+  rotStart: number
+  rotEnd: number
+  shakeAmpX: number
+  shakeAmpY: number
+  shakeRotDeg: number
+  shakeFreqHz: number
+  shakeDecay: CameraShakeDecayMode
+}
+
+export function createCameraPathPreset(
+  preset: CameraPathPresetId,
+  screenWidth: number,
+  screenHeight: number
+): CameraPathPresetConfig {
+  const w = Math.max(100, Number.isFinite(screenWidth) ? screenWidth : 800)
+  const h = Math.max(100, Number.isFinite(screenHeight) ? screenHeight : 450)
+  const cx = Math.round(w * 0.5)
+  const cy = Math.round(h * 0.5)
+
+  const makeStaticOriginNodes = (): BezierNode[] => [
+    { x: cx, y: cy, handleIn: { x: cx - 40, y: cy }, handleOut: { x: cx + 40, y: cy } },
+    { x: cx, y: cy, handleIn: { x: cx - 40, y: cy }, handleOut: { x: cx + 40, y: cy } },
+  ]
+
+  switch (preset) {
+    case 'cam-pan': {
+      const dx = Math.round(w * 0.2)
+      const dy = -Math.round(h * 0.14)
+      return {
+        nodes: [
+          {
+            x: cx,
+            y: cy,
+            handleIn: { x: cx - dx * 0.25, y: cy },
+            handleOut: { x: cx + dx * 0.35, y: cy + dy * 0.05 },
+          },
+          {
+            x: cx + dx,
+            y: cy + dy,
+            handleIn: { x: cx + dx * 0.65, y: cy + dy * 0.95 },
+            handleOut: { x: cx + dx * 1.2, y: cy + dy },
+          },
+        ],
+        closed: false,
+        pathMode: 'offset-start',
+        speedCurvePreset: 'ease-in-out',
+        zoomStart: 1,
+        zoomEnd: 1,
+        rotStart: 0,
+        rotEnd: 0,
+        shakeAmpX: 0,
+        shakeAmpY: 0,
+        shakeRotDeg: 0,
+        shakeFreqHz: 14,
+        shakeDecay: 'exponential',
+      }
+    }
+    case 'cam-zoom-in':
+      return {
+        nodes: makeStaticOriginNodes(),
+        closed: false,
+        pathMode: 'offset-start',
+        speedCurvePreset: 'ease-out',
+        zoomStart: 1.0,
+        zoomEnd: 1.45,
+        rotStart: 0,
+        rotEnd: 4,
+        shakeAmpX: 0,
+        shakeAmpY: 0,
+        shakeRotDeg: 0,
+        shakeFreqHz: 14,
+        shakeDecay: 'exponential',
+      }
+    case 'cam-zoom-out':
+      return {
+        nodes: makeStaticOriginNodes(),
+        closed: false,
+        pathMode: 'offset-start',
+        speedCurvePreset: 'ease-out',
+        zoomStart: 1.5,
+        zoomEnd: 1.0,
+        rotStart: -4,
+        rotEnd: 0,
+        shakeAmpX: 0,
+        shakeAmpY: 0,
+        shakeRotDeg: 0,
+        shakeFreqHz: 14,
+        shakeDecay: 'exponential',
+      }
+    case 'cam-impact':
+      return {
+        nodes: makeStaticOriginNodes(),
+        closed: false,
+        pathMode: 'offset-start',
+        speedCurvePreset: 'ease-out',
+        zoomStart: 1.18,
+        zoomEnd: 1.0,
+        rotStart: 0,
+        rotEnd: 0,
+        shakeAmpX: 24,
+        shakeAmpY: 20,
+        shakeRotDeg: 4.5,
+        shakeFreqHz: 18,
+        shakeDecay: 'exponential',
+      }
+    case 'cam-handheld': {
+      const rx = Math.round(Math.min(w, h) * 0.045)
+      const ry = Math.round(Math.min(w, h) * 0.03)
+      const pts: Point2D[] = []
+      const count = 8
+      for (let i = 0; i < count; i += 1) {
+        const theta = (i / count) * Math.PI * 2
+        pts.push({
+          x: cx + Math.sin(theta) * rx,
+          y: cy + Math.sin(theta * 2) * ry,
+        })
+      }
+      return {
+        nodes: fitCubicNodesFromPoints(pts, true, 1 / 6),
+        closed: true,
+        pathMode: 'offset-start',
+        speedCurvePreset: 'linear',
+        zoomStart: 1.02,
+        zoomEnd: 1.02,
+        rotStart: 0,
+        rotEnd: 0,
+        shakeAmpX: 5,
+        shakeAmpY: 4,
+        shakeRotDeg: 0.8,
+        shakeFreqHz: 4,
+        shakeDecay: 'none',
+      }
+    }
+    case 'cam-orbit': {
+      const rad = Math.round(Math.min(w, h) * 0.14)
+      const k = rad * ((4 * (Math.SQRT2 - 1)) / 3)
+      const ocy = cy + rad
+      return {
+        nodes: [
+          { x: cx, y: ocy - rad, handleIn: { x: cx - k, y: ocy - rad }, handleOut: { x: cx + k, y: ocy - rad } },
+          { x: cx + rad, y: ocy, handleIn: { x: cx + rad, y: ocy - k }, handleOut: { x: cx + rad, y: ocy + k } },
+          { x: cx, y: ocy + rad, handleIn: { x: cx + k, y: ocy + rad }, handleOut: { x: cx - k, y: ocy + rad } },
+          { x: cx - rad, y: ocy, handleIn: { x: cx - rad, y: ocy + k }, handleOut: { x: cx - rad, y: ocy - k } },
+        ],
+        closed: true,
+        pathMode: 'offset-start',
+        speedCurvePreset: 'ease-in-out',
+        zoomStart: 1.0,
+        zoomEnd: 1.12,
+        rotStart: -3,
+        rotEnd: 3,
+        shakeAmpX: 0,
+        shakeAmpY: 0,
+        shakeRotDeg: 0,
+        shakeFreqHz: 14,
+        shakeDecay: 'exponential',
+      }
+    }
+  }
+}
+
+export interface BatchBezierPathBakeOptions {
+  sources: readonly DanmakuItem[]
+  nodes: readonly BezierNode[]
+  closed: boolean
+  pathMode: BatchPathMode
+  timeSpanMode: BatchTimeSpanMode
+  startMs: number
+  endMs: number
+  preserveOriginalMotion: boolean
+  speedCurveNodes: readonly SpeedCurveNode[]
+  bakeStyle: PathBakeStyle
+  samplingMetric: PathSamplingMetric
+  segments: number
+  fps: number
+  coalesceStaticFrames?: boolean
+  seamOverlapMs: number
+  autoRotateTangent: boolean
+  angleOffset: number
+  zoomStart: number
+  zoomEnd: number
+  rotStart: number
+  rotEnd: number
+  pivotX: number
+  pivotY: number
+  shakeAmpX: number
+  shakeAmpY: number
+  shakeRotDeg: number
+  shakeFreqHz: number
+  shakeDecay: CameraShakeDecayMode
+  shakeSeed: number
+  screenWidth: number
+  screenHeight: number
+  maxLayers: number
+  allowNegativeValues: boolean
+}
+
+export interface BatchTransformEvaluation {
+  x: number
+  y: number
+  size: number
+  rawScaledSize: number
+  zRotate: number
+  yRotate: number
+  opacity: number
+  pathSample: BezierSample
+  offsetX: number
+  offsetY: number
+  zoom: number
+  totalRotDeg: number
+  easedProgress: number
+}
+
+export interface BatchBezierPathBakeResult {
+  danmakus: DanmakuItem[]
+  windowStartMs: number
+  windowEndMs: number
+  totalArcLength: number
+  warnings: string[]
+}
+
+export interface BatchPathEvalContext {
+  table: BezierArcLengthTable
+  timingNodes: SpeedCurveNode[]
+  originPoint: Point2D
+  groupCentroid: Point2D
+  startTangentDeg: number
+  oscillator: ShakeOscillatorSpec
+}
+
+export function computeSelectionCentroid(
+  sources: readonly DanmakuItem[],
+  refTimeMs?: number
+): Point2D {
+  if (!sources.length) return { x: 0, y: 0 }
+  let sumX = 0
+  let sumY = 0
+  for (const item of sources) {
+    if (refTimeMs !== undefined) {
+      const st = evaluateDanmakuStateAt(item, refTimeMs)
+      sumX += st.x
+      sumY += st.y
+    } else {
+      sumX += Number.isFinite(item.transform?.start?.x) ? item.transform.start.x : 0
+      sumY += Number.isFinite(item.transform?.start?.y) ? item.transform.start.y : 0
+    }
+  }
+  return { x: sumX / sources.length, y: sumY / sources.length }
+}
+
+export function resolveBatchTimeWindow(
+  sources: readonly DanmakuItem[],
+  timeSpanMode: BatchTimeSpanMode,
+  startMs: number,
+  endMs: number
+): { startMs: number; endMs: number } {
+  if (timeSpanMode === 'custom') {
+    const s = Math.max(0, Math.round(Number.isFinite(startMs) ? startMs : 0))
+    const e = Math.max(s + 1, Math.round(Number.isFinite(endMs) ? endMs : s + 1000))
+    return { startMs: s, endMs: e }
+  }
+  const bounds = getSelectionTimeBounds(sources)
+  return { startMs: bounds.startMs, endMs: bounds.endMs }
+}
+
+export function createBatchPathEvalContext(
+  options: BatchBezierPathBakeOptions,
+  windowStartMs: number
+): BatchPathEvalContext {
+  const table = buildBezierArcLengthTable(options.nodes, options.closed, 64)
+  const timingNodes = normalizeSpeedCurveNodes(options.speedCurveNodes)
+  const originPoint: Point2D =
+    options.nodes.length > 0 ? { x: options.nodes[0].x, y: options.nodes[0].y } : { x: 0, y: 0 }
+  const groupCentroid = computeSelectionCentroid(options.sources, windowStartMs)
+  const initialSample = sampleBezierByArcFraction(
+    options.nodes,
+    options.closed,
+    table,
+    evaluateSpeedCurve(timingNodes, 0),
+    true
+  )
+  return {
+    table,
+    timingNodes,
+    originPoint,
+    groupCentroid,
+    startTangentDeg: initialSample.angleDeg,
+    oscillator: createShakeOscillator(options.shakeSeed),
+  }
+}
+
+export function evaluateBatchTransformAt(
+  source: DanmakuItem,
+  timeMs: number,
+  windowStartMs: number,
+  windowEndMs: number,
+  options: BatchBezierPathBakeOptions,
+  context: BatchPathEvalContext,
+  includeShake = true
+): BatchTransformEvaluation {
+  const span = Math.max(1, windowEndMs - windowStartMs)
+  const rawProgress = clamp01((timeMs - windowStartMs) / span)
+  const eased = evaluateSpeedCurve(context.timingNodes, rawProgress)
+  const pathSample = sampleBezierByArcFraction(
+    options.nodes,
+    options.closed,
+    context.table,
+    eased,
+    true
+  )
+
+  const srcState = evaluateDanmakuStateAt(source, timeMs)
+  const zoomStart = Math.max(0.05, Number.isFinite(options.zoomStart) ? options.zoomStart : 1)
+  const zoomEnd = Math.max(0.05, Number.isFinite(options.zoomEnd) ? options.zoomEnd : 1)
+  const zoom = Math.max(0.05, lerp(zoomStart, zoomEnd, eased))
+  const rotDeg = lerp(
+    Number.isFinite(options.rotStart) ? options.rotStart : 0,
+    Number.isFinite(options.rotEnd) ? options.rotEnd : 0,
+    eased
+  )
+
+  const inShakeWindow = includeShake && timeMs >= windowStartMs && timeMs <= windowEndMs
+  const shake = inShakeWindow
+    ? evaluateCameraShake((timeMs - windowStartMs) / 1000, rawProgress, options, context.oscillator)
+    : { dx: 0, dy: 0, dRotDeg: 0 }
+
+  const pivotX = Number.isFinite(options.pivotX) ? options.pivotX : options.screenWidth * 0.5
+  const pivotY = Number.isFinite(options.pivotY) ? options.pivotY : options.screenHeight * 0.5
+  const totalCameraRot = rotDeg + shake.dRotDeg
+
+  let outX: number
+  let outY: number
+  let offsetX = 0
+  let offsetY = 0
+
+  if (options.pathMode === 'absolute') {
+    const sx = (pathSample.x - pivotX) * zoom
+    const sy = (pathSample.y - pivotY) * zoom
+    const rad = (totalCameraRot * Math.PI) / 180
+    const cos = Math.cos(rad)
+    const sin = Math.sin(rad)
+    outX = pivotX + sx * cos - sy * sin + shake.dx
+    outY = pivotY + sx * sin + sy * cos + shake.dy
+    offsetX = outX - srcState.x
+    offsetY = outY - srcState.y
+  } else {
+    const baseX = options.preserveOriginalMotion ? srcState.x : source.transform.start.x
+    const baseY = options.preserveOriginalMotion ? srcState.y : source.transform.start.y
+    const refOrigin = options.pathMode === 'group-follow' ? context.groupCentroid : context.originPoint
+    const pathDx = options.nodes.length >= 2 ? pathSample.x - refOrigin.x : 0
+    const pathDy = options.nodes.length >= 2 ? pathSample.y - refOrigin.y : 0
+
+    const sx = (baseX - pivotX) * zoom
+    const sy = (baseY - pivotY) * zoom
+    const rad = (totalCameraRot * Math.PI) / 180
+    const cos = Math.cos(rad)
+    const sin = Math.sin(rad)
+    outX = pivotX + sx * cos - sy * sin + pathDx + shake.dx
+    outY = pivotY + sx * sin + sy * cos + pathDy + shake.dy
+    offsetX = pathDx + shake.dx
+    offsetY = pathDy + shake.dy
+  }
+
+  const angleOffset = Number.isFinite(options.angleOffset) ? options.angleOffset : 0
+  let zRotate: number
+  if (options.autoRotateTangent && options.nodes.length >= 2 && context.table.totalLength > 1e-6) {
+    if (options.pathMode === 'absolute') {
+      zRotate = normalizeAngle(pathSample.angleDeg + angleOffset + totalCameraRot)
+    } else {
+      zRotate = normalizeAngle(
+        srcState.zRotate + (pathSample.angleDeg - context.startTangentDeg) + angleOffset + totalCameraRot
+      )
+    }
+  } else {
+    zRotate = normalizeAngle(srcState.zRotate + totalCameraRot)
+  }
+
+  const rawScaledSize = srcState.size * zoom
+  const size = clampDanmakuSize(rawScaledSize)
+
+  return {
+    x: outX,
+    y: outY,
+    size,
+    rawScaledSize,
+    zRotate,
+    yRotate: normalizeAngle(srcState.yRotate),
+    opacity: srcState.opacity,
+    pathSample,
+    offsetX,
+    offsetY,
+    zoom,
+    totalRotDeg: totalCameraRot,
+    easedProgress: eased,
+  }
+}
+
+function buildTimeGrid(startMs: number, endMs: number, metric: PathSamplingMetric, segments: number, fps: number): number[] {
+  const span = Math.max(1, endMs - startMs)
+  const rawCount =
+    metric === 'fps'
+      ? Math.max(1, Math.ceil((span / 1000) * clamp(fps, 1, 120)))
+      : Math.round(clamp(segments, 1, 300))
+  const count = Math.max(1, Math.min(rawCount, span))
+  const times: number[] = [startMs]
+  for (let k = 1; k < count; k += 1) {
+    const raw = Math.round(startMs + (k / count) * span)
+    if (raw > times[times.length - 1] && raw < endMs) {
+      times.push(raw)
+    }
+  }
+  if (endMs > times[times.length - 1]) {
+    times.push(endMs)
+  }
+  if (times.length < 2) {
+    times.push(times[0] + 1)
+  }
+  return times
+}
+
+function buildOutsideWindowSegment(
+  source: DanmakuItem,
+  segStart: number,
+  segEnd: number,
+  holdTimeMs: number,
+  winStart: number,
+  winEnd: number,
+  options: BatchBezierPathBakeOptions,
+  context: BatchPathEvalContext
+): { item: DanmakuItem; sizeClamped: boolean } {
+  const evHold0 = evaluateBatchTransformAt(
+    source,
+    holdTimeMs,
+    winStart,
+    winEnd,
+    options,
+    context,
+    false
+  )
+  // Apply static transform at holdTimeMs to source's own motion over [segStart, segEnd]
+  const src0 = evaluateDanmakuStateAt(source, segStart)
+  const src1 = evaluateDanmakuStateAt(source, segEnd)
+  const evalStaticPoint = (bx: number, by: number): Point2D => {
+    const pivotX = Number.isFinite(options.pivotX) ? options.pivotX : options.screenWidth * 0.5
+    const pivotY = Number.isFinite(options.pivotY) ? options.pivotY : options.screenHeight * 0.5
+    const rad = (evHold0.totalRotDeg * Math.PI) / 180
+    const cos = Math.cos(rad)
+    const sin = Math.sin(rad)
+    if (options.pathMode === 'absolute') {
+      return { x: evHold0.x, y: evHold0.y }
+    }
+    const refOrigin = options.pathMode === 'group-follow' ? context.groupCentroid : context.originPoint
+    const pathDx = options.nodes.length >= 2 ? evHold0.pathSample.x - refOrigin.x : 0
+    const pathDy = options.nodes.length >= 2 ? evHold0.pathSample.y - refOrigin.y : 0
+    const sx = (bx - pivotX) * evHold0.zoom
+    const sy = (by - pivotY) * evHold0.zoom
+    return {
+      x: pivotX + sx * cos - sy * sin + pathDx,
+      y: pivotY + sx * sin + sy * cos + pathDy,
+    }
+  }
+
+  const p0 = evalStaticPoint(
+    options.preserveOriginalMotion ? src0.x : source.transform.start.x,
+    options.preserveOriginalMotion ? src0.y : source.transform.start.y
+  )
+  const p1 = evalStaticPoint(
+    options.preserveOriginalMotion ? src1.x : source.transform.start.x,
+    options.preserveOriginalMotion ? src1.y : source.transform.start.y
+  )
+  const dur = Math.max(1, Math.round(segEnd - segStart))
+  const sizeClamped = Math.round(evHold0.rawScaledSize) !== evHold0.size
+
+  return {
+    sizeClamped,
+    item: {
+      id: '',
+      layer: clampLayer(source.layer, options.maxLayers),
+      startTime: Math.max(0, Math.round(segStart)),
+      content: {
+        ...source.content,
+        size: evHold0.size,
+      },
+      transform: {
+        start: {
+          x: sanitizeCoordinate(p0.x, options.allowNegativeValues),
+          y: sanitizeCoordinate(p0.y, options.allowNegativeValues),
+        },
+        end: {
+          x: sanitizeCoordinate(p1.x, options.allowNegativeValues),
+          y: sanitizeCoordinate(p1.y, options.allowNegativeValues),
+        },
+        zRotate: roundToInteger(normalizeAngle(evHold0.zRotate), false),
+        yRotate: roundToInteger(normalizeAngle(source.transform.yRotate), false),
+      },
+      opacity: {
+        from: roundOpacityValue(src0.opacity),
+        to: roundOpacityValue(src1.opacity),
+      },
+      animation: {
+        duration: dur,
+        moveDuration: p0.x === p1.x && p0.y === p1.y ? 0 : dur,
+        delay: 0,
+        easing: source.animation.easing === 'speeddown' ? 'speeddown' : 'speedup',
+      },
+    },
+  }
+}
+
+export function estimateBatchBezierPathCount(options: BatchBezierPathBakeOptions): number {
+  if (!options.sources.length) return 0
+  if (options.timeSpanMode === 'per-item') {
+    let total = 0
+    for (const item of options.sources) {
+      const dStart = Math.max(0, Math.round(item.startTime))
+      const dDur = Math.max(1, Math.round(item.animation.duration))
+      const grid = buildTimeGrid(dStart, dStart + dDur, options.samplingMetric, options.segments, options.fps)
+      total += grid.length - 1
+    }
+    return total
+  }
+
+  const { startMs: winStart, endMs: winEnd } = resolveBatchTimeWindow(
+    options.sources,
+    options.timeSpanMode,
+    options.startMs,
+    options.endMs
+  )
+  const globalGrid = buildTimeGrid(winStart, winEnd, options.samplingMetric, options.segments, options.fps)
+  let total = 0
+  for (const item of options.sources) {
+    const dStart = Math.max(0, Math.round(item.startTime))
+    const dDur = Math.max(1, Math.round(item.animation.duration))
+    const dEnd = dStart + dDur
+    const ovStart = Math.max(dStart, winStart)
+    const ovEnd = Math.min(dEnd, winEnd)
+    if (ovEnd <= ovStart) {
+      total += 1
+      continue
+    }
+    if (ovStart > dStart) total += 1
+    let interior = 0
+    for (let i = 0; i < globalGrid.length; i += 1) {
+      const t = globalGrid[i]
+      if (t > ovStart && t < ovEnd) interior += 1
+    }
+    total += interior + 1
+    if (dEnd > ovEnd) total += 1
+  }
+  return total
+}
+
+export function bakeBatchBezierPath(options: BatchBezierPathBakeOptions): BatchBezierPathBakeResult {
+  const warnings: string[] = []
+  if (!options.sources.length) {
+    return {
+      danmakus: [],
+      windowStartMs: 0,
+      windowEndMs: 0,
+      totalArcLength: 0,
+      warnings: ['请先在时间轴或编辑器中选中至少一条弹幕'],
+    }
+  }
+
+  const { startMs: winStart, endMs: winEnd } = resolveBatchTimeWindow(
+    options.sources,
+    options.timeSpanMode,
+    options.startMs,
+    options.endMs
+  )
+  const context = createBatchPathEvalContext(options, winStart)
+  const seamOverlap = Math.max(0, Math.min(50, Math.round(options.seamOverlapMs ?? 0)))
+  const bakeStyle: PathBakeStyle = options.bakeStyle === 'step' ? 'step' : 'smooth'
+  const coalesceStatic = Boolean(options.coalesceStaticFrames)
+  const globalGrid =
+    options.timeSpanMode === 'per-item'
+      ? null
+      : buildTimeGrid(winStart, winEnd, options.samplingMetric, options.segments, options.fps)
+
+  const output: DanmakuItem[] = []
+  let sizeClamped = false
+
+  for (const source of options.sources) {
+    const dStart = Math.max(0, Math.round(source.startTime))
+    const dDur = Math.max(1, Math.round(source.animation.duration))
+    const dEnd = dStart + dDur
+
+    const itemWinStart = options.timeSpanMode === 'per-item' ? dStart : winStart
+    const itemWinEnd = options.timeSpanMode === 'per-item' ? dEnd : winEnd
+    const ovStart = Math.max(dStart, itemWinStart)
+    const ovEnd = Math.min(dEnd, itemWinEnd)
+
+    if (ovEnd <= ovStart) {
+      const holdTime = dEnd <= itemWinStart ? itemWinStart : itemWinEnd
+      const preserved = buildOutsideWindowSegment(
+        source,
+        dStart,
+        dEnd,
+        holdTime,
+        itemWinStart,
+        itemWinEnd,
+        options,
+        context
+      )
+      if (preserved.sizeClamped) sizeClamped = true
+      output.push(preserved.item)
+      continue
+    }
+
+    if (ovStart > dStart) {
+      const pre = buildOutsideWindowSegment(
+        source,
+        dStart,
+        ovStart,
+        itemWinStart,
+        itemWinStart,
+        itemWinEnd,
+        options,
+        context
+      )
+      if (pre.sizeClamped) sizeClamped = true
+      output.push(pre.item)
+    }
+
+    let uniqueTimes: number[]
+    if (globalGrid) {
+      uniqueTimes = [ovStart]
+      for (let i = 0; i < globalGrid.length; i += 1) {
+        const gt = globalGrid[i]
+        if (gt > ovStart && gt < ovEnd) {
+          uniqueTimes.push(gt)
+        }
+      }
+      if (ovEnd > uniqueTimes[uniqueTimes.length - 1]) {
+        uniqueTimes.push(ovEnd)
+      }
+      if (uniqueTimes.length < 2) {
+        uniqueTimes.push(uniqueTimes[0] + 1)
+      }
+    } else {
+      uniqueTimes = buildTimeGrid(ovStart, ovEnd, options.samplingMetric, options.segments, options.fps)
+    }
+
+    const actualSlices = uniqueTimes.length - 1
+
+    if (bakeStyle === 'step') {
+      const itemSlices: DanmakuItem[] = []
+      let prevKey = ''
+      let prevItem: DanmakuItem | null = null
+
+      for (let k = 0; k < actualSlices; k += 1) {
+        const t0 = uniqueTimes[k]
+        const t1 = uniqueTimes[k + 1]
+        const frameDur = Math.max(1, t1 - t0)
+        const sampleTime =
+          actualSlices > 1
+            ? ovStart + (k / (actualSlices - 1)) * (ovEnd - ovStart)
+            : (ovStart + ovEnd) * 0.5
+        const ev = evaluateBatchTransformAt(source, sampleTime, itemWinStart, itemWinEnd, options, context, true)
+        if (Math.round(ev.rawScaledSize) !== ev.size) {
+          sizeClamped = true
+        }
+        const px = sanitizeCoordinate(ev.x, options.allowNegativeValues)
+        const py = sanitizeCoordinate(ev.y, options.allowNegativeValues)
+        const zRot = roundToInteger(normalizeAngle(ev.zRotate), false)
+        const op = roundOpacityValue(ev.opacity)
+        const key = `${px}|${py}|${ev.size}|${zRot}|${op}`
+
+        if (coalesceStatic && prevItem && prevKey === key) {
+          prevItem.animation.duration += frameDur
+          continue
+        }
+
+        const layerOffset = seamOverlap > 0 ? itemSlices.length % 2 : 0
+        const duration = frameDur + (k < actualSlices - 1 ? seamOverlap : 0)
+        const slice: DanmakuItem = {
+          id: '',
+          layer: clampLayer(source.layer + layerOffset, options.maxLayers),
+          startTime: t0,
+          content: {
+            ...source.content,
+            size: ev.size,
+          },
+          transform: {
+            start: { x: px, y: py },
+            end: { x: px, y: py },
+            zRotate: zRot,
+            yRotate: roundToInteger(normalizeAngle(source.transform.yRotate), false),
+          },
+          opacity: {
+            from: op,
+            to: op,
+          },
+          animation: {
+            duration: Math.max(1, duration),
+            moveDuration: 0,
+            delay: 0,
+            easing: 'speedup',
+          },
+        }
+        itemSlices.push(slice)
+        prevItem = slice
+        prevKey = key
+      }
+
+      if (itemSlices.length > 0 && seamOverlap > 0) {
+        const last = itemSlices[itemSlices.length - 1]
+        last.animation.duration = Math.max(1, ovEnd - last.startTime)
+      }
+      output.push(...itemSlices)
+    } else {
+      const samplePoints: Array<{ x: number; y: number; opacity: number }> = new Array(uniqueTimes.length)
+      for (let k = 0; k < uniqueTimes.length; k += 1) {
+        const ev = evaluateBatchTransformAt(source, uniqueTimes[k], itemWinStart, itemWinEnd, options, context, true)
+        samplePoints[k] = {
+          x: sanitizeCoordinate(ev.x, options.allowNegativeValues),
+          y: sanitizeCoordinate(ev.y, options.allowNegativeValues),
+          opacity: ev.opacity,
+        }
+      }
+
+      const winSpan = Math.max(1, itemWinEnd - itemWinStart)
+      for (let k = 0; k < actualSlices; k += 1) {
+        const t0 = uniqueTimes[k]
+        const t1 = uniqueTimes[k + 1]
+        const moveDuration = Math.max(1, t1 - t0)
+        const duration = moveDuration + (k < actualSlices - 1 ? seamOverlap : 0)
+        const tMid = (t0 + t1) * 0.5
+        const evMid = evaluateBatchTransformAt(source, tMid, itemWinStart, itemWinEnd, options, context, true)
+
+        if (Math.round(evMid.rawScaledSize) !== evMid.size) {
+          sizeClamped = true
+        }
+
+        const p0Frac = clamp01((t0 - itemWinStart) / winSpan)
+        const p1Frac = clamp01((t1 - itemWinStart) / winSpan)
+        const easing = chooseM7EasingFromSpeedCurve(context.timingNodes, p0Frac, p1Frac, k)
+        const layerOffset = seamOverlap > 0 ? k % 2 : 0
+
+        output.push({
+          id: '',
+          layer: clampLayer(source.layer + layerOffset, options.maxLayers),
+          startTime: t0,
+          content: {
+            ...source.content,
+            size: evMid.size,
+          },
+          transform: {
+            start: { x: samplePoints[k].x, y: samplePoints[k].y },
+            end: { x: samplePoints[k + 1].x, y: samplePoints[k + 1].y },
+            zRotate: roundToInteger(normalizeAngle(evMid.zRotate), false),
+            yRotate: roundToInteger(normalizeAngle(source.transform.yRotate), false),
+          },
+          opacity: {
+            from: roundOpacityValue(samplePoints[k].opacity),
+            to: roundOpacityValue(samplePoints[k + 1].opacity),
+          },
+          animation: {
+            duration: Math.max(1, duration),
+            moveDuration,
+            delay: 0,
+            easing,
+          },
+        })
+      }
+    }
+
+    if (dEnd > ovEnd) {
+      const post = buildOutsideWindowSegment(
+        source,
+        ovEnd,
+        dEnd,
+        itemWinEnd,
+        itemWinStart,
+        itemWinEnd,
+        options,
+        context
+      )
+      if (post.sizeClamped) sizeClamped = true
+      output.push(post.item)
+    }
+  }
+
+  if (sizeClamped) {
+    warnings.push('部分缩放后的字号超出 M7 限制（10~127px），已自动钳位')
+  }
+
+  return {
+    danmakus: output,
+    windowStartMs: winStart,
+    windowEndMs: winEnd,
+    totalArcLength: context.table.totalLength,
     warnings,
   }
 }

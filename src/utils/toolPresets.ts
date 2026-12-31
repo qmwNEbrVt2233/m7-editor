@@ -184,7 +184,8 @@ export function sanitizeCreationPanelState(raw: unknown, fallbackCurrentTime = 0
     targetText: typeof rawColor.targetText === 'string' && normalizeColor(rawColor.targetText)
       ? toFullHexColor(rawColor.targetText)
       : safeTarget,
-    alpha: typeof rawColor.alpha === 'string' ? rawColor.alpha : defaultColor.alpha
+    alpha: typeof rawColor.alpha === 'string' ? rawColor.alpha : defaultColor.alpha,
+    colorSpace: rawColor.colorSpace === 'lab' || rawColor.colorSpace === 'hsl' ? rawColor.colorSpace : 'rgb'
   }
 
   const rawDirect = isRecord(source.directRules) ? source.directRules : {}
@@ -307,6 +308,14 @@ export function validateCreationPanelStateStrict(
   }
   if (colorRule.targetText !== undefined && typeof colorRule.targetText !== 'string') {
     return { valid: false, message: 'colorRule.targetText 必须是字符串' }
+  }
+  if (
+    colorRule.colorSpace !== undefined &&
+    colorRule.colorSpace !== 'rgb' &&
+    colorRule.colorSpace !== 'lab' &&
+    colorRule.colorSpace !== 'hsl'
+  ) {
+    return { valid: false, message: 'colorRule.colorSpace 必须是 rgb、lab 或 hsl' }
   }
 
   const directRules = raw.directRules
