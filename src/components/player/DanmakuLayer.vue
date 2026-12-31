@@ -41,28 +41,28 @@
 <script setup lang="ts">
 import type { ComponentPublicInstance } from 'vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from 'vue'
-import type { DanmakuItem } from '@/core/danmaku'
+import type { DanmakuItem } from '@/core/danmaku/danmaku'
 import {
   resolveTimelineDragPreviewGeometry,
   type TimelineDragPreview,
-} from '@/core/timelineDragPreview'
-import { TOOLBAR_MEASURE_EVENT } from '@/core/danmakuMeasurement'
+} from '@/core/timeline/timelineDragPreview'
+import { TOOLBAR_MEASURE_EVENT } from '@/core/danmaku/danmakuMeasurement'
 import type {
   ToolbarMeasure,
   ToolbarMeasureEventDetail,
   ToolbarMeasureRequest,
-} from '@/core/danmakuMeasurement'
+} from '@/core/danmaku/danmakuMeasurement'
 import {
   DanmakuTimelineIndex,
   evaluateDanmakuMotion,
   formatFontFamilyForCanvas,
   type IndexedDanmaku,
-} from '@/core/videoExport/danmakuRenderer'
+} from '@/core/render/danmakuRenderer'
 import {
   buildDanmakuTimelineIndex,
   WebGL2DanmakuPreviewRenderer,
   type PreviewVisibilityMode,
-} from '@/core/danmakuPreviewRenderer'
+} from '@/core/render/danmakuPreviewRenderer'
 import { subscribePlaybackTick, useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 

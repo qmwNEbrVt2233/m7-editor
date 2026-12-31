@@ -1,12 +1,12 @@
 import { ALL_FORMATS, Input, UrlSource, VideoSample, VideoSampleSink } from 'mediabunny'
-import type { DanmakuItem } from '../danmaku'
+import type { DanmakuItem } from '../danmaku/danmaku'
 import {
   DanmakuTimelineIndex,
   WebGL2DanmakuCompositor,
   type ActiveDanmakuDrawState,
   type DanmakuSpriteFormat,
   type DanmakuSpriteSpec,
-} from './danmakuRenderer'
+} from '../render/danmakuRenderer'
 
 export type DirectExportSpritePayload = {
   key: string

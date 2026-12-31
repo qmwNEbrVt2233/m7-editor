@@ -291,7 +291,7 @@
           :title="isPicking ? '点击播放器画面以拾取坐标，再次点击或按 Esc 取消' : '拾取定位 (1)'"
           @click="handlePickTool"
         >
-          <img src="/src/icon/Pick_and_locate.svg" alt="拾取定位" />
+          <img src="/src/assets/icons/Pick_and_locate.svg" alt="拾取定位" />
         </button>
         <button
           class="tool-btn"
@@ -299,7 +299,7 @@
           title="垂直居中 (2)"
           @click="handleVerticalCenter"
         >
-          <img src="/src/icon/horizontal_centering.svg" alt="垂直居中" />
+          <img src="/src/assets/icons/horizontal_centering.svg" alt="垂直居中" />
         </button>
         <button
           class="tool-btn"
@@ -307,7 +307,7 @@
           title="水平居中 (3)"
           @click="handleHorizontalCenter"
         >
-          <img src="/src/icon/vertical_centering.svg" alt="水平居中" />
+          <img src="/src/assets/icons/vertical_centering.svg" alt="水平居中" />
         </button>
       </div>
     </div>
@@ -321,7 +321,7 @@
         title="水平镜像 (4)"
         @click="handleHorizontalMirror"
       >
-        <img src="/src/icon/horizontal_mirror.svg" alt="水平镜像" />
+        <img src="/src/assets/icons/horizontal_mirror.svg" alt="水平镜像" />
       </button>
 
       <button
@@ -330,7 +330,7 @@
         title="垂直镜像 (5)"
         @click="handleVerticalMirror"
       >
-        <img src="/src/icon/vertical_mirror.svg" alt="垂直镜像" />
+        <img src="/src/assets/icons/vertical_mirror.svg" alt="垂直镜像" />
       </button>
     </div>
     
@@ -341,7 +341,7 @@
         title="将起始坐标应用至结束坐标 (Ctrl + ArrowDown)"
         @click="handleCopyStartToEnd"
       >
-        <img src="/src/icon/S_to_E.svg" alt="起始坐标应用至结束坐标" />
+        <img src="/src/assets/icons/S_to_E.svg" alt="起始坐标应用至结束坐标" />
       </button>
       <button
         class="tool-btn"
@@ -349,7 +349,7 @@
         title="将结束坐标应用至起始坐标 (Ctrl + ArrowUp)"
         @click="handleCopyEndToStart"
       >
-        <img src="/src/icon/E_to_S.svg" alt="结束坐标应用至起始坐标" />
+        <img src="/src/assets/icons/E_to_S.svg" alt="结束坐标应用至起始坐标" />
       </button>
     </div>
 
@@ -359,7 +359,7 @@
       title="互换结束与起始坐标 (6)"
       @click="handleSwapStartAndEnd"
     >
-      <img src="/src/icon/S_E_exchange.svg" alt="互换结束与起始坐标" />
+      <img src="/src/assets/icons/S_E_exchange.svg" alt="互换结束与起始坐标" />
     </button>
 
     <button
@@ -368,7 +368,7 @@
       title="根据坐标计算z轴旋转角度 (7)"
       @click="handleCalculateZRotation"
     >
-      <img src="/src/icon/zRotate_calculate.svg" alt="计算Z轴旋转" />
+      <img src="/src/assets/icons/zRotate_calculate.svg" alt="计算Z轴旋转" />
     </button>
 
     <div class="divider"></div>
@@ -380,7 +380,7 @@
         title="行分隔 (8)"
         @click="handleLineSplit"
       >
-        <img src="/src/icon/Split_by_line.svg" alt="行分隔" />
+        <img src="/src/assets/icons/Split_by_line.svg" alt="行分隔" />
       </button>
 
       <button
@@ -389,7 +389,7 @@
         title="字分隔 (9)"
         @click="handleLetterSplit"
       >
-        <img src="/src/icon/Split_by_letter.svg" alt="字分隔" />
+        <img src="/src/assets/icons/Split_by_letter.svg" alt="字分隔" />
       </button>
     </div>
 
@@ -399,7 +399,7 @@
       title="时间分割 (\)"
       @click="handleTimeSplit"
     >
-      <img src="/src/icon/cut.svg" alt="时间分割" />
+      <img src="/src/assets/icons/cut.svg" alt="时间分割" />
     </button>
 
     <div class="divider"></div>
@@ -410,7 +410,7 @@
       title="高级工具 (/)"
       @click="toggleAdvancedTools"
     >
-      <img src="/src/icon/advanced_tools.svg" alt="高级工具" />
+      <img src="/src/assets/icons/advanced_tools.svg" alt="高级工具" />
     </button>
   </div>
 </template>
@@ -420,7 +420,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
 import { useHelpStore } from '@/store/help'
-import { normalizeColor, roundToInteger } from '@/utils/validation'
+import { normalizeColor, roundToInteger } from '@/utils/common/validation'
 import {
   applyCommandSuggestion,
   getCommandAutocompleteSuggestions,
@@ -432,7 +432,7 @@ import {
   type CommandSuggestion,
   type CommandSuggestionCategory,
   type PinnedCommand
-} from '@/core/commandAssistant'
+} from '@/core/editor/commandAssistant'
 
 type ScopeMode = 'S' | 'E' | 'B'
 type Axis = 'x' | 'y'

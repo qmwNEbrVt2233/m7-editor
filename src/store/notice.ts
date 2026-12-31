@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { saveBlobWithFallback } from '@/store/editor'
-import { formatDateTime, formatDuration } from '@/utils/time'
-import { appendLogToFile, isTauriRuntime } from '@/utils/tauriBackend'
+import { formatDateTime, formatDuration } from '@/utils/common/time'
+import { appendLogToFile, isTauriRuntime } from '@/platform/tauriBackend'
 
 export type NoticeType = 'info' | 'success' | 'warn' | 'error' | undefined
 

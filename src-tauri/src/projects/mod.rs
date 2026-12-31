@@ -4,7 +4,7 @@ pub(crate) mod store;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::media::MediaFile;
+use crate::system::media::MediaFile;
 
 pub(crate) const PROJECT_CONFIG_FILE: &str = "project_config.json";
 

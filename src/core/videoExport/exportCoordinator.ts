@@ -1,5 +1,5 @@
 import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { DanmakuItem } from '@/core/danmaku'
+import type { DanmakuItem } from '@/core/danmaku/danmaku'
 import {
   cancelVideoExportFile,
   canUseFfmpegVideoEncoder,
@@ -16,8 +16,8 @@ import {
   startVideoExportFile,
   writeFfmpegVideoFrame,
   writeVideoExportChunk
-} from '@/utils/tauriBackend'
-import { clonePlainDanmakus } from './danmakuRenderer'
+} from '@/platform/tauriBackend'
+import { clonePlainDanmakus } from '../render/danmakuRenderer'
 import { isValidExportQuality, resolveDirectVideoEncodingTarget, type ExportQuality } from './quality'
 import { tryRunDirectVideoExport } from './directExportHost'
 import type { ExportOutputDelivery } from './outputSink'

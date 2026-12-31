@@ -317,11 +317,11 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
-import type { DanmakuItem } from '@/core/danmaku'
-import { GROUP_COLOR_PALETTE, type DanmakuGroup } from '@/core/trackWorkflow'
+import type { DanmakuItem } from '@/core/danmaku/danmaku'
+import { GROUP_COLOR_PALETTE, type DanmakuGroup } from '@/core/timeline/trackWorkflow'
 import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
-import { formatTime } from '@/utils/time'
+import { formatTime } from '@/utils/common/time'
 
 type SortKey = 'id' | 'startTime' | 'layer' | 'duration' | 'size' | 'text'
 type SortDir = 'asc' | 'desc'

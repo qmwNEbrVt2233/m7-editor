@@ -5,7 +5,7 @@ import { dirname, extname, join, resolve } from 'node:path'
 import { McpServer } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
-import { compressIdList, expandIdList } from '../utils/idRange.ts'
+import { compressIdList, expandIdList } from '../utils/common/idRange.ts'
 
 type BridgeDescriptor = { port: number; token: string; pid?: number }
 type CachedBridge = { descriptor: BridgeDescriptor; overridePath?: string }

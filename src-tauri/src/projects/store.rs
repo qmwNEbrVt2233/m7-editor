@@ -7,15 +7,17 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use crate::{
-    config::add_project_to_app_config,
-    fs_utils::{
-        copy_file_safely, now_millis, paths_refer_to_same_entry, read_json,
-        resolve_file_inside_dir, sanitize_file_name, validate_single_file_name, write_json,
-    },
-    media::{canonical_media_file, register_media_path},
     projects::{
         FolderProjectPayload, ProjectConfig, ProjectMediaConfig, ProjectSummary,
         PROJECT_CONFIG_FILE,
+    },
+    system::{
+        config::add_project_to_app_config,
+        fs_utils::{
+            copy_file_safely, now_millis, paths_refer_to_same_entry, read_json,
+            resolve_file_inside_dir, sanitize_file_name, validate_single_file_name, write_json,
+        },
+        media::{canonical_media_file, register_media_path},
     },
     APP_VERSION,
 };

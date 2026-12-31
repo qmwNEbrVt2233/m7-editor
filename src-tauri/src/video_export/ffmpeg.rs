@@ -14,7 +14,7 @@ use tauri::{
 };
 
 use crate::{
-    fs_utils::paths_refer_to_same_entry,
+    system::fs_utils::paths_refer_to_same_entry,
     video_export::{
         decode_hex_utf8,
         file::{

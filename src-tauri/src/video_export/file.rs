@@ -11,8 +11,10 @@ use tauri::{
 };
 
 use crate::{
-    dialogs::{run_platform_dialog, save_video_file_dialog},
-    fs_utils::{is_windows_reserved_name, sanitize_file_name_core},
+    system::{
+        dialogs::{run_platform_dialog, save_video_file_dialog},
+        fs_utils::{is_windows_reserved_name, sanitize_file_name_core},
+    },
     video_export::{decode_hex_utf8, header_str, parse_json_byte_array, VideoExportRuntime},
 };
 
@@ -301,7 +303,7 @@ pub(crate) async fn cancel_video_export_file(app: AppHandle, path: String) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fs_utils::unique_test_dir;
+    use crate::system::fs_utils::unique_test_dir;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]

@@ -771,10 +771,10 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useEditorStore, type SettingsPanelTab } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
-import { parseAutoSaveInterval } from '@/localStorage/autoSaveStorage'
-import { normalizeColor } from '@/utils/validation'
-import { formatTime as formatTimelineTime } from '@/utils/time'
-import { runPreflightCheck } from '@/utils/preflightChecker'
+import { parseAutoSaveInterval } from '@/storage/autoSaveStorage'
+import { normalizeColor } from '@/utils/common/validation'
+import { formatTime as formatTimelineTime } from '@/utils/common/time'
+import { runPreflightCheck } from '@/utils/io/preflightChecker'
 import {
   DEFAULT_WAVEFORM_COLOR,
   clampBeatsPerBar,
@@ -783,9 +783,9 @@ import {
   getBpmSegmentAtTime,
   normalizeBeatSubdivision,
   recordTapTempo
-} from '@/utils/timelineRhythm'
-import type { PreviewRendererMode } from '@/utils/tauriBackend'
-import PreflightDialog from './PreflightDialog.vue'
+} from '@/core/timeline/timelineRhythm'
+import type { PreviewRendererMode } from '@/platform/tauriBackend'
+import PreflightDialog from '../dialogs/PreflightDialog.vue'
 
 const props = defineProps<{
   visible: boolean

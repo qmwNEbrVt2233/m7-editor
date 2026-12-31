@@ -10,13 +10,13 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
-import { normalizeColor } from '@/utils/validation'
+import { normalizeColor } from '@/utils/common/validation'
 import {
   DEFAULT_WAVEFORM_COLOR,
   buildWaveformPeakPyramidAsync,
   sampleWaveformColumnPeaks,
   type WaveformPeakPyramid
-} from '@/utils/timelineRhythm'
+} from '@/core/timeline/timelineRhythm'
 
 const WAVEFORM_DECODE_SAMPLE_RATE = 22050
 

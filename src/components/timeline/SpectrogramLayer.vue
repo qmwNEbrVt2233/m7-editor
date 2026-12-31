@@ -11,12 +11,12 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
-import { normalizeColor } from '@/utils/validation'
+import { normalizeColor } from '@/utils/common/validation'
 import type {
   PrecisionLevel,
   SpectrogramWorkerRequest,
   SpectrogramWorkerResponse
-} from '../../core/spectrogram.worker'
+} from '../../core/timeline/spectrogram.worker'
 
 const CHUNK_DURATION_MS = 10000
 const SPECTROGRAM_HEIGHT = 200
@@ -236,7 +236,7 @@ function ensureWorker(): Worker {
     return worker
   }
 
-  const nextWorker = new Worker(new URL('../../core/spectrogram.worker.ts', import.meta.url), {
+  const nextWorker = new Worker(new URL('../../core/timeline/spectrogram.worker.ts', import.meta.url), {
     type: 'module'
   })
 

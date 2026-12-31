@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { isTauriRuntime } from '@/utils/tauriBackend'
+import { isTauriRuntime } from '@/platform/tauriBackend'
 
 export interface DocSection {
   id: string

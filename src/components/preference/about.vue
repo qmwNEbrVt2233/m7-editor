@@ -97,7 +97,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useHelpStore, docSections, filterVisibleDocSections, type DocSection } from '@/store/help'
 import { useEditorStore } from '@/store/editor'
-import { isTauriRuntime } from '@/utils/tauriBackend'
+import { isTauriRuntime } from '@/platform/tauriBackend'
 
 const help = useHelpStore()
 const store = useEditorStore()

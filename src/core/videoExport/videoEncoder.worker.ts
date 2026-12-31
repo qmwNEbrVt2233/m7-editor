@@ -11,7 +11,7 @@ import {
   VideoSample,
   VideoSampleSource
 } from 'mediabunny'
-import type { DanmakuSpriteSpec } from './danmakuRenderer'
+import type { DanmakuSpriteSpec } from '../render/danmakuRenderer'
 import {
   runDirectVideoExportSession,
   type DirectExportSpritePayload,

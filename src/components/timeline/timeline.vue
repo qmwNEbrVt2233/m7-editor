@@ -537,21 +537,21 @@
 import { ref, computed, nextTick, onMounted, onUnmounted, watch, toRaw } from 'vue'
 import { subscribePlaybackTick, useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
-import { historyManager } from '@/core/history'
+import { historyManager } from '@/core/editor/history'
 import {
   formatLockedTracksSummary,
   getLockedDanmakusFromIds,
   TRACK_COLOR_PALETTE
-} from '@/core/trackWorkflow'
+} from '@/core/timeline/trackWorkflow'
 import {
   resolveTimelineDragPreviewGeometry,
   type TimelineDragMode,
   type TimelineDragPreview,
   type TimelineDragPreviewItem
-} from '@/core/timelineDragPreview'
-import { normalizeColor } from '@/utils/validation'
-import { blendColor } from '@/utils/parser'
-import { formatTime as formatTimelineMs } from '@/utils/time'
+} from '@/core/timeline/timelineDragPreview'
+import { normalizeColor } from '@/utils/common/validation'
+import { blendColor } from '@/utils/creation/parser'
+import { formatTime as formatTimelineMs } from '@/utils/common/time'
 import {
   MARKER_COLOR_PRESETS,
   MARKER_NEAR_TOLERANCE_MS,
@@ -561,7 +561,7 @@ import {
   generateVisibleBeatGridLines,
   type SnapTargetSource,
   type TimelineMarker
-} from '@/utils/timelineRhythm'
+} from '@/core/timeline/timelineRhythm'
 import { useHelpStore } from '@/store/help'
 import SpectrogramLayer from './SpectrogramLayer.vue'
 import WaveformLayer from './WaveformLayer.vue'

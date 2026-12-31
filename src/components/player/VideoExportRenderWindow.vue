@@ -17,7 +17,7 @@ import { useEditorStore } from '@/store/editor'
 import {
   getVideoExportRenderJob,
   registerMediaPath
-} from '@/utils/tauriBackend'
+} from '@/platform/tauriBackend'
 import {
   captureVideoExportFrame,
   runVideoExport,

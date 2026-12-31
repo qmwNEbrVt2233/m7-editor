@@ -1,13 +1,7 @@
-mod config;
-#[cfg(desktop)]
-mod desktop;
-mod dialogs;
-mod fs_utils;
-mod mcp_bridge;
-mod media;
-mod presets;
+mod library;
+mod mcp;
 mod projects;
-mod templates;
+mod system;
 mod video_export;
 
 use std::sync::Mutex;
@@ -15,8 +9,8 @@ use std::sync::Mutex;
 use tauri::Manager;
 
 use crate::{
-    config::{initialize_file_system, FileSystemRuntime},
-    mcp_bridge::McpBridgeRuntime,
+    mcp::McpBridgeRuntime,
+    system::config::{initialize_file_system, FileSystemRuntime},
     video_export::VideoExportRuntime,
 };
 
@@ -70,20 +64,20 @@ pub fn run() {
             video_export::ffmpeg::write_ffmpeg_video_frame,
             video_export::ffmpeg::finish_ffmpeg_video_export,
             video_export::ffmpeg::cancel_ffmpeg_video_export,
-            media::register_media_file,
-            media::open_media_file,
-            config::get_file_system_state,
-            config::update_global_settings,
-            templates::list_danmaku_templates,
-            templates::create_danmaku_template,
-            templates::update_danmaku_template,
-            templates::rename_danmaku_template,
-            templates::delete_danmaku_template,
-            presets::list_creation_presets,
-            presets::create_creation_preset,
-            presets::update_creation_preset,
-            presets::rename_creation_preset,
-            presets::delete_creation_preset,
+            system::media::register_media_file,
+            system::media::open_media_file,
+            system::config::get_file_system_state,
+            system::config::update_global_settings,
+            library::templates::list_danmaku_templates,
+            library::templates::create_danmaku_template,
+            library::templates::update_danmaku_template,
+            library::templates::rename_danmaku_template,
+            library::templates::delete_danmaku_template,
+            library::presets::list_creation_presets,
+            library::presets::create_creation_preset,
+            library::presets::update_creation_preset,
+            library::presets::rename_creation_preset,
+            library::presets::delete_creation_preset,
             projects::commands::check_folder_project_path,
             projects::commands::create_folder_project,
             projects::commands::load_folder_project,
@@ -97,17 +91,17 @@ pub fn run() {
             projects::commands::open_project_file,
             projects::commands::read_project_json_file,
             projects::commands::read_xml_file,
-            config::append_log,
-            mcp_bridge::complete_mcp_request,
-            mcp_bridge::set_mcp_frontend_ready,
-            mcp_bridge::read_mcp_json_file,
-            mcp_bridge::write_mcp_json_file,
-            mcp_bridge::write_mcp_text_file,
-            mcp_bridge::read_mcp_file_bytes
+            system::config::append_log,
+            mcp::bridge::complete_mcp_request,
+            mcp::bridge::set_mcp_frontend_ready,
+            mcp::bridge::read_mcp_json_file,
+            mcp::bridge::write_mcp_json_file,
+            mcp::bridge::write_mcp_text_file,
+            mcp::bridge::read_mcp_file_bytes
         ]);
 
     #[cfg(desktop)]
-    let builder = desktop::configure_desktop_events(builder);
+    let builder = system::desktop::configure_desktop_events(builder);
 
     let app = builder
         .build(tauri::generate_context!())
@@ -125,7 +119,7 @@ pub fn run() {
 
         #[cfg(desktop)]
         if matches!(event, tauri::RunEvent::Ready) {
-            desktop::setup_tray_menu(app);
+            system::desktop::setup_tray_menu(app);
         }
     });
 }

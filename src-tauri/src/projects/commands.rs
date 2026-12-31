@@ -7,16 +7,6 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use crate::{
-    config::{
-        add_project_to_app_config, remove_project_from_app_config, replace_project_in_app_config,
-    },
-    dialogs::{open_project_file_dialog, open_project_folder_dialog, run_platform_dialog},
-    fs_utils::{
-        backup_timestamp, copy_file_safely, move_path_to_recycle_bin, next_temp_file_seq,
-        now_millis, paths_refer_to_same_entry, read_text_file_bounded, resolve_file_inside_dir,
-        sanitize_file_name, validate_absolute_dir_input, write_json, MAX_IMPORT_TEXT_BYTES,
-    },
-    media::canonical_media_file,
     projects::{
         store::{
             build_folder_project_payload, load_folder_project_payload, load_project_config,
@@ -27,6 +17,20 @@ use crate::{
         CreateFolderProjectRequest, EditFolderProjectRequest, FolderProjectPayload, ProjectConfig,
         ProjectMediaConfig, ProjectPathCheck, ProjectSummary, SaveFolderProjectRequest,
         UpdateFolderProjectConfigRequest, PROJECT_CONFIG_FILE,
+    },
+    system::{
+        config::{
+            add_project_to_app_config, remove_project_from_app_config,
+            replace_project_in_app_config,
+        },
+        dialogs::{open_project_file_dialog, open_project_folder_dialog, run_platform_dialog},
+        fs_utils::{
+            backup_timestamp, copy_file_safely, move_path_to_recycle_bin, next_temp_file_seq,
+            now_millis, paths_refer_to_same_entry, read_text_file_bounded,
+            resolve_file_inside_dir, sanitize_file_name, validate_absolute_dir_input, write_json,
+            MAX_IMPORT_TEXT_BYTES,
+        },
+        media::canonical_media_file,
     },
     APP_VERSION,
 };

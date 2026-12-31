@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { compressIdList, expandIdList } from '../utils/idRange.ts'
-import { exportM7ToBas } from '../core/basExporter.ts'
-import type { DanmakuItem } from '../core/danmaku.ts'
+import { compressIdList, expandIdList } from '../utils/common/idRange.ts'
+import { exportM7ToBas } from '../core/danmaku/basExporter.ts'
+import type { DanmakuItem } from '../core/danmaku/danmaku.ts'
 
 type JsonRpcResponse = {
   id?: number

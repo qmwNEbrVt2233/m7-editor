@@ -476,14 +476,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useEditorStore } from '@/store/editor'
 import { useNoticeStore } from '@/store/notice'
-import { resolveTimelineDragPreviewGeometry } from '@/core/timelineDragPreview'
+import { resolveTimelineDragPreviewGeometry } from '@/core/timeline/timelineDragPreview'
 import {
   parseInput,
   applyOperation
-} from '@/utils/parser'
-import { formatTime } from '@/utils/time'
-import { EDITOR_QUICK_CHARS } from '@/utils/specialChars'
-import { insertTextIntoElement, registerSpecialCharTarget } from '@/utils/specialCharTarget'
+} from '@/utils/creation/parser'
+import { formatTime } from '@/utils/common/time'
+import { EDITOR_QUICK_CHARS } from '@/utils/specialChars/specialChars'
+import { insertTextIntoElement, registerSpecialCharTarget } from '@/utils/specialChars/specialCharTarget'
 
 type FontOption = {
   value: string

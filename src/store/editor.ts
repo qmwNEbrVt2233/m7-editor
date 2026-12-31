@@ -2,8 +2,8 @@ import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
 import { useNoticeStore } from './notice'
 import { writeText, readText } from '@tauri-apps/plugin-clipboard-manager'
-import type { DanmakuItem } from '@/core/danmaku'
-import { saveProject, loadProject, clearProject } from '@/localStorage/projectStorage'
+import type { DanmakuItem } from '@/core/danmaku/danmaku'
+import { saveProject, loadProject, clearProject } from '@/storage/projectStorage'
 import {
   checkWebProjectNameExists,
   createWebProject,
@@ -12,8 +12,8 @@ import {
   listWebProjects,
   loadWebProject,
   saveWebProject
-} from '@/localStorage/webProjectStorage'
-import { historyManager, type HistorySnapshotSummary } from '@/core/history'
+} from '@/storage/webProjectStorage'
+import { historyManager, type HistorySnapshotSummary } from '@/core/editor/history'
 import {
   buildDanmakuToGroupMap,
   cleanTrackMeta,
@@ -36,7 +36,7 @@ import {
   type DanmakuGroup,
   type TrackMeta,
   type TrackSettingsMap
-} from '@/core/trackWorkflow'
+} from '@/core/timeline/trackWorkflow'
 import {
   clearAutoSaveSnapshot,
   LEGACY_AUTOSAVE_INTERVAL_KEY,
@@ -45,25 +45,25 @@ import {
   saveAutoSaveSnapshot,
   type AutoSaveIntervalOption,
   type AutoSaveRecoverySnapshot
-} from '@/localStorage/autoSaveStorage'
+} from '@/storage/autoSaveStorage'
 import {
   buildMediaBaseline,
   captureWorkspaceProgressBaseline,
   hasWorkspaceProgressChanges,
   type WorkspaceProgressBaseline
-} from '@/core/workspaceProgress'
-import type { TimelineDragPreview } from '@/core/timelineDragPreview'
-import { parseXML, toXML } from '@/core/converter'
-import { exportM7ToBas, type BasExportOptions } from '@/core/basExporter'
+} from '@/core/editor/workspaceProgress'
+import type { TimelineDragPreview } from '@/core/timeline/timelineDragPreview'
+import { parseXML, toXML } from '@/core/danmaku/converter'
+import { exportM7ToBas, type BasExportOptions } from '@/core/danmaku/basExporter'
 import {
   applyEditorApi,
   parseSelectionCommand,
   rotatedBox,
   type EditorApiMethod,
   type EditorApiResult
-} from '@/core/editorApi'
-import { measureDanmakus } from '@/core/danmakuMeasurement'
-import { runPreflightCheck } from '@/utils/preflightChecker'
+} from '@/core/editor/editorApi'
+import { measureDanmakus } from '@/core/danmaku/danmakuMeasurement'
+import { runPreflightCheck } from '@/utils/io/preflightChecker'
 import {
   convertSubtitleCuesToDanmakus,
   parseSubtitleBytes,
@@ -71,7 +71,7 @@ import {
   type LrcKaraokeMode,
   type SubtitleFormatInput,
   type SubtitlePositionMode
-} from '@/utils/subtitleImporter'
+} from '@/utils/io/subtitleImporter'
 import {
   runVideoExportInRenderWindow,
   type ExportProgress
@@ -81,8 +81,8 @@ import {
   type ExportOutputDelivery,
 } from '@/core/videoExport/outputSink'
 import type { ExportQuality } from '@/core/videoExport/quality'
-import { formatDuration } from '@/utils/time'
-import { normalizeAngle, normalizeColor, roundOpacityValue, roundToInteger } from '@/utils/validation'
+import { formatDuration } from '@/utils/common/time'
+import { normalizeAngle, normalizeColor, roundOpacityValue, roundToInteger } from '@/utils/common/validation'
 import {
   DEFAULT_LOOP_SPAN_MS,
   DEFAULT_MARKER_COLOR,
@@ -114,7 +114,7 @@ import {
   type TimelineBpmSegment,
   type TimelineLoopRange,
   type TimelineMarker
-} from '@/utils/timelineRhythm'
+} from '@/core/timeline/timelineRhythm'
 import {
   backupFolderProject,
   checkFolderProjectPath,
@@ -157,7 +157,7 @@ import {
   writeMcpTextFile,
   readMcpFileBytes,
   type CreationToolPresetBackendRecord
-} from '@/utils/tauriBackend'
+} from '@/platform/tauriBackend'
 import {
   backupAndClearLegacyLocalPresets,
   clearLocalCreationToolPresets,
@@ -168,7 +168,7 @@ import {
   writeLocalCreationToolPresets,
   type CreationToolPanelState,
   type CreationToolPresetRecord
-} from '@/utils/toolPresets'
+} from '@/utils/creation/toolPresets'
 
 export type VideoExportStatus = 'running' | 'completed' | 'failed' | 'canceled'
 export type SettingsPanelTab = 'general' | 'player' | 'timeline' | 'xml-export'

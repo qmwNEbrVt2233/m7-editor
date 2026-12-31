@@ -87,7 +87,7 @@ import {
 import { useNoticeStore } from '@/store/notice'
 import DanmakuLayer from './DanmakuLayer.vue'
 import { ref, watch, onMounted, onBeforeUnmount, nextTick, computed } from 'vue'
-import type { DanmakuItem } from '@/core/danmaku'
+import type { DanmakuItem } from '@/core/danmaku/danmaku'
 
 const MEDIA_PREFS_STORAGE_KEY = 'm7-editor-media-prefs'
 const DEFAULT_PLAYBACK_RATE_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const

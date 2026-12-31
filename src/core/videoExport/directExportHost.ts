@@ -1,11 +1,11 @@
 import { ALL_FORMATS, Input, UrlSource, VideoSample, VideoSampleSink } from 'mediabunny'
-import type { DanmakuItem } from '@/core/danmaku'
+import type { DanmakuItem } from '@/core/danmaku/danmaku'
 import {
   cancelVideoExportFile,
   finishVideoExportFile,
   startVideoExportFile,
   writeVideoExportChunk,
-} from '@/utils/tauriBackend'
+} from '@/platform/tauriBackend'
 import {
   clonePlainDanmakus,
   DanmakuSpriteRasterizer,
@@ -13,7 +13,7 @@ import {
   WebGL2DanmakuCompositor,
   type ActiveDanmakuDrawState,
   type DanmakuSpriteSpec,
-} from './danmakuRenderer'
+} from '../render/danmakuRenderer'
 import type { DirectExportSpritePayload } from './directExportSession'
 import type { DirectExportOutputSink, ExportOutputDelivery } from './outputSink'
 import type { ExportQuality } from './quality'

@@ -138,7 +138,7 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 # 使用帮助
 
 按下`h`可唤出使用文档，在左上角图标悬停可查看快捷键，点击图标亦可唤出帮助
-- 若您需要查看旧版文档，请前往：[README_1.7.0.md](public/old_doc/README_1.7.0.md)
+- 若您需要查看旧版文档，请前往：[README_1.7.0.md](old_doc/README_1.7.0.md)
 
 # 项目文件结构
 
@@ -150,8 +150,8 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 │   .gitignore
 │   index.html
 │   LICENSE
-│   m7-editor.ps1                             #快速启动脚本
-│   mcp-client.example.json                   #MCP客户端配置示例
+│   m7-editor.ps1
+│   mcp-client.example.json
 │   package-lock.json
 │   package.json
 │   README.md
@@ -159,149 +159,81 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 │   tsconfig.node.json
 │   vite.config.js
 │
-├───public
-│       favicon.svg
+├───.github                      #GitHub Actions 自动化配置
+│   └───workflows                #网页版部署与多平台发布工作流
+│           deploy-pages.yml
+│           release.yml
 │
-├───src
+├───old_doc                      #历史版本文档归档
+│       README_1.7.0.md
+│
+├───public                       #静态公开资源与旧版文档
+│   │   favicon.svg
+│   │   ...
+│
+├───src                          #前端应用源码
 │   │   App.vue
 │   │   main.js
 │   │   style.css
 │   │
-│   ├───components
-│   │   ├───editor
-│   │   │       AnimationBaker.vue            #高级动画烘焙器面板
-│   │   │       CharArtGenerator.vue          #字符字/画生成器面板
-│   │   │       creationTools.vue             #高级创建工具
-│   │   │       DanmakuOutlineDrawer.vue      #工程大纲与搜索抽屉
-│   │   │       editorPanel.vue               #编辑面板
-│   │   │       HistoryPanel.vue              #可视化历史快照面板
-│   │   │       PresetManager.vue             #高级创建工具预设管理器
-│   │   │       SpecialCharPicker.vue         #特殊字符输入面板
-│   │   │       TemplateManager.vue           #模板管理器
-│   │   │       ToolBar.vue                   #工具栏与命令助手
-│   │   │
-│   │   ├───notice
-│   │   │       GlobalNotice.vue              #全局提醒弹窗与日志
-│   │   │
-│   │   ├───player
-│   │   │       DanmakuLayer.vue              #弹幕渲染
-│   │   │       Player.vue                    #播放器渲染
-│   │   │       VideoExportRenderWindow.vue   #视频渲染窗口
-│   │   │
-│   │   ├───preference
-│   │   │       about.vue                     #帮助/关于文档（含全文搜索）
-│   │   │       BasExportDialog.vue           #M7 → BAS 高级弹幕导出弹窗
-│   │   │       PreflightDialog.vue           #XML 发送前体检与密度热力图
-│   │   │       projectManager.vue            #工程管理
-│   │   │       SettingsPanel.vue             #独立分栏设置面板
-│   │   │       SubtitleImportDialog.vue      #多格式字幕与 EXO 导入弹窗
-│   │   │       TopSideBar.vue                #顶边栏、快捷搜索与工具菜单
-│   │   │       VideoExportDialog.vue         #视频导出设置弹窗
-│   │   │
-│   │   └───timeline
-│   │           SpectrogramLayer.vue          #频谱图渲染层
-│   │           timeline.vue                  #时间轴、轨道管理与节奏标尺
-│   │           WaveformLayer.vue             #音频波形渲染层
+│   ├───assets                   #静态资源
+│   │   └───icons                #工具栏 SVG 图标资源
+│   │           ...
 │   │
-│   ├───mcp
-│   │       check.ts                          #MCP服务检查
-│   │       server.ts                         #stdio MCP服务
+│   ├───components               #Vue 视图组件
+│   │   ├───animation            #动画烘焙器与多段贝塞尔速度曲线编辑器
+│   │   ├───creation             #高级批量创建工具、实时预览画布与预设管理
+│   │   ├───dialogs              #BAS/视频导出、字幕导入与发送前体检弹窗
+│   │   ├───editor               #核心属性编辑面板、工具栏、大纲抽屉与历史快照
+│   │   ├───layout               #顶边栏、工程管理界面与全局通知提示
+│   │   ├───player               #播放器、WebGL2/DOM 渲染层、共享预览画布与导出窗口
+│   │   ├───preference           #独立分栏设置面板与帮助文档
+│   │   ├───timeline             #时间轴、轨道管理、音频波形与频谱图渲染层
+│   │   └───tools                #字符字/画生成器、特殊字符面板与模板库
 │   │
-│   ├───core
-│   │   │   basExporter.ts                    #M7 → BAS v2 转换与链路合并引擎
-│   │   │   commandAssistant.ts               #命令历史、自动补全与收藏助手
-│   │   │   converter.ts                      #解析XML弹幕
-│   │   │   danmaku.ts                        #弹幕数据结构
-│   │   │   danmakuMeasurement.ts             #界面文字测量适配
-│   │   │   danmakuPreviewRenderer.ts         #实时预览WebGL2渲染器与纹理图集
-│   │   │   editorApi.ts                      #统一编辑事务API
-│   │   │   history.ts                        #快照管理与历史跳转
-│   │   │   player.ts                         #播放器播放状态
-│   │   │   spectrogram.worker.ts             #频谱图计算worker
-│   │   │   timelineDragPreview.ts            #拖动相关结构和状态
-│   │   │   trackWorkflow.ts                  #轨道元信息、锁/隐/独奏与编组逻辑
-│   │   │   workspaceProgress.ts              #工作区已保存基线比对
-│   │   │
-│   │   └───videoExport
-│   │           danmakuRenderer.ts            #视频导出的弹幕索引与WebGL渲染
-│   │           directExportHost.ts           #直接导出任务与Worker协调
-│   │           directExportSession.ts        #Worker端直接解码、渲染与编码
-│   │           exportCoordinator.ts          #视频导出流程协调与回退
-│   │           outputSink.ts                 #文件写入及浏览器下载输出
-│   │           quality.ts                    #视频质量与编码参数
-│   │           streamTargetWriter.ts         #合并流式输出分块
-│   │           videoEncoder.worker.ts        #视频编码Worker
+│   ├───core                     #核心领域引擎与渲染/导出管线
+│   │   ├───danmaku              #弹幕数据结构、XML 编解码、BAS 导出与文字测量
+│   │   ├───editor               #统一编辑事务 API、命令助手、历史快照与保存基线
+│   │   ├───render               #实时预览 WebGL2 渲染器与播放计时
+│   │   ├───timeline             #轨道编组、BPM 节奏网格、拖动预览与频谱 Worker
+│   │   └───videoExport          #视频导出渲染、编解码 Worker 与流式输出
 │   │
-│   ├───icon                                  #工具栏图标
-│   │       ...
+│   ├───mcp                      #stdio MCP 服务与协议自检脚本
+│   ├───platform                 #Tauri 桌面端 IPC 封装与运行环境适配
+│   ├───storage                  #自动保存崩溃恢复、本地缓存与网页版 IndexedDB 存储
+│   ├───store                    #Pinia 全局状态管理（编辑器、帮助文档、通知日志）
+│   ├───types                    #第三方库 TypeScript 类型声明
 │   │
-│   ├───localStorage
-│   │       autoSaveStorage.ts                #自动保存与崩溃恢复存储
-│   │       projectStorage.ts                 #单文件工程本地缓存读写
-│   │       webProjectStorage.ts              #网页版多工程 IndexedDB 存储
-│   │
-│   ├───store
-│   │       editor.ts                         #编辑器状态管理
-│   │       help.ts                           #帮助文档导航与状态管理
-│   │       notice.ts                         #日志/提醒状态管理
-│   │
-│   ├───types
-│   │       unicode-name.d.ts                 #unicode-name 类型声明
-│   │
-│   └───utils
-│           animationBaker.ts                 #贝塞尔/镜头震屏/叠色/拖尾烘焙算法
-│           audioReactive.ts                  #FFT 频段能量提取与音频律动烘焙
-│           charArtGenerator.ts               #字符字/画生成算法与渲染引擎
-│           danmakuGenerator.ts               #高级创建工具生成算法
-│           m7PrimitiveFitter.ts              #m7原图还原引擎
-│           idRange.ts                        #id列表压缩与解析
-│           parser.ts                         #解析工具
-│           preflightChecker.ts               #B 站发送前体检、密度分析与自动修复
-│           specialChars.ts                   #特殊字符库、Emoji与Unicode索引
-│           specialCharTarget.ts              #特殊字符目标输入框追踪与光标插入
-│           subtitleImporter.ts               #SRT/LRC/ASS/EXO 多格式字幕导入引擎
-│           tauriBackend.ts                   #后端api
-│           time.ts                           #时间格式化工具
-│           timelineRhythm.ts                 #标记点、BPM 网格、A-B 循环与波形峰值
-│           toolPresets.ts                    #高级创建工具预设读写
-│           validation.ts                     #验证工具
+│   └───utils                    #专项算法引擎与通用工具
+│       ├───animation            #贝塞尔路径/2D 镜头震屏烘焙与 FFT 音频律动算法
+│       ├───charArt              #字符字/画生成与 M7 原图几何图元拟合引擎
+│       ├───common               #ID 区间压缩、时间格式化与字段校验工具
+│       ├───creation             #高级批量生成算法、公式解析与预设读写校验
+│       ├───io                   #B 站发送前体检修复与多格式字幕/EXO 导入
+│       └───specialChars         #特殊字符/Emoji/Unicode 索引与输入框光标插入
 │
-└───src-tauri
+└───src-tauri                    #Tauri 桌面端 Rust 后端与打包配置
     │   .gitignore
     │   build.rs
     │   Cargo.lock
     │   Cargo.toml
-    │   tauri.conf.json                       #构建配置
+    │   tauri.conf.json
     │
-    ├───capabilities
-    │       default.json                      #应用权限配置
+    ├───capabilities             #应用权限配置
+    │       default.json
     │
-    ├───icons                                 #应用图标
+    ├───icons                    #桌面端各平台应用图标
     │       ...
     │
-    └───src                                   #后端
-        │   config.rs                         #应用配置、数据目录与日志
-        │   desktop.rs                        #桌面窗口显隐与系统托盘
-        │   dialogs.rs                        #跨平台原生文件/保存对话框
-        │   fs_utils.rs                       #路径校验、原子读写与回收站
-        │   lib.rs                            #应用入口与Tauri命令注册
-        │   main.rs                           #桌面端程序启动入口
-        │   mcp_bridge.rs                     #MCP本机HTTP桥接服务
-        │   media.rs                          #媒体文件校验与协议授权
-        │   presets.rs                        #弹幕生成规则预设读写与管理
-        │   templates.rs                      #弹幕模板读写与管理
+    └───src                      #Rust 后端源码
+        │   lib.rs
+        │   main.rs
         │
-        ├───projects
-        │       commands.rs                   #文件夹工程与单文件导入命令
-        │       mod.rs                        #工程配置与请求响应数据结构
-        │       store.rs                      #工程配置读写、校验与媒体管理
-        │
-        └───video_export
-                ffmpeg.rs                     #FFmpeg进程管理与管道编码
-                file.rs                       #导出路径校验与分片文件写入
-                mod.rs                        #视频导出状态与IPC载荷解析
-                render_window.rs              #独立渲染/帧截图窗口管理
-                snapshot.rs                   #跨平台WebView截图适配
+        ├───library              #弹幕模板与高级创建预设本地读写管理
+        ├───mcp                  #MCP 本机 HTTP 桥接服务与文件读写命令
+        ├───projects             #文件夹工程、单文件导入、备份与媒体管理
+        ├───system               #应用配置日志、窗口托盘、原生对话框、文件工具与媒体授权
+        └───video_export         #FFmpeg 管道编码、分片写入、独立渲染窗口与跨平台截图
 ```
 
 </details>

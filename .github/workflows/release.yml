@@ -266,11 +266,13 @@ jobs:
           APP_VERSION: ${{ needs.prepare.outputs.app_version }}
         run: |
           set -euo pipefail
-          rm -rf mcp-repo/mcp
-          mkdir -p mcp-repo/mcp mcp-repo/utils
+          rm -rf mcp-repo/mcp mcp-repo/utils mcp-repo/core
+          mkdir -p mcp-repo/mcp mcp-repo/utils/common mcp-repo/core/danmaku
 
           cp -R main-repo/src/mcp/. mcp-repo/mcp/
-          cp main-repo/src/utils/idRange.ts mcp-repo/utils/idRange.ts
+          cp main-repo/src/utils/common/idRange.ts mcp-repo/utils/common/idRange.ts
+          cp main-repo/src/core/danmaku/basExporter.ts mcp-repo/core/danmaku/basExporter.ts
+          cp main-repo/src/core/danmaku/danmaku.ts mcp-repo/core/danmaku/danmaku.ts
           cp main-repo/LICENSE mcp-repo/LICENSE
 
           node --input-type=module -e '
