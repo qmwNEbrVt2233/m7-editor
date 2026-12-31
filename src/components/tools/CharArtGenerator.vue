@@ -1174,10 +1174,10 @@ import {
   type PrimitiveQualityLevel,
   type PrimitiveShapePreset,
 } from '@/utils/charArt/m7PrimitiveFitter'
+import { isLocalFontsSupported, loadSystemLocalFonts } from '@/platform/localFonts'
+import { isTauriRuntime } from '@/platform/tauriBackend'
 
 type FontOption = { value: string; label: string }
-type LocalFontData = { family: string }
-type QueryLocalFontsFn = () => Promise<LocalFontData[]>
 type ColorEngine = 'primitive' | 'quadtree' | 'palette-layer' | 'rect-merge'
 
 const props = defineProps<{
@@ -1292,10 +1292,7 @@ const imageFileInputRef = ref<HTMLInputElement | null>(null)
 
 const localFontOptions = ref<FontOption[]>([])
 const localFontsLoaded = ref(false)
-const localFontsSupported = ref(
-  typeof window !== 'undefined' &&
-    typeof (window as unknown as { queryLocalFonts?: QueryLocalFontsFn }).queryLocalFonts === 'function'
-)
+const localFontsSupported = ref(isLocalFontsSupported())
 const localFontsPermissionDenied = ref(false)
 const isLoadingLocalFonts = ref(false)
 
@@ -1504,18 +1501,29 @@ async function loadLocalFonts(silent = true) {
   if (isLoadingLocalFonts.value || localFontsLoaded.value || !localFontsSupported.value) return
   if (silent && localFontsPermissionDenied.value) return
 
-  const queryFn = (window as unknown as { queryLocalFonts?: QueryLocalFontsFn }).queryLocalFonts
-  if (typeof queryFn !== 'function') {
+  if (!isLocalFontsSupported()) {
     localFontsSupported.value = false
     return
   }
 
   isLoadingLocalFonts.value = true
   try {
-    const fonts = await queryFn()
+    const result = await loadSystemLocalFonts()
+    if (result.status === 'unsupported') {
+      localFontsSupported.value = false
+      return
+    }
+    if (result.status === 'denied') {
+      localFontsPermissionDenied.value = true
+      if (!silent) {
+        setStatus('未获得本地字体访问权限，可在浏览器地址栏授权后重试', 'error')
+      }
+      return
+    }
+
     const builtInKeys = new Set(builtInFonts.map((f) => f.value.toLowerCase()))
     const unique = new Map<string, string>()
-    for (const f of fonts) {
+    for (const f of result.fonts) {
       const fam = f.family?.trim()
       if (!fam) continue
       const key = fam.toLowerCase()
@@ -1529,8 +1537,10 @@ async function loadLocalFonts(silent = true) {
     localFontsLoaded.value = true
     localFontsPermissionDenied.value = false
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'SecurityError') {
-      localFontsSupported.value = false
+    if (isTauriRuntime()) {
+      if (!silent) {
+        setStatus(error instanceof Error ? error.message : '读取系统本地字体失败', 'error')
+      }
     } else {
       localFontsPermissionDenied.value = true
       if (!silent) {

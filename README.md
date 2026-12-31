@@ -167,9 +167,9 @@ Codex 会负责启动 stdio 服务；不要先在终端单独运行 `npm run --s
 ├───old_doc                      #历史版本文档归档
 │       README_1.7.0.md
 │
-├───public                       #静态公开资源与旧版文档
-│   │   favicon.svg
-│   │   ...
+├───public                       #静态公开资源
+│       favicon.svg
+│       ...
 │
 ├───src                          #前端应用源码
 │   │   App.vue

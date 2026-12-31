@@ -463,7 +463,7 @@ mod tests {
         let config_path = root.join(APP_CONFIG_FILE);
 
         let legacy_config = r#"{
-            "version": "2.0.1",
+            "version": "2.1.0",
             "projects": [],
             "globalSettings": {
                 "playheadStepMs": 20.0,

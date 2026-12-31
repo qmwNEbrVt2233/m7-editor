@@ -537,6 +537,33 @@ export async function readXmlFile(path: string): Promise<string> {
   return invokeTauri<string>('read_xml_file', { path })
 }
 
+export type SaveFileFilter = {
+  description: string
+  extensions: string[]
+}
+
+export async function listLocalFonts(): Promise<string[]> {
+  return invokeTauri<string[]>('list_local_fonts')
+}
+
+export async function chooseSaveFilePath(options: {
+  defaultFileName: string
+  title?: string
+  filters?: SaveFileFilter[]
+}): Promise<string | null> {
+  return invokeTauri<string | null>('choose_save_file_path', {
+    defaultFileName: options.defaultFileName,
+    title: options.title ?? null,
+    filters: options.filters ?? null
+  })
+}
+
+export async function writeSavedFile(path: string, data: Uint8Array): Promise<number> {
+  return invokeTauriRaw<number>('write_saved_file', data, {
+    'x-file-path-hex': utf8ToHex(path)
+  })
+}
+
 export async function appendLogToFile(line: string): Promise<void> {
   await invokeTauri<void>('append_log', { line })
 }

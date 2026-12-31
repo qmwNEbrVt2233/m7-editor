@@ -247,9 +247,19 @@ pub(crate) fn open_project_file_dialog() -> Result<Option<PathBuf>, String> {
     Err("当前平台暂未实现后端工程文件选择器".to_string())
 }
 
+pub(crate) struct SaveFileFilter {
+    pub(crate) description: String,
+    pub(crate) extensions: Vec<String>,
+}
+
 #[cfg(windows)]
-pub(crate) fn save_video_file_dialog(default_file_name: &str) -> Result<Option<PathBuf>, String> {
-    use windows::core::{w, HSTRING};
+pub(crate) fn save_file_dialog(
+    title: &str,
+    default_file_name: &str,
+    filters: &[SaveFileFilter],
+    include_all_files_filter: bool,
+) -> Result<Option<PathBuf>, String> {
+    use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
@@ -257,32 +267,80 @@ pub(crate) fn save_video_file_dialog(default_file_name: &str) -> Result<Option<P
     use windows::Win32::UI::Shell::{FileSaveDialog, IFileSaveDialog};
 
     const HRESULT_FROM_WIN32_ERROR_CANCELLED: i32 = -2147023673;
+    let title_owned = title.to_string();
     let default_name_owned = default_file_name.to_string();
+    let mut filter_pairs: Vec<(String, String)> = filters
+        .iter()
+        .filter_map(|filter| {
+            let specs: Vec<String> = filter
+                .extensions
+                .iter()
+                .map(|ext| ext.trim().trim_start_matches('.'))
+                .filter(|ext| !ext.is_empty())
+                .map(|ext| format!("*.{ext}"))
+                .collect();
+            if specs.is_empty() {
+                None
+            } else {
+                let desc = if filter.description.trim().is_empty() {
+                    specs.join("; ")
+                } else {
+                    filter.description.trim().to_string()
+                };
+                Some((desc, specs.join(";")))
+            }
+        })
+        .collect();
+    if include_all_files_filter && !filter_pairs.is_empty() {
+        filter_pairs.push(("所有文件".to_string(), "*.*".to_string()));
+    }
+    let default_ext_owned = filters
+        .iter()
+        .flat_map(|filter| filter.extensions.iter())
+        .map(|ext| ext.trim().trim_start_matches('.'))
+        .find(|ext| !ext.is_empty())
+        .map(str::to_string);
 
     run_windows_sta_dialog(move || unsafe {
         let init_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         if !init_hr.is_ok() {
-            return Err(format!("初始化视频保存对话框失败: {init_hr:?}"));
+            return Err(format!("初始化保存对话框失败: {init_hr:?}"));
         }
         let _com = WinComGuard;
 
         let dialog: IFileSaveDialog =
             CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)
-                .map_err(|error| format!("创建视频保存对话框失败: {error}"))?;
-        let filters = [COMDLG_FILTERSPEC {
-            pszName: w!("MP4 视频"),
-            pszSpec: w!("*.mp4"),
-        }];
+                .map_err(|error| format!("创建保存对话框失败: {error}"))?;
+        let title_h = HSTRING::from(&title_owned);
         let default_name = HSTRING::from(&default_name_owned);
         dialog
-            .SetTitle(w!("导出视频"))
+            .SetTitle(&title_h)
             .map_err(|error| format!("设置保存对话框标题失败: {error}"))?;
-        dialog
-            .SetFileTypes(&filters)
-            .map_err(|error| format!("设置 MP4 文件筛选器失败: {error}"))?;
-        dialog
-            .SetDefaultExtension(w!("mp4"))
-            .map_err(|error| format!("设置 MP4 扩展名失败: {error}"))?;
+
+        if !filter_pairs.is_empty() {
+            let owned_filters: Vec<(HSTRING, HSTRING)> = filter_pairs
+                .iter()
+                .map(|(name, spec)| (HSTRING::from(name), HSTRING::from(spec)))
+                .collect();
+            let filter_specs: Vec<COMDLG_FILTERSPEC> = owned_filters
+                .iter()
+                .map(|(name, spec)| COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(name.as_ptr()),
+                    pszSpec: PCWSTR(spec.as_ptr()),
+                })
+                .collect();
+            dialog
+                .SetFileTypes(&filter_specs)
+                .map_err(|error| format!("设置文件筛选器失败: {error}"))?;
+        }
+
+        if let Some(default_ext) = default_ext_owned.as_deref() {
+            let default_ext_h = HSTRING::from(default_ext);
+            dialog
+                .SetDefaultExtension(&default_ext_h)
+                .map_err(|error| format!("设置默认扩展名失败: {error}"))?;
+        }
+
         dialog
             .SetFileName(&default_name)
             .map_err(|error| format!("设置默认文件名失败: {error}"))?;
@@ -291,31 +349,50 @@ pub(crate) fn save_video_file_dialog(default_file_name: &str) -> Result<Option<P
             if error.code().0 == HRESULT_FROM_WIN32_ERROR_CANCELLED {
                 return Ok(None);
             }
-            return Err(format!("打开视频保存对话框失败: {error}"));
+            return Err(format!("打开保存对话框失败: {error}"));
         }
 
         let item = dialog
             .GetResult()
-            .map_err(|error| format!("读取视频保存路径失败: {error}"))?;
+            .map_err(|error| format!("读取保存路径失败: {error}"))?;
         read_win_shell_item_path(&item).map(Some)
     })
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn save_video_file_dialog(default_file_name: &str) -> Result<Option<PathBuf>, String> {
+pub(crate) fn save_file_dialog(
+    title: &str,
+    default_file_name: &str,
+    filters: &[SaveFileFilter],
+    _include_all_files_filter: bool,
+) -> Result<Option<PathBuf>, String> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSModalResponseOK, NSSavePanel};
-    use objc2_foundation::NSString;
+    use objc2_foundation::{NSArray, NSString};
 
     let Some(mtm) = MainThreadMarker::new() else {
-        return Err("macOS 视频保存对话框必须在主线程调用".to_string());
+        return Err("macOS 保存对话框必须在主线程调用".to_string());
     };
 
     let panel = NSSavePanel::savePanel(mtm);
-    let title = NSString::from_str("导出视频");
-    panel.setTitle(Some(&title));
+    let title_ns = NSString::from_str(title);
+    panel.setTitle(Some(&title_ns));
     let filename = NSString::from_str(default_file_name);
     panel.setNameFieldStringValue(&filename);
+
+    let extensions: Vec<String> = filters
+        .iter()
+        .flat_map(|filter| filter.extensions.iter())
+        .map(|ext| ext.trim().trim_start_matches('.').to_string())
+        .filter(|ext| !ext.is_empty())
+        .collect();
+    if !extensions.is_empty() {
+        let ns_exts: Vec<_> = extensions.iter().map(|ext| NSString::from_str(ext)).collect();
+        let refs: Vec<&NSString> = ns_exts.iter().map(|extension| &**extension).collect();
+        let allowed_types = NSArray::from_slice(&refs);
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&allowed_types));
+    }
 
     if panel.runModal() == NSModalResponseOK {
         if let Some(url) = panel.URL() {
@@ -329,19 +406,43 @@ pub(crate) fn save_video_file_dialog(default_file_name: &str) -> Result<Option<P
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) fn save_video_file_dialog(default_file_name: &str) -> Result<Option<PathBuf>, String> {
+pub(crate) fn save_file_dialog(
+    title: &str,
+    default_file_name: &str,
+    filters: &[SaveFileFilter],
+    include_all_files_filter: bool,
+) -> Result<Option<PathBuf>, String> {
+    let zenity_title = format!("--title={title}");
     let zenity_filename = format!("--filename={default_file_name}");
-    let zenity = Command::new("zenity")
-        .args([
-            "--file-selection",
-            "--save",
-            "--confirm-overwrite",
-            "--title=导出视频",
-            &zenity_filename,
-            "--file-filter=MP4 视频 | *.mp4",
-        ])
-        .output();
+    let mut zenity_args = vec![
+        "--file-selection".to_string(),
+        "--save".to_string(),
+        "--confirm-overwrite".to_string(),
+        zenity_title,
+        zenity_filename,
+    ];
+    for filter in filters {
+        let patterns: Vec<String> = filter
+            .extensions
+            .iter()
+            .map(|ext| ext.trim().trim_start_matches('.'))
+            .filter(|ext| !ext.is_empty())
+            .map(|ext| format!("*.{ext}"))
+            .collect();
+        if !patterns.is_empty() {
+            let desc = if filter.description.trim().is_empty() {
+                patterns.join(" ")
+            } else {
+                filter.description.trim().to_string()
+            };
+            zenity_args.push(format!("--file-filter={desc} | {}", patterns.join(" ")));
+        }
+    }
+    if include_all_files_filter && !filters.is_empty() {
+        zenity_args.push("--file-filter=所有文件 | *".to_string());
+    }
 
+    let zenity = Command::new("zenity").args(&zenity_args).output();
     match zenity {
         Ok(output) if output.status.success() => {
             let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -351,8 +452,36 @@ pub(crate) fn save_video_file_dialog(default_file_name: &str) -> Result<Option<P
         Err(_) => {}
     }
 
-    let kdialog = Command::new("kdialog")
-        .args(["--getsavefilename", default_file_name, "*.mp4|MP4 视频"])
+    let kdialog_filter = filters
+        .iter()
+        .filter_map(|filter| {
+            let patterns: Vec<String> = filter
+                .extensions
+                .iter()
+                .map(|ext| ext.trim().trim_start_matches('.'))
+                .filter(|ext| !ext.is_empty())
+                .map(|ext| format!("*.{ext}"))
+                .collect();
+            if patterns.is_empty() {
+                None
+            } else {
+                let desc = if filter.description.trim().is_empty() {
+                    patterns.join(" ")
+                } else {
+                    filter.description.trim().to_string()
+                };
+                Some(format!("{}|{}", patterns.join(" "), desc))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut kdialog_cmd = Command::new("kdialog");
+    kdialog_cmd.args(["--getsavefilename", default_file_name]);
+    if !kdialog_filter.is_empty() {
+        kdialog_cmd.arg(&kdialog_filter);
+    }
+    let kdialog = kdialog_cmd
         .output()
         .map_err(|error| format!("未找到 zenity/kdialog 文件对话框: {error}"))?;
 
@@ -361,6 +490,14 @@ pub(crate) fn save_video_file_dialog(default_file_name: &str) -> Result<Option<P
     }
     let path = String::from_utf8_lossy(&kdialog.stdout).trim().to_string();
     Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+}
+
+pub(crate) fn save_video_file_dialog(default_file_name: &str) -> Result<Option<PathBuf>, String> {
+    let filters = [SaveFileFilter {
+        description: "MP4 视频".to_string(),
+        extensions: vec!["mp4".to_string()],
+    }];
+    save_file_dialog("导出视频", default_file_name, &filters, false)
 }
 
 pub(crate) async fn run_platform_dialog(

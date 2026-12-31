@@ -10,11 +10,15 @@ use tauri::Manager;
 
 use crate::{
     mcp::McpBridgeRuntime,
-    system::config::{initialize_file_system, FileSystemRuntime},
+    system::{
+        config::{initialize_file_system, FileSystemRuntime},
+        save_file::ApprovedSaveFileRuntime,
+        webview::configure_webview_permissions,
+    },
     video_export::VideoExportRuntime,
 };
 
-pub(crate) const APP_VERSION: &str = "2.0.1";
+pub(crate) const APP_VERSION: &str = "2.1.0";
 pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
@@ -40,6 +44,10 @@ pub fn run() {
                 config_lock: Mutex::new(()),
             });
             app.manage(VideoExportRuntime::default());
+            app.manage(ApprovedSaveFileRuntime::default());
+            if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                configure_webview_permissions(&main_window);
+            }
             let mcp_bridge = McpBridgeRuntime::start(app.handle().clone())
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
             app.manage(mcp_bridge);
@@ -66,6 +74,9 @@ pub fn run() {
             video_export::ffmpeg::cancel_ffmpeg_video_export,
             system::media::register_media_file,
             system::media::open_media_file,
+            system::fonts::list_local_fonts,
+            system::save_file::choose_save_file_path,
+            system::save_file::write_saved_file,
             system::config::get_file_system_state,
             system::config::update_global_settings,
             library::templates::list_danmaku_templates,

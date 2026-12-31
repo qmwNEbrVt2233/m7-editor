@@ -118,11 +118,14 @@ import {
 import {
   backupFolderProject,
   checkFolderProjectPath,
+  chooseSaveFilePath,
   convertMediaPathToUrl,
   createFolderProject,
   editFolderProject,
   getFileSystemState,
   importFolderProject,
+  type SaveFileFilter,
+  writeSavedFile,
   isSameFsPath,
   loadFolderProject,
   readProjectJsonFile,
@@ -565,11 +568,59 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   URL.revokeObjectURL(url)
 }
 
+function acceptTypeToSaveFileFilters(acceptType: SavePickerAcceptType): SaveFileFilter[] {
+  const extensions = Array.from(
+    new Set(
+      Object.values(acceptType.accept ?? {})
+        .flat()
+        .map(ext => ext.trim().replace(/^\./, ''))
+        .filter(Boolean)
+    )
+  )
+  if (extensions.length === 0) return []
+  return [
+    {
+      description: acceptType.description,
+      extensions
+    }
+  ]
+}
+
 export async function saveBlobWithFallback(
   blob: Blob,
   filename: string,
   acceptType: SavePickerAcceptType
 ): Promise<boolean> {
+  if (isTauriRuntime()) {
+    let targetPath: string | null = null
+    let dialogSucceeded = false
+
+    try {
+      targetPath = await chooseSaveFilePath({
+        defaultFileName: filename,
+        filters: acceptTypeToSaveFileFilters(acceptType)
+      })
+      dialogSucceeded = true
+    } catch (error) {
+      useNoticeStore().log('[保存] 原生保存对话框不可用，回退到浏览器保存', 'warn', error)
+    }
+
+    if (dialogSucceeded) {
+      if (!targetPath) {
+        return false
+      }
+
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer())
+        await writeSavedFile(targetPath, bytes)
+        return true
+      } catch (error) {
+        useNoticeStore().alert('保存文件失败:', 'error', '保存失败', error)
+        return false
+      }
+    }
+  }
+
   const savePickerWindow = window as SavePickerWindow
 
   if (typeof savePickerWindow.showSaveFilePicker !== 'function') {
@@ -933,7 +984,7 @@ export const useEditorStore = defineStore('editor', {
     const initialTimelineScale = 0.1
 
     return {
-      version: '2.0.1',
+      version: '2.1.0',
       InitializationPhase: true,
       showProjectManager: true,
       projectMode: 'single' as 'single' | 'folder',

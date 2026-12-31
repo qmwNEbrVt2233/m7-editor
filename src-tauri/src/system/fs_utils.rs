@@ -319,7 +319,7 @@ where
     Ok(())
 }
 
-pub(crate) fn write_text_atomic(path: &Path, content: &str) -> Result<u64, String> {
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<u64, String> {
     let parent = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -330,7 +330,7 @@ pub(crate) fn write_text_atomic(path: &Path, content: &str) -> Result<u64, Strin
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("output.txt");
+        .unwrap_or("output.bin");
     let seq = next_temp_file_seq();
     let temp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
 
@@ -342,7 +342,7 @@ pub(crate) fn write_text_atomic(path: &Path, content: &str) -> Result<u64, Strin
             .map_err(|error| format!("无法创建临时文件 {}: {error}", temp_path.display()))?;
         let mut writer = BufWriter::new(file);
         writer
-            .write_all(content.as_bytes())
+            .write_all(bytes)
             .map_err(|error| format!("无法写入文件 {}: {error}", temp_path.display()))?;
         writer
             .flush()
@@ -365,7 +365,11 @@ pub(crate) fn write_text_atomic(path: &Path, content: &str) -> Result<u64, Strin
         return Err(format!("无法写入文件 {}: {error}", path.display()));
     }
 
-    Ok(content.len() as u64)
+    Ok(bytes.len() as u64)
+}
+
+pub(crate) fn write_text_atomic(path: &Path, content: &str) -> Result<u64, String> {
+    write_bytes_atomic(path, content.as_bytes())
 }
 
 pub(crate) fn read_bytes_bounded(

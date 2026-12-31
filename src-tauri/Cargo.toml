@@ -1,6 +1,6 @@
 [package]
 name = "m7-editor"
-version = "2.0.1"
+version = "2.1.0"
 description = "A Tauri App"
 edition = "2021"
 
@@ -27,6 +27,8 @@ tauri-plugin-clipboard-manager = "2.3.2"
 webview2-com = "0.38.2"
 windows = { version = "0.61.3", features = [
   "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Graphics_DirectWrite",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Memory",
@@ -39,7 +41,7 @@ windows = { version = "0.61.3", features = [
 objc2 = { version = "0.6.4" }
 block2 = "0.6.2"
 objc2-foundation = { version = "0.3.2" }
-objc2-app-kit = { version = "0.3.2", features = ["NSBitmapImageRep", "NSImage", "NSImageRep"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSBitmapImageRep", "NSFontManager", "NSImage", "NSImageRep", "NSSavePanel"] }
 objc2-web-kit = { version = "0.3.2", features = ["block2", "objc2-app-kit", "WKSnapshotConfiguration", "WKWebView"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

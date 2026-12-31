@@ -903,7 +903,7 @@ function resolveOptionalPath(value?: string): string | undefined {
 }
 
 function createMcpServer() {
-  const server = new McpServer({ name: 'm7-editor', version: '2.0.1' }, {
+  const server = new McpServer({ name: 'm7-editor', version: '2.1.0' }, {
     capabilities: { tools: {} },
     instructions: '控制当前运行的 m7-editor 编辑会话。AI 操作与人类界面选区彻底隔离：所有依赖目标对象的编辑/删除工具必须显式传入 select（筛选命令，支持 id/startTime/endTime/group/track/trackLocked 等与 ! 取反）、ids（压缩范围字符串如 "1~3,7,19" 或数组）或 idsPath，不再隐式读写或覆盖界面选区（仅在用户明确要求操作界面当前选中项时才传 select:"selecting"）。强烈建议采用“程序生成 + 外部文件”工作流（jsonPath / inputPath / idsPath / outputPath）。get_frame 支持单帧 timeMs 或多帧 timesMs / range 自动网格拼图（contact sheet）。制作可发 B 站的合规工程时，请结合 get_editor_state.projectSettings 与目标导出参数，完成后跑 run_preflight_check 确保 0 错误再 export_xml / export_bas / export_video。轨道、编组、时间轴标记与可变 BPM 分段（manage_bpm，含按区间查询节拍/小节精确时间戳）均采用单次批量操作接口。reload_app 会清空内存历史快照与未保存状态，慎用。'
   })

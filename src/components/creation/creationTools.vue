@@ -777,6 +777,11 @@ import {
 } from '@/utils/creation/toolPresets'
 import { useNoticeStore } from '@/store/notice.ts'
 import { registerSpecialCharTarget } from '@/utils/specialChars/specialCharTarget'
+import {
+  isLocalFontsSupported,
+  loadSystemLocalFonts,
+  type LocalFontData
+} from '@/platform/localFonts'
 
 type FieldPath = NumericFieldPath | ColorFieldPath | DirectFieldPath
 type ColorInputTarget = 'start' | 'target'
@@ -785,12 +790,6 @@ type FontOption = {
   value: string
   label: string
 }
-
-type LocalFontData = {
-  family: string
-}
-
-type QueryLocalFontsFn = () => Promise<LocalFontData[]>
 
 const LOCAL_FONT_ITEM_HEIGHT = 32
 const LOCAL_FONT_LIST_HEIGHT = 224
@@ -1410,13 +1409,6 @@ function buildLocalFontOptions(fonts: LocalFontData[]): { options: FontOption[];
   }
 }
 
-function getQueryLocalFonts(): QueryLocalFontsFn | null {
-  const globalScope = globalThis as typeof globalThis & { queryLocalFonts?: QueryLocalFontsFn }
-  return typeof globalScope.queryLocalFonts === 'function'
-    ? globalScope.queryLocalFonts.bind(globalScope)
-    : null
-}
-
 async function loadLocalFonts() {
   if (
     localFontsLoaded.value ||
@@ -1427,8 +1419,7 @@ async function loadLocalFonts() {
     return
   }
 
-  const queryLocalFonts = getQueryLocalFonts()
-  if (!queryLocalFonts) {
+  if (!isLocalFontsSupported()) {
     localFontsSupported.value = false
     return
   }
@@ -1436,24 +1427,21 @@ async function loadLocalFonts() {
   isLoadingLocalFonts.value = true
 
   try {
-    const fonts = await queryLocalFonts()
-    const { options, keys } = buildLocalFontOptions(fonts)
+    const result = await loadSystemLocalFonts()
+    if (result.status === 'unsupported') {
+      localFontsSupported.value = false
+      return
+    }
+    if (result.status === 'denied') {
+      localFontsPermissionDenied.value = true
+      return
+    }
+
+    const { options, keys } = buildLocalFontOptions(result.fonts)
     localFontOptions.value = options
     localFontKeySet.value = keys
     localFontsLoaded.value = true
   } catch (error) {
-    if (error instanceof DOMException) {
-      if (error.name === 'NotAllowedError') {
-        localFontsPermissionDenied.value = true
-        return
-      }
-
-      if (error.name === 'SecurityError') {
-        localFontsSupported.value = false
-        return
-      }
-    }
-
     notice.alert('读取本地字体失败:', 'error', '功能不可用', error)
   } finally {
     isLoadingLocalFonts.value = false
