@@ -80,7 +80,23 @@ import {
   resolveDefaultVideoExportFilename,
   type ExportOutputDelivery,
 } from '@/core/videoExport/outputSink'
-import type { ExportQuality } from '@/core/videoExport/quality'
+import {
+  getExportContainerShortLabel,
+  getExportVideoCodecLabel,
+  inferExportContainerFromPath,
+  isCodecCompatibleWithContainer,
+  isValidExportContainer,
+  isValidExportEncoderMode,
+  isValidExportVideoCodec,
+  normalizeExportContainer,
+  normalizeExportEncoderMode,
+  normalizeVideoCodecForContainer,
+  type ExportContainer,
+  type ExportEncoderMode,
+  type ExportQuality,
+  type ExportVideoCodec,
+  type ResolvedVideoEncoder
+} from '@/core/videoExport/quality'
 import { formatDuration } from '@/utils/common/time'
 import { normalizeAngle, normalizeColor, roundOpacityValue, roundToInteger } from '@/utils/common/validation'
 import {
@@ -184,6 +200,9 @@ export type VideoExportOptions = {
   height?: number
   fps?: number
   quality?: ExportQuality
+  container?: ExportContainer
+  codec?: ExportVideoCodec
+  encoder?: ExportEncoderMode
   useWebgl?: boolean
   waitMs?: number
 }
@@ -194,7 +213,10 @@ export type VideoExportJobSnapshot = {
   status: VideoExportStatus
   outputPath: string | null
   delivery: ExportOutputDelivery | null
-  encoder: 'webcodecs' | 'ffmpeg' | null
+  encoder: ResolvedVideoEncoder | null
+  encoderMode: ExportEncoderMode
+  container: ExportContainer
+  codec: ExportVideoCodec
   startMs: number
   endMs: number
   durationMs: number
@@ -223,6 +245,9 @@ type VideoExportSpec = {
   endMs: number
   fps: number
   quality: ExportQuality
+  container: ExportContainer
+  codec: ExportVideoCodec
+  encoderMode: ExportEncoderMode
   width: number
   height: number
   useWebgl: boolean
@@ -786,6 +811,7 @@ function buildLocalGlobalSettings(): GlobalSettings {
     && saved.danmakuDuration.value > 0
     ? saved.danmakuDuration.value
     : 1000
+  const videoExportContainer = normalizeExportContainer(saved.videoExportContainer)
   return {
     playheadStepMs: typeof saved.playheadStepMs === 'number'
       && Number.isFinite(saved.playheadStepMs)
@@ -801,6 +827,9 @@ function buildLocalGlobalSettings(): GlobalSettings {
     useWebglVideoExport: typeof saved.useWebglVideoExport === 'boolean'
       ? saved.useWebglVideoExport
       : true,
+    videoExportEncoder: normalizeExportEncoderMode(saved.videoExportEncoder),
+    videoExportContainer,
+    videoExportCodec: normalizeVideoCodecForContainer(videoExportContainer, saved.videoExportCodec),
     previewRenderer: saved.previewRenderer === 'dom' ? 'dom' : 'webgl',
     autoSaveInterval: parseAutoSaveInterval(saved.autoSaveInterval)
   }
@@ -1055,13 +1084,22 @@ export const useEditorStore = defineStore('editor', {
       useWebglVideoExport: typeof savedGlobalSettings?.useWebglVideoExport === 'boolean'
         ? savedGlobalSettings.useWebglVideoExport
         : true,
+      videoExportEncoder: normalizeExportEncoderMode(savedGlobalSettings?.videoExportEncoder) as ExportEncoderMode,
+      videoExportContainer: normalizeExportContainer(savedGlobalSettings?.videoExportContainer) as ExportContainer,
+      videoExportCodec: normalizeVideoCodecForContainer(
+        normalizeExportContainer(savedGlobalSettings?.videoExportContainer),
+        savedGlobalSettings?.videoExportCodec
+      ) as ExportVideoCodec,
       videoExport: {
         activeJobId: null as string | null,
         source: null as 'ui' | 'mcp' | null,
         status: 'idle' as 'idle' | VideoExportStatus,
         outputPath: '' as string,
         delivery: null as ExportOutputDelivery | null,
-        encoder: null as 'webcodecs' | 'ffmpeg' | null,
+        encoder: null as ResolvedVideoEncoder | null,
+        encoderMode: 'auto' as ExportEncoderMode,
+        container: 'mp4' as ExportContainer,
+        codec: 'avc' as ExportVideoCodec,
         useWebgl: true,
         startMs: 0,
         endMs: 0,
@@ -1591,6 +1629,9 @@ export const useEditorStore = defineStore('editor', {
           durationMs: this.getCachedMediaDurationMs()
         },
         useWebglVideoExport: this.useWebglVideoExport,
+        videoExportEncoder: this.videoExportEncoder,
+        videoExportContainer: this.videoExportContainer,
+        videoExportCodec: this.videoExportCodec,
         videoExport: this.getVideoExportJobSnapshot() ?? { status: 'idle' as const }
       }
     },
@@ -2649,6 +2690,9 @@ export const useEditorStore = defineStore('editor', {
         outputPath: state.outputPath || null,
         delivery: state.delivery,
         encoder: state.encoder,
+        encoderMode: state.encoderMode,
+        container: state.container,
+        codec: state.codec,
         startMs: state.startMs,
         endMs: state.endMs,
         durationMs: Math.max(0, state.endMs - state.startMs),
@@ -2718,6 +2762,9 @@ export const useEditorStore = defineStore('editor', {
         outputPath: spec.outputPath ?? '',
         delivery: null,
         encoder: null,
+        encoderMode: spec.encoderMode,
+        container: spec.container,
+        codec: spec.codec,
         useWebgl: spec.useWebgl,
         startMs: spec.startMs,
         endMs: spec.endMs,
@@ -2742,7 +2789,8 @@ export const useEditorStore = defineStore('editor', {
       const mediaDuration = this.mediaUrl ? this.getCachedMediaDurationMs() : 0
       const defaultOutputFilename = resolveDefaultVideoExportFilename(
         this.projectMode,
-        this.activeFolderProjectConfig?.name
+        this.activeFolderProjectConfig?.name,
+        spec.container
       )
       let exportPromise: ReturnType<typeof runVideoExportInRenderWindow>
       try {
@@ -2751,6 +2799,9 @@ export const useEditorStore = defineStore('editor', {
           endMs: spec.endMs,
           fps: spec.fps,
           quality: spec.quality,
+          container: spec.container,
+          codec: spec.codec,
+          encoderMode: spec.encoderMode,
           width: spec.width,
           height: spec.height,
           screenWidth: this.screenWidth,
@@ -2822,9 +2873,11 @@ export const useEditorStore = defineStore('editor', {
               }
             }
             const durationText = formatDuration(this.videoExport.elapsedMs)
+            const encoderLabel = this.videoExport.encoder === 'ffmpeg' ? 'FFmpeg' : 'WebCodecs'
+            const codecLabel = getExportVideoCodecLabel(spec.codec)
             const doneMessage = result.delivery === 'download'
-              ? `视频导出完成，已触发浏览器下载：${this.videoExport.outputPath} 耗时：${durationText}`
-              : `视频导出完成：${this.videoExport.outputPath} 耗时：${durationText}`
+              ? `视频导出完成（${encoderLabel} / ${codecLabel}），已触发浏览器下载：${this.videoExport.outputPath} 耗时：${durationText}`
+              : `视频导出完成（${encoderLabel} / ${codecLabel}）：${this.videoExport.outputPath} 耗时：${durationText}`
             notice.log(doneMessage, 'success')
             if (spec.source === 'ui') {
               notice.alert(doneMessage, 'success', '视频导出成功', result)
@@ -2873,6 +2926,9 @@ export const useEditorStore = defineStore('editor', {
       endMs: number
       fps: number
       quality: ExportQuality
+      container: ExportContainer
+      codec: ExportVideoCodec
+      encoderMode: ExportEncoderMode
       width: number
       height: number
       useWebgl: boolean
@@ -2886,6 +2942,9 @@ export const useEditorStore = defineStore('editor', {
         endMs: options.endMs,
         fps: options.fps,
         quality: options.quality,
+        container: options.container,
+        codec: options.codec,
+        encoderMode: options.encoderMode,
         width: options.width,
         height: options.height,
         useWebgl: options.useWebgl
@@ -2907,9 +2966,52 @@ export const useEditorStore = defineStore('editor', {
         throw new Error('outputPath 不能为空')
       }
 
+      const trimmedOutputPath = options.outputPath.trim()
+      const inferredContainer = inferExportContainerFromPath(trimmedOutputPath)
+      if (!inferredContainer) {
+        throw new Error('outputPath 必须以 .mp4、.webm、.mkv 或 .mov 结尾')
+      }
+      if (options.container !== undefined && !isValidExportContainer(options.container)) {
+        throw new Error('不支持的视频封装格式选项')
+      }
+      if (options.container !== undefined && options.container !== inferredContainer) {
+        throw new Error(
+          `outputPath 扩展名 (.${inferredContainer}) 与指定的封装格式 (${getExportContainerShortLabel(options.container)}) 不一致`
+        )
+      }
+      const container: ExportContainer = options.container ?? inferredContainer
+
+      let codec: ExportVideoCodec
+      if (options.codec !== undefined) {
+        if (!isValidExportVideoCodec(options.codec)) {
+          throw new Error('不支持的视频编码格式选项')
+        }
+        if (!isCodecCompatibleWithContainer(container, options.codec)) {
+          throw new Error(
+            `封装格式 ${getExportContainerShortLabel(container)} 不支持视频编码 ${getExportVideoCodecLabel(options.codec)}`
+          )
+        }
+        codec = options.codec
+      } else {
+        codec = normalizeVideoCodecForContainer(container, this.videoExportCodec)
+      }
+
+      const encoderMode: ExportEncoderMode = options.encoder !== undefined
+        ? options.encoder
+        : this.videoExportEncoder
+      if (!isValidExportEncoderMode(encoderMode)) {
+        throw new Error('不支持的视频编码器选项（可选 auto、webcodecs、ffmpeg）')
+      }
+      if (codec === 'prores' && encoderMode === 'webcodecs') {
+        throw new Error('Apple ProRes 编码不支持 WebCodecs，请将 encoder 设为 ffmpeg 或 auto')
+      }
+
       const useWebgl = typeof options.useWebgl === 'boolean' ? options.useWebgl : this.useWebglVideoExport
       if (!useWebgl && this.mediaUrl && !this.mediaFilePath) {
         throw new Error('独立渲染窗口需要本地媒体文件路径，请从本地文件重新导入视频后再导出')
+      }
+      if (encoderMode === 'ffmpeg' && this.mediaUrl && !this.mediaFilePath) {
+        throw new Error('FFmpeg 导出需要本地媒体文件路径，请从本地文件重新导入视频后再导出')
       }
 
       const fps = options.fps ?? 60
@@ -2963,7 +3065,7 @@ export const useEditorStore = defineStore('editor', {
           }
         }
 
-        const preparedOutputPath = await prepareVideoExportPath(options.outputPath.trim())
+        const preparedOutputPath = await prepareVideoExportPath(trimmedOutputPath, container)
 
         runtime = this.startVideoExportJob({
           source: 'mcp',
@@ -2972,6 +3074,9 @@ export const useEditorStore = defineStore('editor', {
           endMs,
           fps,
           quality,
+          container,
+          codec,
+          encoderMode,
           width,
           height,
           useWebgl
@@ -3584,6 +3689,12 @@ export const useEditorStore = defineStore('editor', {
       this.useWebglVideoExport = typeof settings.useWebglVideoExport === 'boolean'
         ? settings.useWebglVideoExport
         : true
+      this.videoExportEncoder = normalizeExportEncoderMode(settings.videoExportEncoder)
+      this.videoExportContainer = normalizeExportContainer(settings.videoExportContainer)
+      this.videoExportCodec = normalizeVideoCodecForContainer(
+        this.videoExportContainer,
+        settings.videoExportCodec
+      )
       this.previewRenderer = settings.previewRenderer === 'dom' ? 'dom' : 'webgl'
       this.autoSaveInterval = parseAutoSaveInterval(settings.autoSaveInterval)
       this.globalSettingsLoaded = true
@@ -3602,6 +3713,9 @@ export const useEditorStore = defineStore('editor', {
         selectedDanmakuTemplateName: this.selectedDanmakuTemplateName || null,
         replaceDefaultDanmakuWithTemplate: this.replaceDefaultDanmakuWithTemplate,
         useWebglVideoExport: this.useWebglVideoExport,
+        videoExportEncoder: this.videoExportEncoder,
+        videoExportContainer: this.videoExportContainer,
+        videoExportCodec: this.videoExportCodec,
         previewRenderer: this.previewRenderer,
         autoSaveInterval: this.autoSaveInterval
       }
@@ -4537,6 +4651,34 @@ export const useEditorStore = defineStore('editor', {
 
     setUseWebglVideoExport(enabled: boolean) {
       this.useWebglVideoExport = enabled
+      this.persistGlobalSettings()
+    },
+
+    setVideoExportEncoder(mode: ExportEncoderMode) {
+      const normalized = normalizeExportEncoderMode(mode)
+      if (this.videoExportEncoder === normalized) return
+      this.videoExportEncoder = normalized
+      this.persistGlobalSettings()
+    },
+
+    setVideoExportContainer(container: ExportContainer) {
+      const normalizedContainer = normalizeExportContainer(container)
+      const normalizedCodec = normalizeVideoCodecForContainer(normalizedContainer, this.videoExportCodec)
+      if (
+        this.videoExportContainer === normalizedContainer &&
+        this.videoExportCodec === normalizedCodec
+      ) {
+        return
+      }
+      this.videoExportContainer = normalizedContainer
+      this.videoExportCodec = normalizedCodec
+      this.persistGlobalSettings()
+    },
+
+    setVideoExportCodec(codec: ExportVideoCodec) {
+      const normalizedCodec = normalizeVideoCodecForContainer(this.videoExportContainer, codec)
+      if (this.videoExportCodec === normalizedCodec) return
+      this.videoExportCodec = normalizedCodec
       this.persistGlobalSettings()
     },
 

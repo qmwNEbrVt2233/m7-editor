@@ -796,6 +796,9 @@ function compactEditorState(value: unknown): unknown {
       ? (value.media.hasMedia === false ? { hasMedia: false } : stripNullish(value.media))
       : value.media,
     useWebglVideoExport: value.useWebglVideoExport,
+    videoExportEncoder: value.videoExportEncoder,
+    videoExportContainer: value.videoExportContainer,
+    videoExportCodec: value.videoExportCodec,
     videoExport: isRecord(value.videoExport) ? stripNullish(value.videoExport) : value.videoExport
   }
   return compact
@@ -2343,14 +2346,21 @@ function createMcpServer() {
     emptyInput,
     async () => compactEditorApiResult(await callEditor('editor.applyFieldUpdate', { field: '@history.redo', method: null }))
   )
+  const supportedVideoContainerCodecs: Record<'mp4' | 'webm' | 'mkv' | 'mov', readonly string[]> = {
+    mp4: ['avc', 'hevc', 'vp9', 'av1'],
+    webm: ['vp9', 'av1', 'vp8'],
+    mkv: ['avc', 'hevc', 'vp9', 'av1', 'vp8', 'prores'],
+    mov: ['avc', 'hevc', 'prores']
+  }
+
   registerTool(
     'export_video',
     '导出视频',
-    '将当前工程导出为 .mp4 视频。outputPath 必填（绝对或相对路径，必须以 .mp4 结尾，缺失父目录会自动创建）。startMs/endMs 默认为 0 到源视频时长或弹幕最晚结束时间；width/height 默认使用工程画布尺寸（仅传单边时按画布比例自动计算另一边，均须为偶数且比例一致）；fps 默认 60（可选 24/30/60/120）；quality 默认 very-high；useWebgl 默认沿用全局设置（默认开启）。waitMs 默认 15000（0~60000 毫秒）：若在 waitMs 内完成则直接返回结果，超时则在后台继续运行并返回 status=running 与 jobId 供 get_video_export_status 查询。导出锁定开始时刻的弹幕快照，期间可继续编辑或截图。',
+    '将当前工程导出为视频文件（支持 .mp4 / .webm / .mkv / .mov）。outputPath 必填（绝对或相对路径，必须以 .mp4/.webm/.mkv/.mov 结尾，缺失父目录会自动创建）。container 默认由 outputPath 扩展名推断（若显式传入须与扩展名一致）；codec 可选 avc/hevc/vp9/av1/vp8/prores（需与封装容器兼容，默认沿用全局设置或容器默认编码）；encoder 可选 auto（默认，优先 WebCodecs，不支持时回退 FFmpeg）/ webcodecs / ffmpeg（使用本机 FFmpeg 软件编码器）。startMs/endMs 默认为 0 到源视频时长或弹幕最晚结束时间；width/height 默认使用工程画布尺寸（仅传单边时按画布比例自动计算另一边，均须为偶数且比例一致）；fps 默认 60（可选 24/30/60/120）；quality 默认 very-high；useWebgl 默认沿用全局设置（默认开启）。waitMs 默认 15000（0~60000 毫秒）：若在 waitMs 内完成则直接返回结果，超时则在后台继续运行并返回 status=running 与 jobId 供 get_video_export_status 查询。导出锁定开始时刻的弹幕快照，期间可继续编辑或截图。',
     z.strictObject({
       outputPath: z.string().trim().min(1, 'outputPath 不能为空').refine(
-        (value) => extname(value).toLowerCase() === '.mp4',
-        'outputPath 必须以 .mp4 结尾'
+        (value) => ['.mp4', '.webm', '.mkv', '.mov'].includes(extname(value).toLowerCase()),
+        'outputPath 必须以 .mp4、.webm、.mkv 或 .mov 结尾'
       ),
       startMs: z.number().finite().min(0).optional(),
       endMs: z.number().finite().positive().optional(),
@@ -2358,11 +2368,38 @@ function createMcpServer() {
       height: z.number().int().min(16).max(4320).refine((value) => value % 2 === 0, 'height 必须是偶数').optional(),
       fps: z.union([z.literal(24), z.literal(30), z.literal(60), z.literal(120)]).optional(),
       quality: z.enum(['low', 'high', 'very-high', 'near-lossless']).optional(),
+      container: z.enum(['mp4', 'webm', 'mkv', 'mov']).optional(),
+      codec: z.enum(['avc', 'hevc', 'vp9', 'av1', 'vp8', 'prores']).optional(),
+      encoder: z.enum(['auto', 'webcodecs', 'ffmpeg']).optional(),
       useWebgl: z.boolean().optional(),
       waitMs: z.number().int().min(0).max(60000).optional()
     }).superRefine((value, context) => {
       if (value.endMs !== undefined && value.startMs !== undefined && value.endMs <= value.startMs) {
         context.addIssue({ code: 'custom', message: 'endMs 必须大于 startMs' })
+      }
+      const extContainer = extname(value.outputPath).toLowerCase().slice(1) as 'mp4' | 'webm' | 'mkv' | 'mov'
+      if (value.container !== undefined && value.container !== extContainer) {
+        context.addIssue({
+          code: 'custom',
+          message: `outputPath 扩展名 (.${extContainer}) 与指定的 container (${value.container}) 不一致`
+        })
+      }
+      const targetContainer = value.container ?? extContainer
+      if (
+        value.codec !== undefined &&
+        targetContainer in supportedVideoContainerCodecs &&
+        !supportedVideoContainerCodecs[targetContainer].includes(value.codec)
+      ) {
+        context.addIssue({
+          code: 'custom',
+          message: `封装格式 ${targetContainer.toUpperCase()} 不支持视频编码 ${value.codec}`
+        })
+      }
+      if (value.codec === 'prores' && value.encoder === 'webcodecs') {
+        context.addIssue({
+          code: 'custom',
+          message: 'Apple ProRes 编码不支持 WebCodecs，请将 encoder 设为 ffmpeg 或 auto'
+        })
       }
     }),
     async (input) => compactVideoExportResponse(await callEditor('editor.exportVideo', {

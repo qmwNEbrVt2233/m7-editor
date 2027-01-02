@@ -40,6 +40,53 @@ fn default_preview_renderer() -> String {
     "webgl".to_string()
 }
 
+fn default_video_export_encoder() -> String {
+    "auto".to_string()
+}
+
+fn normalize_video_export_encoder(value: &str) -> String {
+    match value.trim() {
+        "webcodecs" => "webcodecs".to_string(),
+        "ffmpeg" => "ffmpeg".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+fn default_video_export_container() -> String {
+    "mp4".to_string()
+}
+
+fn normalize_video_export_container(value: &str) -> String {
+    match value.trim() {
+        "webm" => "webm".to_string(),
+        "mkv" => "mkv".to_string(),
+        "mov" => "mov".to_string(),
+        _ => "mp4".to_string(),
+    }
+}
+
+fn default_video_export_codec() -> String {
+    "avc".to_string()
+}
+
+fn normalize_video_export_codec(container: &str, value: &str) -> String {
+    let candidate = value.trim();
+    let valid = match container {
+        "mp4" => matches!(candidate, "avc" | "hevc" | "vp9" | "av1"),
+        "webm" => matches!(candidate, "vp9" | "av1" | "vp8"),
+        "mkv" => matches!(candidate, "avc" | "hevc" | "vp9" | "av1" | "vp8" | "prores"),
+        "mov" => matches!(candidate, "avc" | "hevc" | "prores"),
+        _ => matches!(candidate, "avc" | "hevc" | "vp9" | "av1"),
+    };
+    if valid {
+        candidate.to_string()
+    } else if container == "webm" {
+        "vp9".to_string()
+    } else {
+        "avc".to_string()
+    }
+}
+
 fn normalize_preview_renderer(value: &str) -> String {
     match value {
         "dom" => "dom".to_string(),
@@ -96,6 +143,12 @@ pub(crate) struct GlobalSettings {
     pub(crate) replace_default_danmaku_with_template: bool,
     #[serde(default = "default_true")]
     pub(crate) use_webgl_video_export: bool,
+    #[serde(default = "default_video_export_encoder")]
+    pub(crate) video_export_encoder: String,
+    #[serde(default = "default_video_export_container")]
+    pub(crate) video_export_container: String,
+    #[serde(default = "default_video_export_codec")]
+    pub(crate) video_export_codec: String,
     #[serde(default = "default_preview_renderer")]
     pub(crate) preview_renderer: String,
     #[serde(default = "default_auto_save_interval")]
@@ -110,6 +163,9 @@ impl Default for GlobalSettings {
             selected_danmaku_template_name: None,
             replace_default_danmaku_with_template: false,
             use_webgl_video_export: true,
+            video_export_encoder: default_video_export_encoder(),
+            video_export_container: default_video_export_container(),
+            video_export_codec: default_video_export_codec(),
             preview_renderer: default_preview_renderer(),
             auto_save_interval: default_auto_save_interval(),
         }
@@ -206,12 +262,32 @@ fn read_and_clean_app_config(path: &Path) -> Result<(AppConfig, bool), String> {
     let normalized_renderer = normalize_preview_renderer(&config.global_settings.preview_renderer);
     let renderer_changed = config.global_settings.preview_renderer != normalized_renderer;
     config.global_settings.preview_renderer = normalized_renderer;
+    let normalized_encoder =
+        normalize_video_export_encoder(&config.global_settings.video_export_encoder);
+    let encoder_changed = config.global_settings.video_export_encoder != normalized_encoder;
+    config.global_settings.video_export_encoder = normalized_encoder;
+    let normalized_container =
+        normalize_video_export_container(&config.global_settings.video_export_container);
+    let container_changed = config.global_settings.video_export_container != normalized_container;
+    config.global_settings.video_export_container = normalized_container.clone();
+    let normalized_codec =
+        normalize_video_export_codec(&normalized_container, &config.global_settings.video_export_codec);
+    let codec_changed = config.global_settings.video_export_codec != normalized_codec;
+    config.global_settings.video_export_codec = normalized_codec;
     let normalized_autosave = normalize_auto_save_interval(&config.global_settings.auto_save_interval);
     let autosave_changed = config.global_settings.auto_save_interval != normalized_autosave;
     config.global_settings.auto_save_interval = normalized_autosave;
     config.projects.sort();
     config.projects.dedup();
-    Ok((config, has_legacy_aggressive || renderer_changed || autosave_changed))
+    Ok((
+        config,
+        has_legacy_aggressive
+            || renderer_changed
+            || encoder_changed
+            || container_changed
+            || codec_changed
+            || autosave_changed,
+    ))
 }
 
 fn load_app_config_unlocked(app: &AppHandle) -> Result<AppConfig, String> {
@@ -388,6 +464,14 @@ pub(crate) async fn update_global_settings(
             let mut config = load_app_config_unlocked(&app)?;
             let mut normalized = settings;
             normalized.preview_renderer = normalize_preview_renderer(&normalized.preview_renderer);
+            normalized.video_export_encoder =
+                normalize_video_export_encoder(&normalized.video_export_encoder);
+            normalized.video_export_container =
+                normalize_video_export_container(&normalized.video_export_container);
+            normalized.video_export_codec = normalize_video_export_codec(
+                &normalized.video_export_container,
+                &normalized.video_export_codec,
+            );
             normalized.auto_save_interval = normalize_auto_save_interval(&normalized.auto_save_interval);
             config.global_settings = normalized;
             save_app_config_unlocked(&app, &config)
@@ -431,12 +515,20 @@ mod tests {
         }"#;
         let parsed: GlobalSettings = serde_json::from_str(legacy_json).unwrap();
         assert!(parsed.use_webgl_video_export);
+        assert_eq!(parsed.video_export_encoder, "auto");
+        assert_eq!(parsed.video_export_container, "mp4");
+        assert_eq!(parsed.video_export_codec, "avc");
         assert_eq!(parsed.preview_renderer, "webgl");
         assert_eq!(parsed.auto_save_interval, serde_json::json!(60));
         let reserialized = serde_json::to_value(&parsed).unwrap();
         assert!(reserialized.get("aggressiveOptimization").is_none());
         assert_eq!(reserialized.get("previewRenderer").and_then(|v| v.as_str()), Some("webgl"));
+        assert_eq!(reserialized.get("videoExportEncoder").and_then(|v| v.as_str()), Some("auto"));
+        assert_eq!(reserialized.get("videoExportContainer").and_then(|v| v.as_str()), Some("mp4"));
+        assert_eq!(reserialized.get("videoExportCodec").and_then(|v| v.as_str()), Some("avc"));
         assert_eq!(reserialized.get("autoSaveInterval").and_then(|v| v.as_u64()), Some(60));
+        assert_eq!(normalize_video_export_codec("webm", "avc"), "vp9");
+        assert_eq!(normalize_video_export_codec("mov", "prores"), "prores");
 
         let disabled_json = r#"{
             "playheadStepMs": 16.666667,

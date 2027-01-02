@@ -6,7 +6,7 @@
         <button class="icon-button" :aria-label="busy ? '隐藏导出进度' : '关闭'" @pointerdown.stop @click="close">✕</button>
       </header>
 
-      <div class="dialog-body">
+      <div class="dialog-body have-scrollbar">
         <label>
           <span>开始时间 (ms)</span>
           <input v-model.number="startMs" type="number" min="0" :max="endMs" :disabled="busy || starting" />
@@ -41,6 +41,39 @@
             <option value="near-lossless">近无损（速度很慢、文件极大）</option>
           </select>
         </label>
+        <label>
+          <span>封装格式</span>
+          <select :value="effectiveContainer" :disabled="busy || starting" @change="onContainerChange">
+            <option v-for="item in containerOptions" :key="item.id" :value="item.id">
+              {{ item.label }}
+            </option>
+          </select>
+        </label>
+        <label>
+          <span>编码格式</span>
+          <select :value="effectiveCodec" :disabled="busy || starting" @change="onCodecChange">
+            <option
+              v-for="item in availableCodecOptions"
+              :key="item.id"
+              :value="item.id"
+              :disabled="!nativeRuntime && !item.webCodecsCapable"
+            >
+              {{ item.label }}{{ !item.webCodecsCapable ? (nativeRuntime ? '（仅 FFmpeg）' : '（仅桌面端 FFmpeg）') : '' }}
+            </option>
+          </select>
+        </label>
+        <label class="full-width-field">
+          <span>编码器{{ nativeRuntime ? '' : '（网页版仅支持 WebCodecs）' }}</span>
+          <select
+            :value="effectiveEncoderMode"
+            :disabled="busy || starting || !nativeRuntime"
+            @change="onEncoderModeChange"
+          >
+            <option v-if="nativeRuntime" value="auto">自动（优先 WebCodecs，不支持时回退 FFmpeg）</option>
+            <option value="webcodecs">WebCodecs（硬件加速 / 浏览器原生）</option>
+            <option v-if="nativeRuntime" value="ffmpeg">FFmpeg（软件编码，CRF 画质稳定一致）</option>
+          </select>
+        </label>
         <label class="checkbox-field" :class="{ disabled: busy || starting || !nativeRuntime }">
           <input
             type="checkbox"
@@ -53,6 +86,7 @@
         <p v-if="exportSummaryText" class="output-hint">{{ exportSummaryText }}</p>
         <p class="output-hint">{{ renderModeHint }}</p>
         <p class="output-hint">{{ outputHint }}</p>
+        <p v-if="!busy && encoderPrecheckInfo" class="info-hint">{{ encoderPrecheckInfo }}</p>
         <p v-if="!busy && encoderPrecheckHint" class="warning-hint">{{ encoderPrecheckHint }}</p>
 
         <div v-if="busy" class="progress-section">
@@ -98,11 +132,26 @@ import {
   useEditorStore
 } from '@/store/editor'
 import { formatDuration } from '@/utils/common/time'
-import { isTauriRuntime } from '@/platform/tauriBackend'
+import { checkFfmpegVideoEncoder, isTauriRuntime } from '@/platform/tauriBackend'
 import {
+  EXPORT_CONTAINERS,
+  EXPORT_CONTAINER_INFO,
+  EXPORT_VIDEO_CODEC_INFO,
+  getDefaultCodecForContainer,
+  getExportContainerShortLabel,
+  getExportVideoCodecLabel,
+  getSupportedCodecsForContainer,
+  isCodecCompatibleWithContainer,
+  isValidExportContainer,
+  isValidExportEncoderMode,
   isValidExportQuality,
+  isValidExportVideoCodec,
+  normalizeVideoCodecForContainer,
   resolveDirectVideoEncodingTarget,
-  type ExportQuality
+  type ExportContainer,
+  type ExportEncoderMode,
+  type ExportQuality,
+  type ExportVideoCodec
 } from '@/core/videoExport/quality'
 
 const props = defineProps<{
@@ -119,6 +168,28 @@ const busy = computed(() => store.videoExport.status === 'running')
 const effectiveUseWebgl = computed(() => (
   busy.value ? store.videoExport.useWebgl : (nativeRuntime ? store.useWebglVideoExport : true)
 ))
+const effectiveContainer = computed<ExportContainer>(() => (
+  busy.value ? store.videoExport.container : store.videoExportContainer
+))
+const effectiveCodec = computed<ExportVideoCodec>(() => {
+  if (busy.value) {
+    return store.videoExport.codec
+  }
+  const normalized = normalizeVideoCodecForContainer(effectiveContainer.value, store.videoExportCodec)
+  if (!nativeRuntime && !EXPORT_VIDEO_CODEC_INFO[normalized].webCodecsCapable) {
+    return getDefaultCodecForContainer(effectiveContainer.value)
+  }
+  return normalized
+})
+const effectiveEncoderMode = computed<ExportEncoderMode>(() => (
+  busy.value ? store.videoExport.encoderMode : (nativeRuntime ? store.videoExportEncoder : 'webcodecs')
+))
+
+const containerOptions = EXPORT_CONTAINERS.map((id) => EXPORT_CONTAINER_INFO[id])
+const availableCodecOptions = computed(() =>
+  getSupportedCodecsForContainer(effectiveContainer.value).map((id) => EXPORT_VIDEO_CODEC_INFO[id])
+)
+
 const dialogRoot = ref<HTMLElement | null>(null)
 const dialogPosition = ref<{ left: number; top: number } | null>(null)
 const dialogPositionStyle: any = computed(() => dialogPosition.value
@@ -139,6 +210,7 @@ const errorMessage = ref('')
 const starting = ref(false)
 const canceling = ref(false)
 const lastAcknowledgedFailureJobId = ref<string | null>(null)
+const encoderPrecheckInfo = ref('')
 const encoderPrecheckHint = ref('')
 const encoderPrecheckFailedWeb = ref(false)
 const progress = computed(() => store.videoExport.progress)
@@ -185,6 +257,21 @@ const estimatedFinishText = computed(() => {
 const liveValidationError = computed(() => {
   if (!nativeRuntime && (typeof Worker === 'undefined' || typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined')) {
     return '当前浏览器不支持 WebCodecs 离线视频编码，请使用最新版 Chrome、Edge 或 Safari。'
+  }
+  if (!isValidExportContainer(effectiveContainer.value)) {
+    return '不支持的视频封装格式。'
+  }
+  if (!isValidExportVideoCodec(effectiveCodec.value) || !isCodecCompatibleWithContainer(effectiveContainer.value, effectiveCodec.value)) {
+    return '当前封装格式不支持所选视频编码。'
+  }
+  if (!isValidExportEncoderMode(effectiveEncoderMode.value)) {
+    return '不支持的编码器选项。'
+  }
+  if (effectiveCodec.value === 'prores' && effectiveEncoderMode.value === 'webcodecs') {
+    return 'Apple ProRes 编码不支持 WebCodecs，请将编码器切换为 FFmpeg 或自动模式。'
+  }
+  if (nativeRuntime && effectiveEncoderMode.value === 'ffmpeg' && store.mediaUrl && !store.mediaFilePath) {
+    return 'FFmpeg 导出需要本地媒体文件路径，请从本地文件重新导入视频后再导出。'
   }
   if (nativeRuntime && !effectiveUseWebgl.value && store.mediaUrl && !store.mediaFilePath) {
     return '独立渲染窗口需要本地媒体文件路径，请从本地文件重新导入视频后再导出。'
@@ -234,25 +321,40 @@ const exportSummaryText = computed(() => {
   }
   const durationMs = endMs.value - startMs.value
   const totalFrames = Math.max(1, Math.ceil((durationMs * fps.value) / 1000))
-  return `导出范围：${formatDuration(durationMs)}（预计 ${totalFrames.toLocaleString()} 帧，${fps.value} fps）`
+  return `导出范围：${formatDuration(durationMs)}（共 ${totalFrames.toLocaleString()} 帧，${fps.value} fps）`
 })
 
 const renderModeHint = computed(() => {
   if (!nativeRuntime) {
-    return '网页版通过 WebGL + WebCodecs 离线渲染，导出完成后将直接写入所选文件或触发浏览器下载。'
+    return '网页版通过 WebGL + WebCodecs 离线渲染，导出完成后将直接写入所选文件或触发浏览器下载'
   }
   if (effectiveUseWebgl.value) {
-    return '已开启 WebGL 离屏渲染（默认开启，速度快数十倍；极小字号文字与预览的细微字距可能略有差异）。'
+    if (effectiveEncoderMode.value === 'ffmpeg') {
+      return '已开启 WebGL 离屏渲染：通过 WebGL 渲染画面并直接管道送入 FFmpeg 软件编码'
+    }
+    return '已开启 WebGL 离屏渲染（默认开启，速度快数十倍；与浏览器 DOM 渲染略有差异）'
   }
-  return '已关闭 WebGL：将使用独立桌面渲染窗口逐帧截图（所见即所得），但耗时将大幅增加数十倍。'
+  return '已关闭 WebGL：将使用独立桌面渲染窗口逐帧截图（匹配 DOM 渲染），但耗时将大幅增加'
 })
-const outputHint = computed(() => store.mediaUrl
-  ? 'MP4 / H.264，默认使用工程画布尺寸并保留源视频音轨；输出宽高跟随工程比例。'
-  : '未导入视频时导出弹幕画布，不包含音轨；默认时长取弹幕最晚结束时间，输出宽高跟随工程比例。')
+const outputHint = computed(() => {
+  const containerLabel = getExportContainerShortLabel(effectiveContainer.value)
+  const codecLabel = getExportVideoCodecLabel(effectiveCodec.value)
+  const codecDesc = EXPORT_VIDEO_CODEC_INFO[effectiveCodec.value].description
+  if (store.mediaUrl) {
+    const audioNote = effectiveContainer.value === 'webm'
+      ? '保留源视频音轨（封装为 Opus / Vorbis）'
+      : '保留源视频音轨'
+    return `${containerLabel} / ${codecLabel}（${codecDesc}），默认使用工程画布尺寸并${audioNote}；输出宽高跟随工程比例`
+  }
+  return `${containerLabel} / ${codecLabel}（${codecDesc}），未导入视频时导出弹幕画布且不包含音轨；默认时长取弹幕最晚结束时间`
+})
 const progressText = computed(() => {
   if (progress.value.detail) return progress.value.detail
+  const containerLabel = getExportContainerShortLabel(effectiveContainer.value)
   if (progress.value.stage === 'preparing') return '准备编码器与输出文件'
-  if (progress.value.stage === 'finalizing') return store.mediaUrl ? '正在封装 MP4 与音轨' : '正在完成无音轨 MP4'
+  if (progress.value.stage === 'finalizing') {
+    return store.mediaUrl ? `正在封装 ${containerLabel} 与音轨` : `正在完成无音轨 ${containerLabel}`
+  }
   return `${progress.value.completedFrames.toLocaleString()} / ${progress.value.totalFrames.toLocaleString()} 帧`
 })
 
@@ -298,6 +400,7 @@ function scheduleEncoderPrecheck() {
     precheckTimer = null
   }
   const seq = ++precheckSeq
+  encoderPrecheckInfo.value = ''
   encoderPrecheckHint.value = ''
   encoderPrecheckFailedWeb.value = false
 
@@ -319,25 +422,88 @@ function scheduleEncoderPrecheck() {
 
   const targetFps = fps.value
   const targetQuality = quality.value
-  const useWebgl = effectiveUseWebgl.value
+  const targetContainer = effectiveContainer.value
+  const targetCodec = effectiveCodec.value
+  const targetEncoderMode = effectiveEncoderMode.value
+  const hasAudio = Boolean(store.mediaUrl)
+  const codecLabel = getExportVideoCodecLabel(targetCodec)
 
   precheckTimer = setTimeout(() => {
     precheckTimer = null
-    if (!useWebgl && nativeRuntime) return
-    void resolveDirectVideoEncodingTarget(resolved.width, resolved.height, targetFps, targetQuality)
-      .then((target) => {
-        if (seq !== precheckSeq || !props.visible || busy.value || liveValidationError.value) return
+    void (async () => {
+      const isStale = () =>
+        seq !== precheckSeq || !props.visible || busy.value || Boolean(liveValidationError.value)
+
+      if (!nativeRuntime) {
+        const target = await resolveDirectVideoEncodingTarget(
+          resolved.width,
+          resolved.height,
+          targetFps,
+          targetQuality,
+          targetCodec
+        ).catch(() => null)
+        if (isStale()) return
         if (!target) {
-          if (!nativeRuntime) {
-            encoderPrecheckHint.value = '当前浏览器或设备不支持所选分辨率/帧率的视频编码，请尝试降低分辨率或帧率。'
-            encoderPrecheckFailedWeb.value = true
-          } else {
-            encoderPrecheckHint.value = '提示：当前规格暂不支持 WebCodecs 直出，导出时将自动尝试独立渲染窗口或 FFmpeg 后备方案。'
-            encoderPrecheckFailedWeb.value = false
-          }
+          encoderPrecheckHint.value = `当前浏览器或设备不支持使用 WebCodecs 导出 ${codecLabel}（${resolved.width}×${resolved.height} @ ${targetFps}fps），请更换编码格式或降低分辨率/帧率。`
+          encoderPrecheckFailedWeb.value = true
         }
-      })
-      .catch(() => undefined)
+        return
+      }
+
+      if (targetEncoderMode === 'ffmpeg') {
+        const check = await checkFfmpegVideoEncoder({
+          container: targetContainer,
+          codec: targetCodec,
+          hasAudio
+        }).catch(() => null)
+        if (isStale()) return
+        if (!check) {
+          encoderPrecheckHint.value = '无法检测本机 FFmpeg 编码能力，导出时将再次校验。'
+        } else if (!check.available) {
+          encoderPrecheckHint.value = check.reason || `当前 FFmpeg 不支持导出 ${codecLabel}。`
+        } else if (check.videoEncoder) {
+          const audioText = check.audioEncoder ? `，音轨：${check.audioEncoder}` : ''
+          encoderPrecheckInfo.value = `将使用 FFmpeg 软件编码器：${check.videoEncoder}${audioText}。`
+        }
+        return
+      }
+
+      const webCodecsTarget = await resolveDirectVideoEncodingTarget(
+        resolved.width,
+        resolved.height,
+        targetFps,
+        targetQuality,
+        targetCodec
+      ).catch(() => null)
+      if (isStale()) return
+
+      if (targetEncoderMode === 'webcodecs') {
+        if (!webCodecsTarget) {
+          encoderPrecheckHint.value = `当前环境不支持使用 WebCodecs 导出 ${codecLabel}（${resolved.width}×${resolved.height} @ ${targetFps}fps），建议将编码器切换为 FFmpeg 或自动模式，或更换编码格式。`
+        }
+        return
+      }
+
+      // Auto mode on desktop
+      if (webCodecsTarget) {
+        return
+      }
+
+      const ffmpegCheck = await checkFfmpegVideoEncoder({
+        container: targetContainer,
+        codec: targetCodec,
+        hasAudio
+      }).catch(() => null)
+      if (isStale()) return
+
+      if (ffmpegCheck?.available) {
+        const encoderName = ffmpegCheck.videoEncoder ? `（${ffmpegCheck.videoEncoder}）` : ''
+        encoderPrecheckInfo.value = `当前规格不支持 WebCodecs，自动模式将改用 FFmpeg${encoderName} 导出。`
+      } else {
+        const detail = ffmpegCheck?.reason || '未检测到可用 FFmpeg 编码器'
+        encoderPrecheckHint.value = `当前规格不支持 WebCodecs，且 FFmpeg 不可用：${detail}`
+      }
+    })()
   }, 180)
 }
 
@@ -366,6 +532,7 @@ watch(() => props.visible, (visible) => {
       clearTimeout(precheckTimer)
       precheckTimer = null
     }
+    encoderPrecheckInfo.value = ''
     encoderPrecheckHint.value = ''
     encoderPrecheckFailedWeb.value = false
     return
@@ -402,7 +569,22 @@ watch(() => props.visible, (visible) => {
 })
 
 watch(
-  [() => props.visible, startMs, endMs, width, height, fps, quality, effectiveUseWebgl, busy, liveValidationError],
+  [
+    () => props.visible,
+    startMs,
+    endMs,
+    width,
+    height,
+    fps,
+    quality,
+    effectiveContainer,
+    effectiveCodec,
+    effectiveEncoderMode,
+    effectiveUseWebgl,
+    () => store.mediaUrl,
+    busy,
+    liveValidationError
+  ],
   () => {
     scheduleEncoderPrecheck()
   },
@@ -453,6 +635,31 @@ function onUseWebglChange(event: Event) {
   store.setUseWebglVideoExport((event.target as HTMLInputElement).checked)
 }
 
+function onContainerChange(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (isValidExportContainer(value)) {
+    errorMessage.value = ''
+    store.setVideoExportContainer(value)
+  }
+}
+
+function onCodecChange(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (isValidExportVideoCodec(value)) {
+    errorMessage.value = ''
+    store.setVideoExportCodec(value)
+  }
+}
+
+function onEncoderModeChange(event: Event) {
+  if (!nativeRuntime) return
+  const value = (event.target as HTMLSelectElement).value
+  if (isValidExportEncoderMode(value)) {
+    errorMessage.value = ''
+    store.setVideoExportEncoder(value)
+  }
+}
+
 async function startExport() {
   if (busy.value || starting.value) return
   errorMessage.value = ''
@@ -485,6 +692,9 @@ async function startExport() {
       endMs: endMs.value,
       fps: fps.value,
       quality: quality.value,
+      container: effectiveContainer.value,
+      codec: effectiveCodec.value,
+      encoderMode: effectiveEncoderMode.value,
       width: resolvedSize.width,
       height: resolvedSize.height,
       useWebgl: effectiveUseWebgl.value
@@ -615,6 +825,10 @@ label {
   color: #c6c6c6;
 }
 
+.full-width-field {
+  grid-column: 1 / -1;
+}
+
 input,
 select {
   box-sizing: border-box;
@@ -650,6 +864,7 @@ select {
 }
 
 .output-hint,
+.info-hint,
 .warning-hint,
 .progress-section,
 .error-message {
@@ -659,6 +874,11 @@ select {
 
 .output-hint {
   color: #9a9da1;
+  font-size: 12px;
+}
+
+.info-hint {
+  color: #8cc4ff;
   font-size: 12px;
 }
 

@@ -572,7 +572,12 @@ async function main() {
       throw new Error('get_video_export_status 没有声明 readOnlyHint=true')
     }
     for (const [label, name, args] of [
-      ['非 .mp4 路径', 'export_video', { outputPath: 'demo.mov' }],
+      ['不支持的视频扩展名', 'export_video', { outputPath: 'demo.avi' }],
+      ['扩展名与 container 不一致', 'export_video', { outputPath: 'demo.mp4', container: 'webm' }],
+      ['WebM 不支持 H.264 编码', 'export_video', { outputPath: 'demo.webm', codec: 'avc' }],
+      ['MP4 不支持 ProRes 编码', 'export_video', { outputPath: 'demo.mp4', codec: 'prores' }],
+      ['ProRes 与 WebCodecs 冲突', 'export_video', { outputPath: 'demo.mov', codec: 'prores', encoder: 'webcodecs' }],
+      ['不支持的编码器选项', 'export_video', { outputPath: 'demo.mp4', encoder: 'invalid' }],
       ['奇数宽度', 'export_video', { outputPath: 'demo.mp4', width: 1921 }],
       ['无效时间范围', 'export_video', { outputPath: 'demo.mp4', startMs: 1000, endMs: 500 }],
       ['不支持的帧率', 'export_video', { outputPath: 'demo.mp4', fps: 50 }],

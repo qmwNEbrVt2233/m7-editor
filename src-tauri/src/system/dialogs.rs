@@ -492,10 +492,19 @@ pub(crate) fn save_file_dialog(
     Ok((!path.is_empty()).then(|| PathBuf::from(path)))
 }
 
-pub(crate) fn save_video_file_dialog(default_file_name: &str) -> Result<Option<PathBuf>, String> {
+pub(crate) fn save_video_file_dialog(
+    default_file_name: &str,
+    container: &str,
+) -> Result<Option<PathBuf>, String> {
+    let (description, ext) = match container {
+        "webm" => ("WebM 视频", "webm"),
+        "mkv" => ("MKV 视频", "mkv"),
+        "mov" => ("MOV 视频", "mov"),
+        _ => ("MP4 视频", "mp4"),
+    };
     let filters = [SaveFileFilter {
-        description: "MP4 视频".to_string(),
-        extensions: vec!["mp4".to_string()],
+        description: description.to_string(),
+        extensions: vec![ext.to_string()],
     }];
     save_file_dialog("导出视频", default_file_name, &filters, false)
 }

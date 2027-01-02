@@ -1,9 +1,13 @@
 import { ALL_FORMATS, Input, UrlSource, VideoSample, VideoSampleSink } from 'mediabunny'
 import type { DanmakuItem } from '@/core/danmaku/danmaku'
 import {
+  cancelFfmpegVideoExport,
   cancelVideoExportFile,
+  finishFfmpegVideoExport,
   finishVideoExportFile,
+  startFfmpegVideoExport,
   startVideoExportFile,
+  writeFfmpegVideoFrame,
   writeVideoExportChunk,
 } from '@/platform/tauriBackend'
 import {
@@ -16,12 +20,19 @@ import {
 } from '../render/danmakuRenderer'
 import type { DirectExportSpritePayload } from './directExportSession'
 import type { DirectExportOutputSink, ExportOutputDelivery } from './outputSink'
-import type { ExportQuality } from './quality'
+import {
+  getExportContainerShortLabel,
+  type ExportContainer,
+  type ExportQuality,
+  type ExportVideoCodec,
+} from './quality'
 
 export type DirectExportJob = {
   startMs: number
   endMs: number
   fps: number
+  container: ExportContainer
+  codec: ExportVideoCodec
   quality: ExportQuality
   width: number
   height: number
@@ -32,6 +43,24 @@ export type DirectExportJob = {
   danmakus: DanmakuItem[]
   outputPath?: string
   outputSink?: DirectExportOutputSink
+}
+
+export type DirectFfmpegExportJob = {
+  startMs: number
+  endMs: number
+  fps: number
+  container: ExportContainer
+  codec: ExportVideoCodec
+  quality: ExportQuality
+  width: number
+  height: number
+  screenWidth: number
+  screenHeight: number
+  mediaDuration: number
+  mediaUrl: string
+  mediaFilePath: string
+  danmakus: DanmakuItem[]
+  outputPath: string
 }
 
 export type DirectExportProgress = {
@@ -310,7 +339,7 @@ async function runWorkerDirectExport(
               totalFrames: frameCount,
               percent: 1,
               stage: 'finalizing',
-              detail: '正在封装 MP4...',
+              detail: `正在封装 ${getExportContainerShortLabel(job.container)}...`,
             })
           } else {
             const safeCompleted = Number.isFinite(msg.completedFrames) ? Math.max(0, Math.min(frameCount, msg.completedFrames)) : 0
@@ -368,6 +397,8 @@ async function runWorkerDirectExport(
         screenWidth: job.screenWidth,
         screenHeight: job.screenHeight,
         fps: job.fps,
+        container: job.container,
+        codec: job.codec,
         quality: job.quality,
         startMs: job.startMs,
         endMs: job.endMs,
@@ -562,6 +593,8 @@ async function runMainThreadWebGLDirectExport(
       mediaUrl: job.mediaUrl,
       width: job.width,
       height: job.height,
+      container: job.container,
+      codec: job.codec,
       quality: job.quality,
       fps: job.fps,
       startMs: job.startMs,
@@ -803,4 +836,282 @@ export async function tryRunDirectVideoExport(
   }
 
   return workerResult
+}
+
+/**
+ * Runs headless WebGL2 rendering directly into an FFmpeg raw RGBA pipe (vertical flip handled in Rust),
+ * avoiding the slow render-window screenshot loop when the user chooses FFmpeg + WebGL.
+ * Falls back cleanly before starting FFmpeg if WebGL2 or source video decoding is unavailable.
+ */
+export async function tryRunDirectFfmpegVideoExport(
+  job: DirectFfmpegExportJob,
+  signal: AbortSignal,
+  onProgress: (progress: DirectExportProgress) => void
+): Promise<DirectExportAttemptResult> {
+  if (
+    !Number.isInteger(job.width) ||
+    !Number.isInteger(job.height) ||
+    job.width < 16 ||
+    job.width > 7680 ||
+    job.height < 16 ||
+    job.height > 4320 ||
+    job.width % 2 !== 0 ||
+    job.height % 2 !== 0 ||
+    !Number.isFinite(job.screenWidth) ||
+    !Number.isFinite(job.screenHeight) ||
+    job.screenWidth <= 0 ||
+    job.screenHeight <= 0 ||
+    !Number.isFinite(job.fps) ||
+    job.fps <= 0 ||
+    job.fps > 120 ||
+    !Number.isFinite(job.startMs) ||
+    !Number.isFinite(job.endMs) ||
+    job.startMs < 0 ||
+    job.endMs <= job.startMs
+  ) {
+    return { status: 'fallback', reason: 'invalid-export-parameters' }
+  }
+
+  let canvas: HTMLCanvasElement | OffscreenCanvas
+  if (typeof document !== 'undefined') {
+    const el = document.createElement('canvas')
+    el.width = job.width
+    el.height = job.height
+    canvas = el
+  } else if (typeof OffscreenCanvas !== 'undefined') {
+    canvas = new OffscreenCanvas(job.width, job.height)
+  } else {
+    return { status: 'fallback', reason: 'canvas-unavailable' }
+  }
+
+  let compositor: WebGL2DanmakuCompositor
+  try {
+    compositor = new WebGL2DanmakuCompositor(
+      canvas,
+      job.width,
+      job.height,
+      job.screenWidth,
+      job.screenHeight
+    )
+  } catch (error) {
+    canvas.width = 0
+    canvas.height = 0
+    return {
+      status: 'fallback',
+      reason: error instanceof Error ? error.message : 'webgl2-unavailable',
+    }
+  }
+
+  const plainDanmakus = clonePlainDanmakus(job.danmakus)
+  const durationMs = Math.max(1, job.endMs - job.startMs)
+  const totalFrames = Math.max(1, Math.ceil((durationMs * job.fps) / 1000))
+  const containerLabel = getExportContainerShortLabel(job.container)
+
+  onProgress({
+    completedFrames: 0,
+    totalFrames,
+    percent: 0,
+    stage: 'preparing',
+    detail: '正在初始化 WebGL + FFmpeg 导出通道...',
+  })
+
+  let mediaInput: Input | null = null
+  let sampleIterator: AsyncIterator<VideoSample, void, unknown> | null = null
+  let currentSample: VideoSample | null = null
+  let nextSample: VideoSample | null = null
+  let videoDurationSec = Number.isFinite(job.mediaDuration) ? Math.max(0, job.mediaDuration) : 0
+  let rasterizer: DanmakuSpriteRasterizer | null = null
+  let sessionStarted = false
+  let completed = false
+  let onAbortFfmpeg: (() => void) | null = null
+
+  try {
+    await waitForDocumentFontsOnce()
+    if (signal.aborted) {
+      throw makeAbortError()
+    }
+
+    if (job.mediaUrl) {
+      try {
+        mediaInput = new Input({ source: new UrlSource(job.mediaUrl), formats: ALL_FORMATS })
+        const videoTrack = await mediaInput.getPrimaryVideoTrack()
+        if (videoTrack) {
+          if (!(await videoTrack.canDecode())) {
+            return { status: 'fallback', reason: 'video-track-undecodable' }
+          }
+          const trackDuration =
+            (await videoTrack.computeDuration()) || (await videoTrack.getDurationFromMetadata())
+          if (trackDuration !== null && Number.isFinite(trackDuration) && trackDuration > 0) {
+            videoDurationSec = trackDuration
+          }
+          const sampleSink = new VideoSampleSink(videoTrack)
+          const startSec = Math.max(0, job.startMs / 1000)
+          const queryStartSec =
+            videoDurationSec > 0
+              ? Math.max(0, Math.min(startSec, Math.max(0, videoDurationSec - 0.1)))
+              : startSec
+          sampleIterator = sampleSink.samples(queryStartSec, Infinity)[Symbol.asyncIterator]()
+          const first = await sampleIterator.next()
+          if (first.done && videoDurationSec > 0) {
+            return { status: 'fallback', reason: 'video-sample-stream-empty' }
+          }
+          nextSample = first.done ? null : first.value
+        }
+      } catch (error) {
+        return {
+          status: 'fallback',
+          reason: error instanceof Error ? error.message : 'ffmpeg-direct-media-probe-failed',
+        }
+      }
+    }
+
+    if (signal.aborted) {
+      throw makeAbortError()
+    }
+
+    await startFfmpegVideoExport({
+      outputPath: job.outputPath,
+      mediaPath: job.mediaFilePath || null,
+      container: job.container,
+      codec: job.codec,
+      quality: job.quality,
+      fps: job.fps,
+      startMs: job.startMs,
+      endMs: job.endMs,
+      frameCount: totalFrames,
+      width: job.width,
+      height: job.height,
+      pixelFormat: 'rgba',
+      flipY: true,
+    })
+    sessionStarted = true
+
+    onAbortFfmpeg = () => {
+      if (sessionStarted && !completed) {
+        void cancelFfmpegVideoExport(job.outputPath).catch(() => undefined)
+      }
+    }
+    signal.addEventListener('abort', onAbortFfmpeg, { once: true })
+    if (signal.aborted) {
+      onAbortFfmpeg()
+      throw makeAbortError()
+    }
+
+    const timeline = new DanmakuTimelineIndex(plainDanmakus)
+    rasterizer = new DanmakuSpriteRasterizer(compositor.maxTextureSize)
+    const projectScale = job.width / Math.max(1, job.screenWidth)
+    const frameDurationMs = 1000 / job.fps
+    const activeBuffer: ActiveDanmakuDrawState[] = []
+    const activeKeys = new Set<string>()
+    const emptySpriteKeys = new Set<string>()
+    const rgbaBuffer = new Uint8Array(job.width * job.height * 4)
+    const gl = compositor.gl
+    gl.pixelStorei(gl.PACK_ALIGNMENT, 4)
+
+    for (let index = 0; index < totalFrames; index += 1) {
+      if (signal.aborted) throw makeAbortError()
+
+      const frameOffsetMs = index * frameDurationMs
+      const projectTimeMs = Math.max(
+        job.startMs,
+        Math.min(job.endMs - 0.001, job.startMs + frameOffsetMs)
+      )
+
+      if (sampleIterator) {
+        const targetVideoSec =
+          videoDurationSec > 0
+            ? Math.max(0, Math.min(projectTimeMs / 1000, videoDurationSec))
+            : Math.max(0, projectTimeMs / 1000)
+
+        while (nextSample !== null && nextSample.timestamp <= targetVideoSec + 1e-4) {
+          currentSample?.close()
+          currentSample = nextSample
+          const iter = await sampleIterator.next()
+          nextSample = iter.done ? null : iter.value
+          if (signal.aborted) throw makeAbortError()
+        }
+      }
+
+      timeline.evaluateAt(projectTimeMs, activeBuffer)
+      activeKeys.clear()
+      for (let i = 0; i < activeBuffer.length; i += 1) {
+        activeKeys.add(activeBuffer[i].entry.spriteKey)
+      }
+      for (let i = 0; i < activeBuffer.length; i += 1) {
+        const entry = activeBuffer[i].entry
+        if (!compositor.hasSprite(entry.spriteKey) && !emptySpriteKeys.has(entry.spriteKey)) {
+          const sprite = rasterizer.rasterize(entry.spriteKey, entry.spriteSpec, projectScale)
+          if (sprite) {
+            compositor.uploadSprite(sprite, activeKeys)
+          } else {
+            emptySpriteKeys.add(entry.spriteKey)
+          }
+        }
+      }
+
+      compositor.renderFrame(currentSample ?? nextSample, activeBuffer)
+      gl.readPixels(0, 0, job.width, job.height, gl.RGBA, gl.UNSIGNED_BYTE, rgbaBuffer)
+
+      if (signal.aborted) throw makeAbortError()
+      try {
+        await writeFfmpegVideoFrame(job.outputPath, rgbaBuffer)
+      } catch (error) {
+        if (signal.aborted) throw makeAbortError()
+        throw error
+      }
+
+      onProgress({
+        completedFrames: index + 1,
+        totalFrames,
+        percent: Math.min(1, (index + 1) / totalFrames),
+        stage: 'rendering',
+      })
+    }
+
+    if (signal.aborted) throw makeAbortError()
+
+    onProgress({
+      completedFrames: totalFrames,
+      totalFrames,
+      percent: 1,
+      stage: 'finalizing',
+      detail: `正在通过 FFmpeg 完成 ${containerLabel} 封装...`,
+    })
+    try {
+      await finishFfmpegVideoExport(job.outputPath)
+    } catch (error) {
+      if (signal.aborted) throw makeAbortError()
+      throw error
+    }
+    completed = true
+    return {
+      status: 'completed',
+      path: job.outputPath,
+      delivery: 'file',
+      totalFrames,
+    }
+  } finally {
+    if (onAbortFfmpeg) {
+      signal.removeEventListener('abort', onAbortFfmpeg)
+    }
+    currentSample?.close()
+    nextSample?.close()
+    try {
+      await sampleIterator?.return?.()
+    } catch {
+      // ignore
+    }
+    try {
+      mediaInput?.dispose()
+    } catch {
+      // ignore
+    }
+    rasterizer?.dispose()
+    compositor.dispose()
+    canvas.width = 0
+    canvas.height = 0
+    if (sessionStarted && !completed) {
+      await cancelFfmpegVideoExport(job.outputPath).catch(() => undefined)
+    }
+  }
 }

@@ -18,23 +18,54 @@ use crate::{
     video_export::{decode_hex_utf8, header_str, parse_json_byte_array, VideoExportRuntime},
 };
 
-fn normalize_video_export_default_filename(default_file_name: Option<&str>) -> String {
+pub(crate) const SUPPORTED_VIDEO_CONTAINERS: [&str; 4] = ["mp4", "webm", "mkv", "mov"];
+
+pub(crate) fn normalize_video_container(value: Option<&str>) -> &'static str {
+    match value
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("webm") => "webm",
+        Some("mkv") => "mkv",
+        Some("mov") => "mov",
+        _ => "mp4",
+    }
+}
+
+fn strip_supported_video_extension(name: &str) -> &str {
+    for ext in SUPPORTED_VIDEO_CONTAINERS {
+        let suffix_len = ext.len() + 1;
+        if name.len() >= suffix_len {
+            let split = name.len() - suffix_len;
+            if name.is_char_boundary(split)
+                && name.as_bytes()[split] == b'.'
+                && name[split + 1..].eq_ignore_ascii_case(ext)
+            {
+                return &name[..split];
+            }
+        }
+    }
+    name
+}
+
+fn normalize_video_export_default_filename(
+    default_file_name: Option<&str>,
+    container: Option<&str>,
+) -> String {
+    let ext = normalize_video_container(container);
+    let fallback = format!("m7-export.{ext}");
     let Some(raw) = default_file_name else {
-        return "m7-export.mp4".to_string();
+        return fallback;
     };
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return "m7-export.mp4".to_string();
+        return fallback;
     }
-    let stem = match trimmed.as_bytes() {
-        bytes if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".mp4") => {
-            &trimmed[..trimmed.len() - 4]
-        }
-        _ => trimmed,
-    };
+    let stem = strip_supported_video_extension(trimmed);
     match sanitize_file_name_core(stem) {
-        Some(clean_stem) => format!("{clean_stem}.mp4"),
-        None => "m7-export.mp4".to_string(),
+        Some(clean_stem) => format!("{clean_stem}.{ext}"),
+        None => fallback,
     }
 }
 
@@ -42,13 +73,15 @@ fn normalize_video_export_default_filename(default_file_name: Option<&str>) -> S
 pub(crate) async fn choose_video_export_path(
     app: AppHandle,
     default_file_name: Option<String>,
+    container: Option<String>,
 ) -> Result<Option<String>, String> {
+    let resolved_container = normalize_video_container(container.as_deref());
     let resolved_default_name =
-        normalize_video_export_default_filename(default_file_name.as_deref());
+        normalize_video_export_default_filename(default_file_name.as_deref(), Some(resolved_container));
 
     let selected = run_platform_dialog(
         &app,
-        move || save_video_file_dialog(&resolved_default_name),
+        move || save_video_file_dialog(&resolved_default_name, resolved_container),
         "视频保存对话框",
     )
     .await?;
@@ -78,13 +111,37 @@ pub(crate) fn validate_video_export_path(path: &str) -> Result<PathBuf, String> 
     {
         return Err("视频导出文件名不能使用系统保留设备名".to_string());
     }
-    if path_buf
+    let ext = path_buf
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase());
+    if !ext
+        .as_deref()
+        .is_some_and(|value| SUPPORTED_VIDEO_CONTAINERS.contains(&value))
+    {
+        return Err("视频导出文件必须使用 .mp4、.webm、.mkv 或 .mov 扩展名".to_string());
+    }
+    Ok(path_buf)
+}
+
+pub(crate) fn validate_video_export_path_for_container(
+    path: &str,
+    container: &str,
+) -> Result<PathBuf, String> {
+    let path_buf = validate_video_export_path(path)?;
+    let expected = container.trim().to_ascii_lowercase();
+    if !SUPPORTED_VIDEO_CONTAINERS.contains(&expected.as_str()) {
+        return Err(format!("不支持的视频封装格式: {container}"));
+    }
+    let actual = path_buf
         .extension()
         .and_then(|value| value.to_str())
         .map(|value| value.to_ascii_lowercase())
-        != Some("mp4".to_string())
-    {
-        return Err("视频导出文件必须使用 .mp4 扩展名".to_string());
+        .unwrap_or_default();
+    if actual != expected {
+        return Err(format!(
+            "导出文件扩展名 (.{actual}) 与所选封装格式 (.{expected}) 不一致"
+        ));
     }
     Ok(path_buf)
 }
@@ -113,7 +170,13 @@ pub(crate) fn prepare_video_export_path_inner(path: &str) -> Result<PathBuf, Str
 }
 
 #[tauri::command]
-pub(crate) fn prepare_video_export_path(path: String) -> Result<String, String> {
+pub(crate) fn prepare_video_export_path(
+    path: String,
+    container: Option<String>,
+) -> Result<String, String> {
+    if let Some(container_name) = container.as_deref() {
+        validate_video_export_path_for_container(&path, container_name)?;
+    }
     let prepared = prepare_video_export_path_inner(&path)?;
     Ok(prepared.to_string_lossy().to_string())
 }
@@ -350,7 +413,20 @@ mod tests {
                 .is_err()
         );
 
-        let wrong_ext = root.join("output.mov");
+        let valid_mov = root.join("output.mov");
+        assert!(prepare_video_export_path_inner(&valid_mov.to_string_lossy()).is_ok());
+        let valid_webm = root.join("output.webm");
+        assert!(prepare_video_export_path_inner(&valid_webm.to_string_lossy()).is_ok());
+        let valid_mkv = root.join("output.mkv");
+        assert!(prepare_video_export_path_inner(&valid_mkv.to_string_lossy()).is_ok());
+        assert!(
+            validate_video_export_path_for_container(&valid_mov.to_string_lossy(), "mp4").is_err()
+        );
+        assert!(
+            validate_video_export_path_for_container(&valid_mov.to_string_lossy(), "mov").is_ok()
+        );
+
+        let wrong_ext = root.join("output.avi");
         assert!(prepare_video_export_path_inner(&wrong_ext.to_string_lossy()).is_err());
 
         let reserved = root.join("CON.mp4");
@@ -366,31 +442,35 @@ mod tests {
     #[test]
     fn normalize_video_export_default_filename_handles_project_names_and_fallbacks() {
         assert_eq!(
-            normalize_video_export_default_filename(None),
+            normalize_video_export_default_filename(None, None),
             "m7-export.mp4"
         );
         assert_eq!(
-            normalize_video_export_default_filename(Some("   ")),
-            "m7-export.mp4"
+            normalize_video_export_default_filename(Some("   "), Some("webm")),
+            "m7-export.webm"
         );
         assert_eq!(
-            normalize_video_export_default_filename(Some("我的工程")),
-            "我的工程.mp4"
+            normalize_video_export_default_filename(Some("我的工程"), Some("mkv")),
+            "我的工程.mkv"
         );
         assert_eq!(
-            normalize_video_export_default_filename(Some("demo.MP4")),
+            normalize_video_export_default_filename(Some("demo.MP4"), Some("mov")),
+            "demo.mov"
+        );
+        assert_eq!(
+            normalize_video_export_default_filename(Some("demo.WEBM"), Some("mp4")),
             "demo.mp4"
         );
         assert_eq!(
-            normalize_video_export_default_filename(Some("bad:name/v1")),
+            normalize_video_export_default_filename(Some("bad:name/v1"), None),
             "bad_name_v1.mp4"
         );
         assert_eq!(
-            normalize_video_export_default_filename(Some("...mp4")),
+            normalize_video_export_default_filename(Some("...mp4"), None),
             "m7-export.mp4"
         );
         assert_eq!(
-            normalize_video_export_default_filename(Some("CON.mp4")),
+            normalize_video_export_default_filename(Some("CON.mp4"), None),
             "_CON.mp4"
         );
     }

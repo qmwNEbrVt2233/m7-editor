@@ -2,9 +2,9 @@ import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { DanmakuItem } from '@/core/danmaku/danmaku'
 import {
   cancelVideoExportFile,
-  canUseFfmpegVideoEncoder,
   cancelFfmpegVideoExport,
   captureWebviewSnapshot,
+  checkFfmpegVideoEncoder,
   chooseVideoExportPath,
   createVideoExportRenderWindow,
   finishVideoExportRenderWindow,
@@ -18,8 +18,24 @@ import {
   writeVideoExportChunk
 } from '@/platform/tauriBackend'
 import { clonePlainDanmakus } from '../render/danmakuRenderer'
-import { isValidExportQuality, resolveDirectVideoEncodingTarget, type ExportQuality } from './quality'
-import { tryRunDirectVideoExport } from './directExportHost'
+import {
+  getDefaultCodecForContainer,
+  getExportContainerShortLabel,
+  getExportVideoCodecLabel,
+  inferExportContainerFromPath,
+  isCodecCompatibleWithContainer,
+  isValidExportContainer,
+  isValidExportEncoderMode,
+  isValidExportQuality,
+  isValidExportVideoCodec,
+  resolveDirectVideoEncodingTarget,
+  type ExportContainer,
+  type ExportEncoderMode,
+  type ExportQuality,
+  type ExportVideoCodec,
+  type ResolvedVideoEncoder
+} from './quality'
+import { tryRunDirectFfmpegVideoExport, tryRunDirectVideoExport } from './directExportHost'
 import type { ExportOutputDelivery } from './outputSink'
 import {
   chooseBrowserExportOutputSink,
@@ -65,6 +81,9 @@ export type ExportJob = {
   endMs: number
   fps: number
   quality: ExportQuality
+  container?: ExportContainer
+  codec?: ExportVideoCodec
+  encoderMode?: ExportEncoderMode
   width: number
   height: number
   screenWidth: number
@@ -104,7 +123,13 @@ const FRAME_CAPTURE_FINISHED_TIMEOUT_MS = 35_000
 type RenderEventPayload = { jobId: string }
 type RenderProgressPayload = RenderEventPayload & { progress: ExportProgress }
 type RenderFinishedPayload = RenderEventPayload & {
-  result?: { canceledByUser: boolean; path?: string; encoder?: 'ffmpeg'; totalFrames?: number; frame?: CapturedVideoFrame }
+  result?: {
+    canceledByUser: boolean
+    path?: string
+    encoder?: ResolvedVideoEncoder
+    totalFrames?: number
+    frame?: CapturedVideoFrame
+  }
   error?: string
 }
 
@@ -116,8 +141,49 @@ export type ExportProgress = {
   detail?: string
 }
 
-async function runFfmpegFallback(
+type ResolvedExportEncodingOptions = {
+  container: ExportContainer
+  codec: ExportVideoCodec
+  encoderMode: ExportEncoderMode
+}
+
+function resolveJobEncodingOptions(job: ExportJob): ResolvedExportEncodingOptions {
+  const inferredFromPath = job.outputPath ? inferExportContainerFromPath(job.outputPath) : null
+  const container: ExportContainer = job.container !== undefined
+    ? job.container
+    : (inferredFromPath ?? 'mp4')
+  if (!isValidExportContainer(container)) {
+    throw new Error(`不支持的视频封装格式: ${String(job.container)}`)
+  }
+  if (job.outputPath && inferredFromPath !== container) {
+    throw new Error(
+      `导出文件扩展名与所选封装格式 (${getExportContainerShortLabel(container)}) 不一致，请使用 .${container} 扩展名`
+    )
+  }
+
+  const codec: ExportVideoCodec = job.codec !== undefined
+    ? job.codec
+    : getDefaultCodecForContainer(container)
+  if (!isValidExportVideoCodec(codec)) {
+    throw new Error(`不支持的视频编码格式: ${String(job.codec)}`)
+  }
+  if (!isCodecCompatibleWithContainer(container, codec)) {
+    throw new Error(
+      `封装格式 ${getExportContainerShortLabel(container)} 不支持视频编码 ${getExportVideoCodecLabel(codec)}`
+    )
+  }
+
+  const encoderMode: ExportEncoderMode = job.encoderMode !== undefined ? job.encoderMode : 'auto'
+  if (!isValidExportEncoderMode(encoderMode)) {
+    throw new Error(`不支持的编码器选项: ${String(job.encoderMode)}`)
+  }
+
+  return { container, codec, encoderMode }
+}
+
+async function runFfmpegExport(
   job: ExportJob,
+  encoding: ResolvedExportEncodingOptions,
   stage: ExportRenderStage,
   signal: AbortSignal,
   onProgress: (progress: ExportProgress) => void,
@@ -126,6 +192,7 @@ async function runFfmpegFallback(
 ) {
   let sessionStarted = false
   let completed = false
+  let onAbortFfmpeg: (() => void) | null = null
   const snapshotDanmakus = clonePlainDanmakus(job.danmakus)
   let frameCanvas: OffscreenCanvas | HTMLCanvasElement
   if (typeof OffscreenCanvas !== 'undefined') {
@@ -146,6 +213,8 @@ async function runFfmpegFallback(
     await startFfmpegVideoExport({
       outputPath: path,
       mediaPath: job.mediaFilePath || null,
+      container: encoding.container,
+      codec: encoding.codec,
       quality: job.quality,
       fps: job.fps,
       startMs: job.startMs,
@@ -153,9 +222,21 @@ async function runFfmpegFallback(
       frameCount: totalFrames,
       width: job.width,
       height: job.height,
-      pixelFormat: 'rgba'
+      pixelFormat: 'rgba',
+      flipY: false
     })
     sessionStarted = true
+
+    onAbortFfmpeg = () => {
+      if (sessionStarted && !completed) {
+        void cancelFfmpegVideoExport(path).catch(() => undefined)
+      }
+    }
+    signal.addEventListener('abort', onAbortFfmpeg, { once: true })
+    if (signal.aborted) {
+      onAbortFfmpeg()
+      throw makeAbortError()
+    }
 
     for (let index = 0; index < totalFrames; index += 1) {
       if (signal.aborted) throw makeAbortError()
@@ -179,7 +260,12 @@ async function runFfmpegFallback(
         imageData.data.byteLength
       )
       if (signal.aborted) throw makeAbortError()
-      await writeFfmpegVideoFrame(path, rgba)
+      try {
+        await writeFfmpegVideoFrame(path, rgba)
+      } catch (error) {
+        if (signal.aborted) throw makeAbortError()
+        throw error
+      }
 
       onProgress({
         completedFrames: index + 1,
@@ -189,11 +275,25 @@ async function runFfmpegFallback(
       })
     }
 
-    onProgress({ completedFrames: totalFrames, totalFrames, percent: 1, stage: 'finalizing' })
-    await finishFfmpegVideoExport(path)
+    onProgress({
+      completedFrames: totalFrames,
+      totalFrames,
+      percent: 1,
+      stage: 'finalizing',
+      detail: `正在通过 FFmpeg 完成 ${getExportContainerShortLabel(encoding.container)} 封装...`
+    })
+    try {
+      await finishFfmpegVideoExport(path)
+    } catch (error) {
+      if (signal.aborted) throw makeAbortError()
+      throw error
+    }
     completed = true
     return { canceledByUser: false, path, totalFrames, encoder: 'ffmpeg' as const }
   } finally {
+    if (onAbortFfmpeg) {
+      signal.removeEventListener('abort', onAbortFfmpeg)
+    }
     frameCanvas.width = 0
     frameCanvas.height = 0
     await stage.endRenderSession().catch(() => undefined)
@@ -658,9 +758,90 @@ function validateExportJob(job: ExportJob): number {
   return totalFrames
 }
 
-async function checkH264EncodeAvailable(job: Pick<ExportJob, 'width' | 'height' | 'fps' | 'quality'>) {
-  const target = await resolveDirectVideoEncodingTarget(job.width, job.height, job.fps, job.quality)
+async function checkWebCodecsEncodeAvailable(
+  job: Pick<ExportJob, 'width' | 'height' | 'fps' | 'quality'>,
+  codec: ExportVideoCodec
+) {
+  if (typeof Worker === 'undefined' || typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
+    return false
+  }
+  const target = await resolveDirectVideoEncodingTarget(job.width, job.height, job.fps, job.quality, codec)
   return target !== null
+}
+
+async function resolveEffectiveVideoEncoder(
+  job: ExportJob,
+  encoding: ResolvedExportEncodingOptions
+): Promise<ResolvedVideoEncoder> {
+  const codecLabel = getExportVideoCodecLabel(encoding.codec)
+  const native = isTauriRuntime()
+
+  if (!native) {
+    if (encoding.encoderMode === 'ffmpeg') {
+      throw new Error('网页版不支持 FFmpeg 编码，请切换为 WebCodecs 或自动模式，或改用桌面端。')
+    }
+    if (typeof Worker === 'undefined' || typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
+      throw new Error('当前浏览器不支持 WebCodecs 离线视频编码，请使用最新版 Chrome、Edge 或 Safari。')
+    }
+    if (encoding.codec === 'prores') {
+      throw new Error('网页版仅支持 WebCodecs，不支持 Apple ProRes 编码；请更换编码格式或改用桌面端 FFmpeg。')
+    }
+    const supported = await checkWebCodecsEncodeAvailable(job, encoding.codec)
+    if (!supported) {
+      throw new Error(
+        `当前浏览器或设备不支持使用 WebCodecs 导出 ${codecLabel}（${job.width}×${job.height} @ ${job.fps}fps），请尝试更换编码格式、降低分辨率/帧率或改用桌面端。`
+      )
+    }
+    return 'webcodecs'
+  }
+
+  if (encoding.encoderMode === 'webcodecs') {
+    const supported = await checkWebCodecsEncodeAvailable(job, encoding.codec)
+    if (!supported) {
+      throw new Error(
+        `当前环境不支持使用 WebCodecs 导出 ${codecLabel}（${job.width}×${job.height} @ ${job.fps}fps），请将编码器切换为 FFmpeg 或自动模式，或更换编码格式。`
+      )
+    }
+    return 'webcodecs'
+  }
+
+  if (encoding.encoderMode === 'ffmpeg') {
+    if (job.mediaUrl && !job.mediaFilePath) {
+      throw new Error('FFmpeg 导出需要本地源视频路径，请从本地文件重新导入视频后再导出。')
+    }
+    const check = await checkFfmpegVideoEncoder({
+      container: encoding.container,
+      codec: encoding.codec,
+      hasAudio: Boolean(job.mediaUrl)
+    })
+    if (!check.available) {
+      throw new Error(check.reason || `当前 FFmpeg 不支持导出 ${codecLabel}。`)
+    }
+    return 'ffmpeg'
+  }
+
+  // Auto mode: prefer WebCodecs, fall back to FFmpeg when WebCodecs cannot encode this configuration.
+  const webCodecsAvailable = await checkWebCodecsEncodeAvailable(job, encoding.codec)
+  if (webCodecsAvailable) {
+    return 'webcodecs'
+  }
+
+  if (job.mediaUrl && !job.mediaFilePath) {
+    throw new Error(
+      `当前 WebView 不支持 WebCodecs 导出 ${codecLabel}，且回退 FFmpeg 需要本地源视频路径，请从本地文件重新导入视频后再导出。`
+    )
+  }
+  const ffmpegCheck = await checkFfmpegVideoEncoder({
+    container: encoding.container,
+    codec: encoding.codec,
+    hasAudio: Boolean(job.mediaUrl)
+  })
+  if (!ffmpegCheck.available) {
+    throw new Error(
+      `当前 WebView 不支持 WebCodecs 导出 ${codecLabel}，且 FFmpeg 不可用：${ffmpegCheck.reason || '未找到可用编码器'}`
+    )
+  }
+  return 'ffmpeg'
 }
 
 export async function runVideoExport(
@@ -674,24 +855,19 @@ export async function runVideoExport(
   }
 
   const totalFrames = validateExportJob(job)
+  const encoding = resolveJobEncodingOptions(job)
   onProgress({ completedFrames: 0, totalFrames, percent: 0, stage: 'preparing' })
-  const h264Available = await checkH264EncodeAvailable(job)
+  const resolvedEncoder = await resolveEffectiveVideoEncoder(job, encoding)
 
-  const suggestedFilename = job.defaultOutputFilename || formatDefaultVideoExportFilename()
+  const suggestedFilename = job.defaultOutputFilename || formatDefaultVideoExportFilename(encoding.container)
 
-  if (!h264Available) {
-    if (job.mediaUrl && !job.mediaFilePath) {
-      throw new Error('此 WebView 不支持 H.264 编码，且 FFmpeg 后备导出需要本地源视频路径。')
-    }
-    if (!await canUseFfmpegVideoEncoder()) {
-      throw new Error('此 WebView 不支持 H.264 编码，也没有可用的 FFmpeg 后备程序。')
-    }
-    const fallbackPath = job.outputPath ?? await chooseVideoExportPath(suggestedFilename)
-    if (!fallbackPath) return { canceledByUser: true }
-    return runFfmpegFallback(job, stage, signal, onProgress, fallbackPath, totalFrames)
+  if (resolvedEncoder === 'ffmpeg') {
+    const ffmpegPath = job.outputPath ?? await chooseVideoExportPath(suggestedFilename, encoding.container)
+    if (!ffmpegPath) return { canceledByUser: true }
+    return runFfmpegExport(job, encoding, stage, signal, onProgress, ffmpegPath, totalFrames)
   }
 
-  const path = job.outputPath ?? await chooseVideoExportPath(suggestedFilename)
+  const path = job.outputPath ?? await chooseVideoExportPath(suggestedFilename, encoding.container)
   if (!path) return { canceledByUser: true }
   if (signal.aborted) throw makeAbortError()
 
@@ -803,6 +979,8 @@ export async function runVideoExport(
       mediaUrl: job.mediaUrl,
       width: job.width,
       height: job.height,
+      container: encoding.container,
+      codec: encoding.codec,
       quality: job.quality,
       fps: job.fps,
       startMs: job.startMs,
@@ -878,7 +1056,7 @@ export async function runVideoExport(
     await Promise.all(pendingWrites)
     await finishVideoExportFile(path, fileSize)
     completed = true
-    return { canceledByUser: false, path, totalFrames }
+    return { canceledByUser: false, path, totalFrames, encoder: 'webcodecs' as const }
   } catch (error) {
     worker.postMessage({ type: 'cancel' })
     await Promise.allSettled(pendingFrames.map((item) => item.completion))
@@ -918,31 +1096,26 @@ export async function runVideoExportInRenderWindow(
 ) {
   const jobSnapshot = { ...job, danmakus: clonePlainDanmakus(job.danmakus) }
   validateExportJob(jobSnapshot)
+  const encoding = resolveJobEncodingOptions(jobSnapshot)
   const useWebgl = jobSnapshot.useWebgl !== false
 
-  const suggestedFilename = jobSnapshot.defaultOutputFilename || formatDefaultVideoExportFilename()
+  const suggestedFilename = jobSnapshot.defaultOutputFilename || formatDefaultVideoExportFilename(encoding.container)
 
   if (!isTauriRuntime()) {
     if (!useWebgl) {
       throw new Error('网页版不支持独立渲染窗口模式，请开启 WebGL 渲染后重试')
     }
-    if (typeof Worker === 'undefined' || typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
-      throw new Error('当前浏览器不支持 WebCodecs 离线视频编码，请使用最新版 Chrome、Edge 或 Safari。')
-    }
-    const h264Available = await checkH264EncodeAvailable(jobSnapshot)
-    if (!h264Available) {
-      throw new Error('当前浏览器或设备不支持所需的 H.264 / HEVC 视频编码配置，请尝试降低分辨率/帧率或改用桌面端。')
-    }
+    await resolveEffectiveVideoEncoder(jobSnapshot, encoding)
     if (signal.aborted) throw makeAbortError()
 
     const outputSink = jobSnapshot.outputPath
-      ? createBlobDownloadOutputSink(jobSnapshot.outputPath)
-      : await chooseBrowserExportOutputSink(suggestedFilename)
+      ? createBlobDownloadOutputSink(jobSnapshot.outputPath, encoding.container)
+      : await chooseBrowserExportOutputSink(suggestedFilename, encoding.container)
     if (!outputSink) return { canceledByUser: true as const }
     if (signal.aborted) throw makeAbortError()
 
     const directResult = await tryRunDirectVideoExport(
-      { ...jobSnapshot, outputSink },
+      { ...jobSnapshot, container: encoding.container, codec: encoding.codec, outputSink },
       signal,
       onProgress
     )
@@ -951,6 +1124,7 @@ export async function runVideoExportInRenderWindow(
         canceledByUser: false as const,
         path: directResult.path,
         delivery: directResult.delivery,
+        encoder: 'webcodecs' as const,
         totalFrames: directResult.totalFrames
       }
     }
@@ -962,15 +1136,50 @@ export async function runVideoExportInRenderWindow(
     throw new Error('独立渲染窗口需要本地媒体文件路径，请从本地文件重新导入视频后再导出。')
   }
 
-  const outputPath = jobSnapshot.outputPath ?? await chooseVideoExportPath(suggestedFilename)
+  const resolvedEncoder = await resolveEffectiveVideoEncoder(jobSnapshot, encoding)
+  if (signal.aborted) throw makeAbortError()
+
+  const outputPath = jobSnapshot.outputPath ?? await chooseVideoExportPath(suggestedFilename, encoding.container)
   if (!outputPath) return { canceledByUser: true as const }
   if (signal.aborted) throw makeAbortError()
 
+  const inferredSelected = inferExportContainerFromPath(outputPath)
+  if (inferredSelected !== encoding.container) {
+    throw new Error(
+      `保存路径扩展名与所选封装格式 (${getExportContainerShortLabel(encoding.container)}) 不一致，请使用 .${encoding.container} 扩展名。`
+    )
+  }
+
   if (useWebgl) {
-    const h264Available = await checkH264EncodeAvailable(jobSnapshot)
-    if (h264Available) {
+    if (resolvedEncoder === 'ffmpeg') {
+      const directFfmpegResult = await tryRunDirectFfmpegVideoExport(
+        {
+          ...jobSnapshot,
+          container: encoding.container,
+          codec: encoding.codec,
+          outputPath
+        },
+        signal,
+        onProgress
+      )
+      if (directFfmpegResult.status === 'completed') {
+        return {
+          canceledByUser: false as const,
+          path: directFfmpegResult.path,
+          delivery: directFfmpegResult.delivery,
+          encoder: 'ffmpeg' as const,
+          totalFrames: directFfmpegResult.totalFrames
+        }
+      }
+      if (signal.aborted) throw makeAbortError()
+    } else {
       const directResult = await tryRunDirectVideoExport(
-        { ...jobSnapshot, outputPath },
+        {
+          ...jobSnapshot,
+          container: encoding.container,
+          codec: encoding.codec,
+          outputPath
+        },
         signal,
         onProgress
       )
@@ -979,6 +1188,7 @@ export async function runVideoExportInRenderWindow(
           canceledByUser: false as const,
           path: directResult.path,
           delivery: directResult.delivery,
+          encoder: 'webcodecs' as const,
           totalFrames: directResult.totalFrames
         }
       }
@@ -991,7 +1201,13 @@ export async function runVideoExportInRenderWindow(
   }
 
   const jobId = crypto.randomUUID()
-  const renderJob = { ...jobSnapshot, outputPath }
+  const renderJob: ExportJob = {
+    ...jobSnapshot,
+    container: encoding.container,
+    codec: encoding.codec,
+    encoderMode: resolvedEncoder,
+    outputPath
+  }
   let resolveReady!: () => void
   let resolveFinished!: (payload: RenderFinishedPayload) => void
   const ready = new Promise<void>((resolve) => { resolveReady = resolve })

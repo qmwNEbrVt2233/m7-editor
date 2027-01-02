@@ -1,5 +1,10 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { ExportQuality } from '@/core/videoExport/quality'
+import type {
+  ExportContainer,
+  ExportEncoderMode,
+  ExportQuality,
+  ExportVideoCodec
+} from '@/core/videoExport/quality'
 import type { AutoSaveIntervalOption } from '@/storage/autoSaveStorage'
 
 type TauriInternals = {
@@ -62,8 +67,19 @@ export type GlobalSettings = {
   selectedDanmakuTemplateName?: string | null
   replaceDefaultDanmakuWithTemplate?: boolean
   useWebglVideoExport?: boolean
+  videoExportEncoder?: ExportEncoderMode
+  videoExportContainer?: ExportContainer
+  videoExportCodec?: ExportVideoCodec
   previewRenderer?: PreviewRendererMode
   autoSaveInterval?: AutoSaveIntervalOption
+}
+
+export type FfmpegEncoderCheckResult = {
+  available: boolean
+  ffmpegFound: boolean
+  videoEncoder: string | null
+  audioEncoder: string | null
+  reason: string | null
 }
 
 export type FolderProjectPayload = {
@@ -126,12 +142,24 @@ export async function captureWebviewSnapshot(): Promise<Uint8Array> {
   throw new Error('Tauri 截图桥接返回了无效数据')
 }
 
-export async function chooseVideoExportPath(defaultFileName?: string): Promise<string | null> {
-  return invokeTauri<string | null>('choose_video_export_path', { defaultFileName })
+export async function chooseVideoExportPath(
+  defaultFileName?: string,
+  container?: ExportContainer
+): Promise<string | null> {
+  return invokeTauri<string | null>('choose_video_export_path', {
+    defaultFileName,
+    container: container ?? null
+  })
 }
 
-export async function prepareVideoExportPath(path: string): Promise<string> {
-  return invokeTauri<string>('prepare_video_export_path', { path })
+export async function prepareVideoExportPath(
+  path: string,
+  container?: ExportContainer
+): Promise<string> {
+  return invokeTauri<string>('prepare_video_export_path', {
+    path,
+    container: container ?? null
+  })
 }
 
 export async function createVideoExportRenderWindow(jobId: string, job: unknown): Promise<void> {
@@ -194,13 +222,35 @@ export async function cancelVideoExportFile(path: string): Promise<void> {
   await invokeTauri<void>('cancel_video_export_file', { path })
 }
 
-export async function canUseFfmpegVideoEncoder(): Promise<boolean> {
-  return invokeTauri<boolean>('can_use_ffmpeg_video_encoder')
+export async function checkFfmpegVideoEncoder(options: {
+  container?: ExportContainer
+  codec?: ExportVideoCodec
+  hasAudio?: boolean
+} = {}): Promise<FfmpegEncoderCheckResult> {
+  return invokeTauri<FfmpegEncoderCheckResult>('check_ffmpeg_video_encoder', {
+    container: options.container ?? null,
+    codec: options.codec ?? null,
+    hasAudio: options.hasAudio ?? false
+  })
+}
+
+export async function canUseFfmpegVideoEncoder(options: {
+  container?: ExportContainer
+  codec?: ExportVideoCodec
+  hasAudio?: boolean
+} = {}): Promise<boolean> {
+  return invokeTauri<boolean>('can_use_ffmpeg_video_encoder', {
+    container: options.container ?? null,
+    codec: options.codec ?? null,
+    hasAudio: options.hasAudio ?? false
+  })
 }
 
 export async function startFfmpegVideoExport(options: {
   outputPath: string
   mediaPath: string | null
+  container?: ExportContainer
+  codec?: ExportVideoCodec
   quality: ExportQuality
   fps: number
   startMs: number
@@ -209,6 +259,7 @@ export async function startFfmpegVideoExport(options: {
   width: number
   height: number
   pixelFormat?: 'png' | 'rgba'
+  flipY?: boolean
 }): Promise<void> {
   await invokeTauri<void>('start_ffmpeg_video_export', options)
 }

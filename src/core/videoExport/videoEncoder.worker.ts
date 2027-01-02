@@ -4,12 +4,16 @@ import {
   EncodedPacket,
   EncodedVideoPacketSource,
   Input,
+  MkvOutputFormat,
+  MovOutputFormat,
   Mp4OutputFormat,
   Output,
   StreamTarget,
   UrlSource,
   VideoSample,
-  VideoSampleSource
+  VideoSampleSource,
+  WebMOutputFormat,
+  type OutputFormat
 } from 'mediabunny'
 import type { DanmakuSpriteSpec } from '../render/danmakuRenderer'
 import {
@@ -18,11 +22,19 @@ import {
   type DirectExportStartPayload
 } from './directExportSession'
 import {
-  computeNearLosslessBitrate,
-  createVideoExportQuality,
+  findSupportedWebKitEncoderConfig,
+  getDefaultCodecForContainer,
+  getExportContainerShortLabel,
+  getExportVideoCodecLabel,
+  isCodecCompatibleWithContainer,
+  isValidExportContainer,
   isValidExportQuality,
+  isValidExportVideoCodec,
+  isWebKitBrowserRuntime,
   resolveDirectVideoEncodingTarget,
-  type ExportQuality
+  type ExportContainer,
+  type ExportQuality,
+  type ExportVideoCodec
 } from './quality'
 import { createCoalescedChunkWritable } from './streamTargetWriter'
 
@@ -31,6 +43,8 @@ type StartMessage = {
   mediaUrl: string
   width: number
   height: number
+  container?: ExportContainer
+  codec?: ExportVideoCodec
   quality: ExportQuality
   fps: number
   startMs: number
@@ -39,6 +53,8 @@ type StartMessage = {
 
 type StartDirectMessage = DirectExportStartPayload & {
   type: 'start-direct'
+  container?: ExportContainer
+  codec?: ExportVideoCodec
   quality: ExportQuality
 }
 
@@ -85,6 +101,7 @@ let cancelPromise: Promise<void> | null = null
 let webKitRuntime = false
 let targetWidth = 0
 let targetHeight = 0
+let activeContainerLabel = 'MP4'
 
 let nextSpriteRequestId = 1
 const pendingSpriteRequests = new Map<
@@ -147,31 +164,22 @@ function emitCoalescedChunk(position: number, data: Uint8Array<ArrayBuffer>) {
   workerScope.postMessage({ type: 'chunk', position, data: data.buffer }, [data.buffer])
 }
 
-function isWebKitRuntime() {
-  if (typeof navigator === 'undefined') return false
-  const userAgent = navigator.userAgent
-  return /AppleWebKit/i.test(userAgent) && !/(Chrome|Chromium|CriOS|Edg|OPR)/i.test(userAgent)
-}
-
-function getWebKitBitrate(quality: ExportQuality, width: number, height: number, fps: number) {
-  if (quality === 'near-lossless') {
-    return computeNearLosslessBitrate(width, height, fps)
+function createOutputFormat(container: ExportContainer): OutputFormat {
+  switch (container) {
+    case 'mov':
+      return new MovOutputFormat({ fastStart: false })
+    case 'mkv':
+      return new MkvOutputFormat()
+    case 'webm':
+      return new WebMOutputFormat()
+    case 'mp4':
+    default:
+      return new Mp4OutputFormat({ fastStart: false })
   }
-
-  const safeWidth = Number.isFinite(width) && width > 0 ? width : 1920
-  const safeHeight = Number.isFinite(height) && height > 0 ? height : 1080
-  const qualityScaleMap: Record<'low' | 'high' | 'very-high', number> = {
-    low: 0.25,
-    high: 0.75,
-    'very-high': 1
-  }
-  const qualityScale = qualityScaleMap[quality] ?? 0.75
-  const factor = 0.3 * Math.exp(2.5538 * qualityScale)
-  const baseBitrate = 3_000_000 * Math.pow((safeWidth * safeHeight) / (1920 * 1080), 0.95)
-  return Math.max(100_000, Math.ceil(baseBitrate * factor / 1000) * 1000)
 }
 
 async function createWebKitEncoder(configParams: {
+  codec: ExportVideoCodec
   quality: ExportQuality
   width: number
   height: number
@@ -181,44 +189,10 @@ async function createWebKitEncoder(configParams: {
     throw new Error('macOS WebView 不支持 WebCodecs 视频编码')
   }
 
-  const bitrate = getWebKitBitrate(configParams.quality, configParams.width, configParams.height, configParams.fps)
-  const baseCodecs = configParams.width > 4096 || configParams.height > 4096
-    ? ['avc1.64003c', 'avc1.64003e', 'avc1.4d003c', 'avc1.640034', 'avc1.640033', 'avc1.4d0033', 'avc1.420033']
-    : ['avc1.640033', 'avc1.4d0033', 'avc1.420033']
-  const configs: VideoEncoderConfig[] = [
-    ...baseCodecs.map((codec) => ({
-      codec,
-      width: configParams.width,
-      height: configParams.height,
-      bitrate,
-      framerate: configParams.fps,
-      hardwareAcceleration: 'prefer-hardware' as const,
-      alpha: 'discard' as const
-    })),
-    ...baseCodecs.map((codec) => ({
-      codec,
-      width: configParams.width,
-      height: configParams.height,
-      bitrate,
-      framerate: configParams.fps,
-      alpha: 'discard' as const
-    }))
-  ]
-
-  let config: VideoEncoderConfig | null = null
-  for (const candidate of configs) {
-    try {
-      const support = await VideoEncoder.isConfigSupported(candidate)
-      if (support.supported && support.config) {
-        config = support.config
-        break
-      }
-    } catch {
-      // Try the next AVC profile/level. WebKit versions differ in which AVC
-      // profile string they accept even when they all encode H.264.
-    }
+  const config = await findSupportedWebKitEncoderConfig(configParams)
+  if (!config) {
+    throw new Error(`当前 WebKit 环境无法配置 ${getExportVideoCodecLabel(configParams.codec)} 编码器`)
   }
-  if (!config) throw new Error('macOS WebView 无法配置 H.264 编码器')
 
   const encoder = new VideoEncoder({
     output: (chunk, metadata) => {
@@ -252,12 +226,25 @@ async function initializeMuxerSession(config: {
   mediaUrl: string
   width: number
   height: number
+  container?: ExportContainer
+  codec?: ExportVideoCodec
   quality: ExportQuality
   fps: number
   startMs: number
   endMs: number
   readyMessageType: 'ready' | 'direct-ready'
 }) {
+  const container: ExportContainer = config.container ?? 'mp4'
+  if (!isValidExportContainer(container)) {
+    throw new Error(`不支持的视频封装格式: ${String(config.container)}`)
+  }
+  const codec: ExportVideoCodec = config.codec ?? getDefaultCodecForContainer(container)
+  if (!isValidExportVideoCodec(codec) || !isCodecCompatibleWithContainer(container, codec)) {
+    throw new Error(
+      `封装格式 ${getExportContainerShortLabel(container)} 不支持视频编码 ${getExportVideoCodecLabel(codec)}`
+    )
+  }
+
   if (
     !Number.isInteger(config.width) ||
     !Number.isInteger(config.height) ||
@@ -282,12 +269,13 @@ async function initializeMuxerSession(config: {
   isCanceled = false
   isFinishing = false
   cancelPromise = null
-  webKitRuntime = isWebKitRuntime()
+  webKitRuntime = isWebKitBrowserRuntime()
   webKitPacketQueue = Promise.resolve()
   webKitEncoderError = null
   webKitFrameRate = config.fps
   targetWidth = config.width
   targetHeight = config.height
+  activeContainerLabel = getExportContainerShortLabel(container)
 
   try {
     const writable = createCoalescedChunkWritable(emitCoalescedChunk)
@@ -297,23 +285,33 @@ async function initializeMuxerSession(config: {
     const target = new StreamTarget(writable, webKitRuntime
       ? { chunked: false }
       : { chunked: true, chunkSize: 4 * 1024 * 1024 })
-    output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target })
+    output = new Output({ format: createOutputFormat(container), target })
 
     if (webKitRuntime) {
-      encodedVideoSource = new EncodedVideoPacketSource('avc')
+      encodedVideoSource = new EncodedVideoPacketSource(codec)
       output.addVideoTrack(encodedVideoSource, { frameRate: config.fps })
-      webKitEncoder = await createWebKitEncoder(config)
+      webKitEncoder = await createWebKitEncoder({
+        codec,
+        quality: config.quality,
+        width: config.width,
+        height: config.height,
+        fps: config.fps
+      })
     } else {
       const targetConfig = await resolveDirectVideoEncodingTarget(
         config.width,
         config.height,
         config.fps,
-        config.quality
+        config.quality,
+        codec
       )
+      if (!targetConfig) {
+        throw new Error(`当前 WebCodecs 环境不支持所选 ${getExportVideoCodecLabel(codec)} 编码配置`)
+      }
       videoSampleSource = new VideoSampleSource({
-        codec: targetConfig?.codec ?? 'avc',
-        quality: targetConfig?.quality ?? createVideoExportQuality(config.quality, config.width, config.height, config.fps),
-        hardwareAcceleration: targetConfig?.hardwareAcceleration ?? 'prefer-hardware',
+        codec: targetConfig.codec,
+        quality: targetConfig.quality,
+        hardwareAcceleration: targetConfig.hardwareAcceleration,
         keyFrameInterval: 2
       })
       output.addVideoTrack(videoSampleSource, { frameRate: config.fps })
@@ -336,7 +334,7 @@ async function initializeMuxerSession(config: {
           showWarnings: false
         })
         if (audioConversion.discardedTracks.some((track) => track.track === audioTrack)) {
-          throw new Error('源视频音轨无法加入 MP4')
+          throw new Error(`源视频音轨无法加入 ${activeContainerLabel}（当前环境可能不支持该容器所需的音频编码，可尝试改用 FFmpeg）`)
         }
       }
     }
@@ -492,10 +490,10 @@ async function finalizeAndCloseOutput(emitComplete: boolean) {
     }
     postFinalizingStage('正在等待音频转换')
     await audioTask
-    postFinalizingStage('正在完成 MP4 封装')
+    postFinalizingStage(`正在完成 ${activeContainerLabel} 封装`)
     await output.finalize()
     finalized = true
-    postFinalizingStage('MP4 封装完成')
+    postFinalizingStage(`${activeContainerLabel} 封装完成`)
     if (emitComplete && !isCanceled) {
       workerScope.postMessage({ type: 'complete' })
     }
@@ -530,7 +528,9 @@ async function startDirectExport(message: StartDirectMessage) {
   isCanceled = false
   isFinishing = false
   cancelPromise = null
-  webKitRuntime = isWebKitRuntime()
+  webKitRuntime = isWebKitBrowserRuntime()
+  const container: ExportContainer = message.container ?? 'mp4'
+  const codec: ExportVideoCodec = message.codec ?? getDefaultCodecForContainer(container)
 
   const outcome = await runDirectVideoExportSession(message, {
     encoderSink: {
@@ -547,7 +547,13 @@ async function startDirectExport(message: StartDirectMessage) {
           probe?.close()
         }
         if (webKitRuntime) {
-          const testEncoder = await createWebKitEncoder(message)
+          const testEncoder = await createWebKitEncoder({
+            codec,
+            quality: message.quality,
+            width: message.width,
+            height: message.height,
+            fps: message.fps
+          })
           try {
             // Encoder configured successfully
           } finally {

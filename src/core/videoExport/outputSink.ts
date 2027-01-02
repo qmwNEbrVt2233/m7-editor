@@ -1,3 +1,8 @@
+import {
+  EXPORT_CONTAINER_INFO,
+  type ExportContainer,
+} from './quality'
+
 export type ExportOutputDelivery = 'file' | 'download'
 
 export type DirectExportOutputSink = {
@@ -150,7 +155,10 @@ export function assembleSparseOutputParts(
   return parts
 }
 
-export function formatDefaultVideoExportFilename(now = new Date()): string {
+export function formatDefaultVideoExportFilename(
+  container: ExportContainer = 'mp4',
+  now = new Date()
+): string {
   const pad = (value: number) => String(value).padStart(2, '0')
   const stamp = [
     now.getFullYear(),
@@ -161,14 +169,14 @@ export function formatDefaultVideoExportFilename(now = new Date()): string {
     pad(now.getMinutes()),
     pad(now.getSeconds()),
   ].join('')
-  return `m7-export-${stamp}.mp4`
+  return `m7-export-${stamp}${EXPORT_CONTAINER_INFO[container].extension}`
 }
 
 function sanitizeVideoExportFilenameStem(name?: string | null): string {
   if (typeof name !== 'string') return ''
   const trimmed = name.trim()
   if (!trimmed) return ''
-  const withoutExtension = trimmed.replace(/\.mp4$/i, '')
+  const withoutExtension = trimmed.replace(/\.(mp4|webm|mkv|mov)$/i, '')
   const sanitized = withoutExtension.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
   const cleaned = sanitized.replace(/^[.\s]+|[.\s]+$/g, '')
   if (!cleaned) return ''
@@ -181,15 +189,16 @@ function sanitizeVideoExportFilenameStem(name?: string | null): string {
 export function resolveDefaultVideoExportFilename(
   projectMode: 'single' | 'folder' = 'single',
   projectName?: string | null,
+  container: ExportContainer = 'mp4',
   now = new Date()
 ): string {
   if (projectMode === 'folder') {
     const stem = sanitizeVideoExportFilenameStem(projectName)
     if (stem) {
-      return `${stem}.mp4`
+      return `${stem}${EXPORT_CONTAINER_INFO[container].extension}`
     }
   }
-  return formatDefaultVideoExportFilename(now)
+  return formatDefaultVideoExportFilename(container, now)
 }
 
 export function createFileSystemAccessOutputSink(
@@ -236,8 +245,12 @@ export function createFileSystemAccessOutputSink(
   }
 }
 
-export function createBlobDownloadOutputSink(fileName: string): DirectExportOutputSink {
+export function createBlobDownloadOutputSink(
+  fileName: string,
+  container: ExportContainer = 'mp4'
+): DirectExportOutputSink {
   let segments: SparseOutputSegment[] = []
+  const mimeType = EXPORT_CONTAINER_INFO[container].mimeType
 
   return {
     displayPath: fileName,
@@ -251,7 +264,7 @@ export function createBlobDownloadOutputSink(fileName: string): DirectExportOutp
     async finish(fileSize) {
       const parts = assembleSparseOutputParts(segments, fileSize)
       segments = []
-      const blob = new Blob(parts, { type: 'video/mp4' })
+      const blob = new Blob(parts, { type: mimeType })
       const url = URL.createObjectURL(blob)
       const parent = document.body ?? document.documentElement
       if (!parent) {
@@ -288,8 +301,11 @@ export function createBlobDownloadOutputSink(fileName: string): DirectExportOutp
  * user cancels the picker, or falls back to in-memory Blob download.
  */
 export async function chooseBrowserExportOutputSink(
-  suggestedName = formatDefaultVideoExportFilename()
+  suggestedName?: string,
+  container: ExportContainer = 'mp4'
 ): Promise<DirectExportOutputSink | null> {
+  const info = EXPORT_CONTAINER_INFO[container]
+  const resolvedName = suggestedName || formatDefaultVideoExportFilename(container)
   const picker = typeof window !== 'undefined'
     ? (window as WindowWithSaveFilePicker).showSaveFilePicker
     : undefined
@@ -297,11 +313,11 @@ export async function chooseBrowserExportOutputSink(
   if (typeof picker === 'function') {
     try {
       const handle = await picker({
-        suggestedName,
-        types: [{ description: 'MP4 Video', accept: { 'video/mp4': ['.mp4'] } }],
+        suggestedName: resolvedName,
+        types: [{ description: info.dialogDescription, accept: { [info.mimeType]: [info.extension] } }],
       })
       if (handle) {
-        return createFileSystemAccessOutputSink(handle, suggestedName)
+        return createFileSystemAccessOutputSink(handle, resolvedName)
       }
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
@@ -311,5 +327,5 @@ export async function chooseBrowserExportOutputSink(
     }
   }
 
-  return createBlobDownloadOutputSink(suggestedName)
+  return createBlobDownloadOutputSink(resolvedName, container)
 }

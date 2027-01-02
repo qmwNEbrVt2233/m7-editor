@@ -67,6 +67,7 @@ pub fn run() {
             video_export::file::write_video_export_chunk,
             video_export::file::finish_video_export_file,
             video_export::file::cancel_video_export_file,
+            video_export::ffmpeg::check_ffmpeg_video_encoder,
             video_export::ffmpeg::can_use_ffmpeg_video_encoder,
             video_export::ffmpeg::start_ffmpeg_video_export,
             video_export::ffmpeg::write_ffmpeg_video_frame,

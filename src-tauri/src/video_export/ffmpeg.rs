@@ -8,6 +8,7 @@ use std::{
     thread,
 };
 
+use serde::Serialize;
 use tauri::{
     ipc::{InvokeBody, Request},
     AppHandle, Manager, State,
@@ -19,7 +20,7 @@ use crate::{
         decode_hex_utf8,
         file::{
             cancel_video_export_file_inner, normalized_export_key, prepare_video_export_path_inner,
-            validate_video_export_path,
+            validate_video_export_path, validate_video_export_path_for_container,
         },
         header_str, parse_json_byte_array, VideoExportRuntime,
     },
@@ -27,12 +28,24 @@ use crate::{
 
 const MAX_FFMPEG_STDERR_BYTES: usize = 8192;
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FfmpegEncoderCheckResult {
+    pub(crate) available: bool,
+    pub(crate) ffmpeg_found: bool,
+    pub(crate) video_encoder: Option<String>,
+    pub(crate) audio_encoder: Option<String>,
+    pub(crate) reason: Option<String>,
+}
+
 pub(crate) struct FfmpegSession {
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
     stderr_tail: Arc<Mutex<String>>,
     stderr_thread: Mutex<Option<thread::JoinHandle<()>>>,
     expected_rgba_frame_bytes: Option<usize>,
+    flip_y_row_bytes: Option<usize>,
+    flip_buffer: Mutex<Vec<u8>>,
 }
 
 impl FfmpegSession {
@@ -86,33 +99,445 @@ fn command_without_console(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-#[tauri::command]
-pub(crate) async fn can_use_ffmpeg_video_encoder(app: AppHandle) -> bool {
-    tauri::async_runtime::spawn_blocking(move || ffmpeg_has_encoder(&app, "libx264"))
-        .await
-        .unwrap_or(false)
+fn parse_ffmpeg_encoder_names(stdout: &str, stderr: &str) -> HashSet<String> {
+    let mut encoders = HashSet::new();
+    for line in stdout.lines().chain(stderr.lines()) {
+        let trimmed = line.trim();
+        let mut parts = trimmed.split_whitespace();
+        let Some(flags) = parts.next() else {
+            continue;
+        };
+        if flags.len() != 6 {
+            continue;
+        }
+        if !matches!(flags.as_bytes()[0], b'V' | b'A' | b'S') {
+            continue;
+        }
+        if let Some(name) = parts.next() {
+            encoders.insert(name.to_string());
+        }
+    }
+    encoders
 }
 
-fn ffmpeg_has_encoder(app: &AppHandle, name: &str) -> bool {
-    let Ok(output) = ffmpeg_command(app)
+fn query_ffmpeg_encoders(app: &AppHandle) -> Option<HashSet<String>> {
+    let output = ffmpeg_command(app)
         .args(["-hide_banner", "-encoders"])
         .output()
-    else {
-        return false;
-    };
+        .ok()?;
 
     if !output.status.success() {
-        return false;
+        return None;
     }
 
-    let encoders = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    encoders
-        .lines()
-        .any(|line| line.split_whitespace().any(|part| part == name))
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Some(parse_ffmpeg_encoder_names(&stdout, &stderr))
+}
+
+fn validate_container_and_codec<'a>(
+    container: Option<&'a str>,
+    codec: Option<&'a str>,
+) -> Result<(&'static str, &'static str), String> {
+    let normalized_container = match container
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("") | Some("mp4") => "mp4",
+        Some("webm") => "webm",
+        Some("mkv") => "mkv",
+        Some("mov") => "mov",
+        Some(other) => return Err(format!("不支持的视频封装格式: {other}")),
+    };
+
+    let normalized_codec = match codec
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("") => match normalized_container {
+            "webm" => "vp9",
+            _ => "avc",
+        },
+        Some("avc") | Some("h264") => "avc",
+        Some("hevc") | Some("h265") => "hevc",
+        Some("vp9") => "vp9",
+        Some("av1") => "av1",
+        Some("vp8") => "vp8",
+        Some("prores") => "prores",
+        Some(other) => return Err(format!("不支持的视频编码格式: {other}")),
+    };
+
+    let compatible = match normalized_container {
+        "mp4" => matches!(normalized_codec, "avc" | "hevc" | "vp9" | "av1"),
+        "webm" => matches!(normalized_codec, "vp9" | "av1" | "vp8"),
+        "mkv" => matches!(
+            normalized_codec,
+            "avc" | "hevc" | "vp9" | "av1" | "vp8" | "prores"
+        ),
+        "mov" => matches!(normalized_codec, "avc" | "hevc" | "prores"),
+        _ => false,
+    };
+
+    if !compatible {
+        return Err(format!(
+            "封装格式 {} 不支持视频编码 {}",
+            normalized_container.to_uppercase(),
+            codec_display_name(normalized_codec)
+        ));
+    }
+
+    Ok((normalized_container, normalized_codec))
+}
+
+fn codec_display_name(codec: &str) -> &'static str {
+    match codec {
+        "avc" => "H.264 (AVC)",
+        "hevc" => "H.265 (HEVC)",
+        "vp9" => "VP9",
+        "av1" => "AV1",
+        "vp8" => "VP8",
+        "prores" => "Apple ProRes",
+        _ => "未知编码",
+    }
+}
+
+fn resolve_software_video_encoder(
+    encoders: &HashSet<String>,
+    codec: &str,
+) -> Option<&'static str> {
+    let candidates: &[&'static str] = match codec {
+        "avc" => &["libx264"],
+        "hevc" => &["libx265"],
+        "vp9" => &["libvpx-vp9"],
+        "vp8" => &["libvpx"],
+        "av1" => &["libsvtav1", "libaom-av1"],
+        "prores" => &["prores_ks", "prores_aw", "prores"],
+        _ => return None,
+    };
+    candidates
+        .iter()
+        .copied()
+        .find(|candidate| encoders.contains(*candidate))
+}
+
+fn resolve_audio_encoder(
+    encoders: &HashSet<String>,
+    container: &str,
+) -> Option<&'static str> {
+    let candidates: &[&'static str] = match container {
+        "webm" => &["libopus", "libvorbis"],
+        "mkv" => &["aac", "libopus", "libvorbis"],
+        "mp4" | "mov" => &["aac"],
+        _ => return None,
+    };
+    candidates
+        .iter()
+        .copied()
+        .find(|candidate| encoders.contains(*candidate))
+}
+
+fn evaluate_ffmpeg_capabilities(
+    encoders_opt: Option<&HashSet<String>>,
+    container: Option<&str>,
+    codec: Option<&str>,
+    has_audio: bool,
+) -> FfmpegEncoderCheckResult {
+    let (container, codec) = match validate_container_and_codec(container, codec) {
+        Ok(pair) => pair,
+        Err(reason) => {
+            return FfmpegEncoderCheckResult {
+                available: false,
+                ffmpeg_found: encoders_opt.is_some(),
+                video_encoder: None,
+                audio_encoder: None,
+                reason: Some(reason),
+            };
+        }
+    };
+
+    let Some(encoders) = encoders_opt else {
+        return FfmpegEncoderCheckResult {
+            available: false,
+            ffmpeg_found: false,
+            video_encoder: None,
+            audio_encoder: None,
+            reason: Some("未检测到可用的 FFmpeg 程序，请确保已安装 FFmpeg 并将其加入系统 PATH。".to_string()),
+        };
+    };
+
+    let Some(video_encoder) = resolve_software_video_encoder(encoders, codec) else {
+        return FfmpegEncoderCheckResult {
+            available: false,
+            ffmpeg_found: true,
+            video_encoder: None,
+            audio_encoder: None,
+            reason: Some(format!(
+                "当前 FFmpeg 缺少 {} 所需的软件编码器。",
+                codec_display_name(codec)
+            )),
+        };
+    };
+
+    let audio_encoder = if has_audio {
+        match resolve_audio_encoder(encoders, container) {
+            Some(enc) => Some(enc.to_string()),
+            None => {
+                let required = if container == "webm" {
+                    "Opus / Vorbis"
+                } else {
+                    "AAC"
+                };
+                return FfmpegEncoderCheckResult {
+                    available: false,
+                    ffmpeg_found: true,
+                    video_encoder: Some(video_encoder.to_string()),
+                    audio_encoder: None,
+                    reason: Some(format!(
+                        "当前 FFmpeg 缺少 {required} 音频编码器，无法为 {} 封装源视频音轨。",
+                        container.to_uppercase()
+                    )),
+                };
+            }
+        }
+    } else {
+        None
+    };
+
+    FfmpegEncoderCheckResult {
+        available: true,
+        ffmpeg_found: true,
+        video_encoder: Some(video_encoder.to_string()),
+        audio_encoder,
+        reason: None,
+    }
+}
+
+fn build_video_codec_args(
+    video_encoder: &str,
+    container: &str,
+    quality: &str,
+    width: u32,
+    height: u32,
+) -> Result<Vec<String>, String> {
+    let mut args = vec!["-c:v".to_string(), video_encoder.to_string()];
+
+    match video_encoder {
+        "libx264" => {
+            let crf = match quality {
+                "low" => "32",
+                "high" => "20",
+                "very-high" => "16",
+                "near-lossless" => "0",
+                _ => return Err("FFmpeg 视频质量选项无效".to_string()),
+            };
+            args.extend([
+                "-crf".to_string(),
+                crf.to_string(),
+                "-preset".to_string(),
+                "fast".to_string(),
+                "-pix_fmt".to_string(),
+                "yuv420p".to_string(),
+            ]);
+        }
+        "libx265" => {
+            let crf = match quality {
+                "low" => "34",
+                "high" => "22",
+                "very-high" => "18",
+                "near-lossless" => "8",
+                _ => return Err("FFmpeg 视频质量选项无效".to_string()),
+            };
+            args.extend([
+                "-crf".to_string(),
+                crf.to_string(),
+                "-preset".to_string(),
+                "fast".to_string(),
+                "-pix_fmt".to_string(),
+                "yuv420p".to_string(),
+            ]);
+            if matches!(container, "mp4" | "mov") {
+                args.extend(["-tag:v".to_string(), "hvc1".to_string()]);
+            }
+        }
+        "libvpx-vp9" => {
+            let crf = match quality {
+                "low" => "40",
+                "high" => "28",
+                "very-high" => "20",
+                "near-lossless" => "10",
+                _ => return Err("FFmpeg 视频质量选项无效".to_string()),
+            };
+            args.extend([
+                "-crf".to_string(),
+                crf.to_string(),
+                "-b:v".to_string(),
+                "0".to_string(),
+                "-deadline".to_string(),
+                "good".to_string(),
+                "-cpu-used".to_string(),
+                "4".to_string(),
+                "-row-mt".to_string(),
+                "1".to_string(),
+                "-pix_fmt".to_string(),
+                "yuv420p".to_string(),
+            ]);
+        }
+        "libvpx" => {
+            let pixel_scale = ((width as f64) * (height as f64) / (1920.0 * 1080.0))
+                .powf(0.85)
+                .clamp(0.25, 8.0);
+            let (crf, base_kbps) = match quality {
+                "low" => ("36", 2_500.0),
+                "high" => ("18", 10_000.0),
+                "very-high" => ("10", 24_000.0),
+                "near-lossless" => ("4", 60_000.0),
+                _ => return Err("FFmpeg 视频质量选项无效".to_string()),
+            };
+            let max_kbps = ((base_kbps * pixel_scale).round() as u64).clamp(500, 200_000);
+            args.extend([
+                "-crf".to_string(),
+                crf.to_string(),
+                "-b:v".to_string(),
+                format!("{max_kbps}k"),
+                "-deadline".to_string(),
+                "good".to_string(),
+                "-cpu-used".to_string(),
+                "4".to_string(),
+                "-pix_fmt".to_string(),
+                "yuv420p".to_string(),
+            ]);
+        }
+        "libsvtav1" => {
+            let crf = match quality {
+                "low" => "42",
+                "high" => "30",
+                "very-high" => "22",
+                "near-lossless" => "12",
+                _ => return Err("FFmpeg 视频质量选项无效".to_string()),
+            };
+            args.extend([
+                "-crf".to_string(),
+                crf.to_string(),
+                "-preset".to_string(),
+                "8".to_string(),
+                "-pix_fmt".to_string(),
+                "yuv420p".to_string(),
+            ]);
+        }
+        "libaom-av1" => {
+            let crf = match quality {
+                "low" => "42",
+                "high" => "30",
+                "very-high" => "22",
+                "near-lossless" => "12",
+                _ => return Err("FFmpeg 视频质量选项无效".to_string()),
+            };
+            args.extend([
+                "-crf".to_string(),
+                crf.to_string(),
+                "-b:v".to_string(),
+                "0".to_string(),
+                "-cpu-used".to_string(),
+                "6".to_string(),
+                "-row-mt".to_string(),
+                "1".to_string(),
+                "-pix_fmt".to_string(),
+                "yuv420p".to_string(),
+            ]);
+        }
+        "prores_ks" | "prores_aw" | "prores" => {
+            let profile = match quality {
+                "low" => "0",
+                "high" => "2",
+                "very-high" | "near-lossless" => "3",
+                _ => return Err("FFmpeg 视频质量选项无效".to_string()),
+            };
+            args.extend(["-profile:v".to_string(), profile.to_string()]);
+            if video_encoder == "prores_ks" {
+                args.extend(["-vendor".to_string(), "apl0".to_string()]);
+                if quality == "near-lossless" {
+                    args.extend(["-qscale:v".to_string(), "2".to_string()]);
+                }
+            }
+            args.extend(["-pix_fmt".to_string(), "yuv422p10le".to_string()]);
+        }
+        other => return Err(format!("不支持的 FFmpeg 视频编码器: {other}")),
+    }
+
+    Ok(args)
+}
+
+fn build_audio_codec_args(audio_encoder: &str) -> Vec<String> {
+    match audio_encoder {
+        "libopus" => vec![
+            "-c:a".to_string(),
+            "libopus".to_string(),
+            "-b:a".to_string(),
+            "192k".to_string(),
+        ],
+        "libvorbis" => vec![
+            "-c:a".to_string(),
+            "libvorbis".to_string(),
+            "-q:a".to_string(),
+            "5".to_string(),
+        ],
+        _ => vec![
+            "-c:a".to_string(),
+            "aac".to_string(),
+            "-b:a".to_string(),
+            "192k".to_string(),
+        ],
+    }
+}
+
+fn flip_rgba_rows(src: &[u8], row_bytes: usize, dst: &mut Vec<u8>) {
+    dst.resize(src.len(), 0);
+    for (dst_row, src_row) in dst
+        .chunks_exact_mut(row_bytes)
+        .zip(src.chunks_exact(row_bytes).rev())
+    {
+        dst_row.copy_from_slice(src_row);
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn check_ffmpeg_video_encoder(
+    app: AppHandle,
+    container: Option<String>,
+    codec: Option<String>,
+    has_audio: Option<bool>,
+) -> FfmpegEncoderCheckResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        let encoders = query_ffmpeg_encoders(&app);
+        evaluate_ffmpeg_capabilities(
+            encoders.as_ref(),
+            container.as_deref(),
+            codec.as_deref(),
+            has_audio.unwrap_or(false),
+        )
+    })
+    .await
+    .unwrap_or_else(|_| FfmpegEncoderCheckResult {
+        available: false,
+        ffmpeg_found: false,
+        video_encoder: None,
+        audio_encoder: None,
+        reason: Some("检测 FFmpeg 编码能力失败".to_string()),
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn can_use_ffmpeg_video_encoder(
+    app: AppHandle,
+    container: Option<String>,
+    codec: Option<String>,
+    has_audio: Option<bool>,
+) -> bool {
+    check_ffmpeg_video_encoder(app, container, codec, has_audio)
+        .await
+        .available
 }
 
 struct PendingFfmpegKeyGuard<'a> {
@@ -133,6 +558,8 @@ pub(crate) async fn start_ffmpeg_video_export(
     app: AppHandle,
     output_path: String,
     media_path: Option<String>,
+    container: Option<String>,
+    codec: Option<String>,
     quality: String,
     fps: f64,
     start_ms: f64,
@@ -141,16 +568,13 @@ pub(crate) async fn start_ffmpeg_video_export(
     width: u32,
     height: u32,
     pixel_format: Option<String>,
+    flip_y: Option<bool>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let runtime = app.state::<VideoExportRuntime>();
-        let crf = match quality.as_str() {
-            "low" => "32",
-            "high" => "20",
-            "very-high" => "16",
-            "near-lossless" => "0",
-            _ => return Err("FFmpeg 视频质量选项无效".to_string()),
-        };
+        let (resolved_container, resolved_codec) =
+            validate_container_and_codec(container.as_deref(), codec.as_deref())?;
+
         if !fps.is_finite()
             || fps <= 0.0
             || fps > 240.0
@@ -170,18 +594,27 @@ pub(crate) async fn start_ffmpeg_video_export(
         }
 
         let input_pix_fmt = pixel_format.unwrap_or_else(|| "png".to_string());
-        let expected_rgba_frame_bytes = match input_pix_fmt.as_str() {
+        let flip_y_enabled = flip_y.unwrap_or(false);
+        let (expected_rgba_frame_bytes, flip_y_row_bytes) = match input_pix_fmt.as_str() {
             "rgba" => {
-                let bytes = (width as usize)
+                let row_bytes = (width as usize)
+                    .checked_mul(4)
+                    .ok_or_else(|| "FFmpeg 视频帧行宽超出内存限制".to_string())?;
+                let bytes = row_bytes
                     .checked_mul(height as usize)
-                    .and_then(|pixels| pixels.checked_mul(4))
                     .ok_or_else(|| "FFmpeg 视频帧尺寸超出内存限制".to_string())?;
-                Some(bytes)
+                (Some(bytes), flip_y_enabled.then_some(row_bytes))
             }
-            "png" => None,
+            "png" => {
+                if flip_y_enabled {
+                    return Err("PNG 输入模式不支持垂直翻转".to_string());
+                }
+                (None, None)
+            }
             _ => return Err("FFmpeg 帧像素格式无效".to_string()),
         };
 
+        validate_video_export_path_for_container(&output_path, resolved_container)?;
         let output = prepare_video_export_path_inner(&output_path)?;
         let key = normalized_export_key(&output);
 
@@ -192,17 +625,32 @@ pub(crate) async fn start_ffmpeg_video_export(
             .map(PathBuf::from);
         if let Some(media_path_ref) = media.as_ref() {
             if !media_path_ref.is_absolute() || !media_path_ref.is_file() {
-                return Err("FFmpeg 后备导出需要可访问的本地源视频文件".to_string());
+                return Err("FFmpeg 导出需要可访问的本地源视频文件".to_string());
             }
             if let Ok(canonical_media) = media_path_ref.canonicalize() {
                 if canonical_media == key || paths_refer_to_same_entry(&canonical_media, &output) {
                     return Err("导出目标文件不能与源媒体文件相同".to_string());
                 }
             }
-            if !ffmpeg_has_encoder(&app, "aac") {
-                return Err("FFmpeg 缺少 AAC 编码器，无法封装源视频音轨".to_string());
-            }
         }
+
+        let encoders = query_ffmpeg_encoders(&app);
+        let check = evaluate_ffmpeg_capabilities(
+            encoders.as_ref(),
+            Some(resolved_container),
+            Some(resolved_codec),
+            media.is_some(),
+        );
+        if !check.available {
+            return Err(check
+                .reason
+                .unwrap_or_else(|| "当前 FFmpeg 不支持所选封装或编码格式".to_string()));
+        }
+        let video_encoder = check
+            .video_encoder
+            .ok_or_else(|| "无法确定 FFmpeg 视频编码器".to_string())?;
+        let video_codec_args =
+            build_video_codec_args(&video_encoder, resolved_container, &quality, width, height)?;
 
         // Reserve key before spawning ffmpeg so concurrent calls cannot truncate an active output file.
         {
@@ -229,6 +677,10 @@ pub(crate) async fn start_ffmpeg_video_export(
 
         let duration_seconds = (end_ms - start_ms) / 1000.0;
         let mut process = ffmpeg_command(&app);
+        if video_encoder == "libsvtav1" {
+            // Suppress verbose SVT-AV1 startup banner so stderr keeps genuine error messages.
+            process.env("SVT_LOG", "1");
+        }
         process
             .arg("-hide_banner")
             .arg("-loglevel")
@@ -268,33 +720,21 @@ pub(crate) async fn start_ffmpeg_video_export(
                 .arg("-i")
                 .arg(media);
         }
+        process.arg("-map").arg("0:v:0");
+        process.args(&video_codec_args);
         process
-            .arg("-map")
-            .arg("0:v:0")
-            .arg("-c:v")
-            .arg("libx264")
-            .arg("-crf")
-            .arg(crf)
-            .arg("-preset")
-            .arg("fast")
-            .arg("-pix_fmt")
-            .arg("yuv420p")
             .arg("-frames:v")
             .arg(frame_count.to_string())
             .arg("-t")
             .arg(duration_seconds.to_string());
-        if media.is_some() {
-            process
-                .arg("-map")
-                .arg("1:a:0?")
-                .arg("-c:a")
-                .arg("aac")
-                .arg("-b:a")
-                .arg("192k");
+        if let Some(audio_encoder) = check.audio_encoder.as_deref() {
+            process.arg("-map").arg("1:a:0?");
+            process.args(build_audio_codec_args(audio_encoder));
+        }
+        if matches!(resolved_container, "mp4" | "mov") {
+            process.arg("-movflags").arg("+faststart");
         }
         process
-            .arg("-movflags")
-            .arg("+faststart")
             .arg(output.to_string_lossy().as_ref())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -302,7 +742,7 @@ pub(crate) async fn start_ffmpeg_video_export(
 
         let mut child = process
             .spawn()
-            .map_err(|error| format!("无法启动 FFmpeg 后备编码器: {error}"))?;
+            .map_err(|error| format!("无法启动 FFmpeg 编码器: {error}"))?;
         let stdin = child.stdin.take();
         let stderr = child.stderr.take();
         let stderr_tail = Arc::new(Mutex::new(String::new()));
@@ -318,9 +758,10 @@ pub(crate) async fn start_ffmpeg_video_export(
                             match pipe.read(&mut chunk) {
                                 Ok(0) | Err(_) => break,
                                 Ok(n) => {
-                                    if collected.len() < MAX_FFMPEG_STDERR_BYTES {
-                                        let remain = MAX_FFMPEG_STDERR_BYTES - collected.len();
-                                        collected.extend_from_slice(&chunk[..n.min(remain)]);
+                                    collected.extend_from_slice(&chunk[..n]);
+                                    if collected.len() > MAX_FFMPEG_STDERR_BYTES {
+                                        let excess = collected.len() - MAX_FFMPEG_STDERR_BYTES;
+                                        collected.drain(..excess);
                                     }
                                 }
                             }
@@ -341,6 +782,8 @@ pub(crate) async fn start_ffmpeg_video_export(
             stderr_tail,
             stderr_thread: Mutex::new(stderr_thread),
             expected_rgba_frame_bytes,
+            flip_y_row_bytes,
+            flip_buffer: Mutex::new(Vec::new()),
         });
 
         let mut sessions = runtime
@@ -359,14 +802,14 @@ pub(crate) async fn start_ffmpeg_video_export(
 }
 
 #[tauri::command]
-pub(crate) fn write_ffmpeg_video_frame(
+pub(crate) async fn write_ffmpeg_video_frame(
     runtime: State<'_, VideoExportRuntime>,
     request: Request<'_>,
 ) -> Result<(), String> {
-    let (output_path, owned_json_frame): (String, Option<Vec<u8>>) = match request.body() {
-        InvokeBody::Raw(_) => {
+    let (output_path, bytes): (String, Vec<u8>) = match request.body() {
+        InvokeBody::Raw(raw) => {
             let path_hex = header_str(&request, "x-output-path-hex")?;
-            (decode_hex_utf8(path_hex)?, None)
+            (decode_hex_utf8(path_hex)?, raw.clone())
         }
         InvokeBody::Json(value) => {
             let output_path = value
@@ -378,15 +821,10 @@ pub(crate) fn write_ffmpeg_video_frame(
                 .get("pngFrame")
                 .ok_or_else(|| "缺少 FFmpeg 视频帧数据".to_string())?;
             let frame = parse_json_byte_array(frame_value, "FFmpeg 视频帧数据")?;
-            (output_path, Some(frame))
+            (output_path, frame)
         }
     };
 
-    let bytes: &[u8] = match (&owned_json_frame, request.body()) {
-        (Some(vec), _) => vec.as_slice(),
-        (None, InvokeBody::Raw(raw)) => raw.as_slice(),
-        _ => unreachable!(),
-    };
     if bytes.is_empty() {
         return Err("FFmpeg 视频帧数据不能为空".to_string());
     }
@@ -410,15 +848,32 @@ pub(crate) fn write_ffmpeg_video_frame(
         }
     }
 
-    let mut stdin_guard = session
-        .stdin
-        .lock()
-        .map_err(|_| "FFmpeg 帧输入锁不可用".to_string())?;
-    stdin_guard
-        .as_mut()
-        .ok_or_else(|| "FFmpeg 视频帧输入已关闭".to_string())?
-        .write_all(bytes)
-        .map_err(|error| format!("向 FFmpeg 写入视频帧失败: {error}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut stdin_guard = session
+            .stdin
+            .lock()
+            .map_err(|_| "FFmpeg 帧输入锁不可用".to_string())?;
+        let stdin = stdin_guard
+            .as_mut()
+            .ok_or_else(|| "FFmpeg 视频帧输入已关闭".to_string())?;
+
+        if let Some(row_bytes) = session.flip_y_row_bytes {
+            let mut flip_guard = session
+                .flip_buffer
+                .lock()
+                .map_err(|_| "FFmpeg 翻转缓冲区锁不可用".to_string())?;
+            flip_rgba_rows(&bytes, row_bytes, &mut flip_guard);
+            stdin
+                .write_all(&flip_guard)
+                .map_err(|error| format!("向 FFmpeg 写入视频帧失败: {error}"))
+        } else {
+            stdin
+                .write_all(&bytes)
+                .map_err(|error| format!("向 FFmpeg 写入视频帧失败: {error}"))
+        }
+    })
+    .await
+    .map_err(|error| format!("FFmpeg 帧写入任务异常: {error}"))?
 }
 
 #[tauri::command]
@@ -503,4 +958,102 @@ pub(crate) async fn cancel_ffmpeg_video_export(
     })
     .await
     .map_err(|error| format!("取消 FFmpeg 导出失败: {error}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_encoders(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_ffmpeg_encoder_names_extracts_valid_entries() {
+        let stdout = "\
+Encoders:
+ V..... = Video
+ ------
+ V....D libx264              libx264 H.264 / AVC
+ V..... libsvtav1            SVT-AV1
+ A....D libopus              libopus Opus
+";
+        let parsed = parse_ffmpeg_encoder_names(stdout, "");
+        assert!(parsed.contains("libx264"));
+        assert!(parsed.contains("libsvtav1"));
+        assert!(parsed.contains("libopus"));
+        assert!(!parsed.contains("Encoders:"));
+    }
+
+    #[test]
+    fn validate_container_and_codec_enforces_matrix() {
+        assert_eq!(validate_container_and_codec(None, None).unwrap(), ("mp4", "avc"));
+        assert_eq!(
+            validate_container_and_codec(Some("webm"), None).unwrap(),
+            ("webm", "vp9")
+        );
+        assert_eq!(
+            validate_container_and_codec(Some("mov"), Some("prores")).unwrap(),
+            ("mov", "prores")
+        );
+        assert_eq!(
+            validate_container_and_codec(Some("mkv"), Some("av1")).unwrap(),
+            ("mkv", "av1")
+        );
+        assert!(validate_container_and_codec(Some("webm"), Some("avc")).is_err());
+        assert!(validate_container_and_codec(Some("mp4"), Some("prores")).is_err());
+        assert!(validate_container_and_codec(Some("mov"), Some("vp8")).is_err());
+    }
+
+    #[test]
+    fn evaluate_capabilities_prefers_svtav1_and_checks_audio() {
+        let encoders = sample_encoders(&["libsvtav1", "libaom-av1", "libopus"]);
+        let ok = evaluate_ffmpeg_capabilities(Some(&encoders), Some("webm"), Some("av1"), true);
+        assert!(ok.available);
+        assert_eq!(ok.video_encoder.as_deref(), Some("libsvtav1"));
+        assert_eq!(ok.audio_encoder.as_deref(), Some("libopus"));
+
+        let fallback_aom = sample_encoders(&["libaom-av1", "aac"]);
+        let ok_aom =
+            evaluate_ffmpeg_capabilities(Some(&fallback_aom), Some("mp4"), Some("av1"), true);
+        assert!(ok_aom.available);
+        assert_eq!(ok_aom.video_encoder.as_deref(), Some("libaom-av1"));
+        assert_eq!(ok_aom.audio_encoder.as_deref(), Some("aac"));
+
+        let missing_webm_audio = sample_encoders(&["libvpx-vp9", "aac"]);
+        let fail = evaluate_ffmpeg_capabilities(
+            Some(&missing_webm_audio),
+            Some("webm"),
+            Some("vp9"),
+            true,
+        );
+        assert!(!fail.available);
+        assert!(fail.reason.unwrap().contains("Opus"));
+    }
+
+    #[test]
+    fn build_video_codec_args_sets_hvc1_tag_for_mp4_and_mov_only() {
+        let mp4 = build_video_codec_args("libx265", "mp4", "high", 1920, 1080).unwrap();
+        assert!(mp4.windows(2).any(|w| w == ["-tag:v", "hvc1"]));
+        let mkv = build_video_codec_args("libx265", "mkv", "high", 1920, 1080).unwrap();
+        assert!(!mkv.windows(2).any(|w| w == ["-tag:v", "hvc1"]));
+    }
+
+    #[test]
+    fn flip_rgba_rows_reverses_vertical_order() {
+        // 2x2 image, 8 bytes per row
+        let src = vec![
+            1, 2, 3, 4, 5, 6, 7, 8, // row 0 (bottom)
+            9, 10, 11, 12, 13, 14, 15, 16, // row 1 (top)
+        ];
+        let mut dst = Vec::new();
+        flip_rgba_rows(&src, 8, &mut dst);
+        assert_eq!(
+            dst,
+            vec![
+                9, 10, 11, 12, 13, 14, 15, 16,
+                1, 2, 3, 4, 5, 6, 7, 8,
+            ]
+        );
+    }
 }
