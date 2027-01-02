@@ -71,6 +71,7 @@ pub fn run() {
             video_export::ffmpeg::can_use_ffmpeg_video_encoder,
             video_export::ffmpeg::start_ffmpeg_video_export,
             video_export::ffmpeg::write_ffmpeg_video_frame,
+            video_export::ffmpeg::repeat_ffmpeg_video_frame,
             video_export::ffmpeg::finish_ffmpeg_video_export,
             video_export::ffmpeg::cancel_ffmpeg_video_export,
             system::media::register_media_file,

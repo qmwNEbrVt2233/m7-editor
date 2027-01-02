@@ -66,11 +66,9 @@ export type GlobalSettings = {
   }
   selectedDanmakuTemplateName?: string | null
   replaceDefaultDanmakuWithTemplate?: boolean
-  useWebglVideoExport?: boolean
   videoExportEncoder?: ExportEncoderMode
   videoExportContainer?: ExportContainer
   videoExportCodec?: ExportVideoCodec
-  previewRenderer?: PreviewRendererMode
   autoSaveInterval?: AutoSaveIntervalOption
 }
 
@@ -267,6 +265,17 @@ export async function startFfmpegVideoExport(options: {
 export async function writeFfmpegVideoFrame(outputPath: string, frameBytes: Uint8Array): Promise<void> {
   await invokeTauriRaw<void>('write_ffmpeg_video_frame', frameBytes, {
     'x-output-path-hex': utf8ToHex(outputPath)
+  })
+}
+
+export async function repeatFfmpegVideoFrame(outputPath: string, count = 1): Promise<void> {
+  const safeCount = Math.trunc(count)
+  if (!Number.isFinite(safeCount) || safeCount <= 0) {
+    return
+  }
+  await invokeTauri<void>('repeat_ffmpeg_video_frame', {
+    outputPath,
+    count: safeCount
   })
 }
 

@@ -88,7 +88,8 @@ function createEmptyWebProjectData(version: string, createdAt: number): Record<s
     player: {
       screenWidth: 800,
       screenHeight: 450,
-      maxLayers: 100
+      maxLayers: 100,
+      previewRenderer: 'dom'
     },
     preprocess: {},
     danmakus: []

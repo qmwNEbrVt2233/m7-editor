@@ -74,14 +74,14 @@
             <option v-if="nativeRuntime" value="ffmpeg">FFmpeg（软件编码，CRF 画质稳定一致）</option>
           </select>
         </label>
-        <label class="checkbox-field" :class="{ disabled: busy || starting || !nativeRuntime }">
+        <label class="checkbox-field" :class="{ disabled: busy || starting || !canToggleUseWebgl }">
           <input
             type="checkbox"
             :checked="effectiveUseWebgl"
-            :disabled="busy || starting || !nativeRuntime"
+            :disabled="busy || starting || !canToggleUseWebgl"
             @change="onUseWebglChange"
           />
-          <span>使用 WebGL 渲染{{ nativeRuntime ? '' : '（网页版仅支持此模式）' }}</span>
+          <span>{{ useWebglCheckboxLabel }}</span>
         </label>
         <p v-if="exportSummaryText" class="output-hint">{{ exportSummaryText }}</p>
         <p class="output-hint">{{ renderModeHint }}</p>
@@ -133,6 +133,7 @@ import {
 } from '@/store/editor'
 import { formatDuration } from '@/utils/common/time'
 import { checkFfmpegVideoEncoder, isTauriRuntime } from '@/platform/tauriBackend'
+import { probeDomSvgForeignObjectSupport } from '@/core/videoExport/domCanvasRenderer'
 import {
   EXPORT_CONTAINERS,
   EXPORT_CONTAINER_INFO,
@@ -165,8 +166,20 @@ const emit = defineEmits<{
 const store = useEditorStore()
 const nativeRuntime = isTauriRuntime()
 const busy = computed(() => store.videoExport.status === 'running')
+const webDomOffscreenSupported = ref<boolean | null>(nativeRuntime ? true : null)
+const canToggleUseWebgl = computed(() => nativeRuntime || webDomOffscreenSupported.value === true)
+const useWebglDraft = ref(store.previewRenderer === 'webgl')
+const useWebglCheckboxLabel = computed(() => {
+  if (nativeRuntime || webDomOffscreenSupported.value === true) {
+    return '使用 WebGL 渲染（默认跟随预览渲染引擎）'
+  }
+  if (webDomOffscreenSupported.value === null) {
+    return '使用 WebGL 渲染（正在检测浏览器 DOM 离屏支持…）'
+  }
+  return '使用 WebGL 渲染（当前浏览器仅支持此模式）'
+})
 const effectiveUseWebgl = computed(() => (
-  busy.value ? store.videoExport.useWebgl : (nativeRuntime ? store.useWebglVideoExport : true)
+  busy.value ? store.videoExport.useWebgl : (canToggleUseWebgl.value ? useWebglDraft.value : true)
 ))
 const effectiveContainer = computed<ExportContainer>(() => (
   busy.value ? store.videoExport.container : store.videoExportContainer
@@ -273,9 +286,6 @@ const liveValidationError = computed(() => {
   if (nativeRuntime && effectiveEncoderMode.value === 'ffmpeg' && store.mediaUrl && !store.mediaFilePath) {
     return 'FFmpeg 导出需要本地媒体文件路径，请从本地文件重新导入视频后再导出。'
   }
-  if (nativeRuntime && !effectiveUseWebgl.value && store.mediaUrl && !store.mediaFilePath) {
-    return '独立渲染窗口需要本地媒体文件路径，请从本地文件重新导入视频后再导出。'
-  }
   if (
     !Number.isFinite(startMs.value) ||
     !Number.isFinite(endMs.value) ||
@@ -326,15 +336,21 @@ const exportSummaryText = computed(() => {
 
 const renderModeHint = computed(() => {
   if (!nativeRuntime) {
-    return '网页版通过 WebGL + WebCodecs 离线渲染，导出完成后将直接写入所选文件或触发浏览器下载'
+    if (effectiveUseWebgl.value) {
+      return '网页版已开启 WebGL：通过 WebGL + WebCodecs 离线渲染（与浏览器 DOM 渲染略有差异），完成后直接写入所选文件或触发浏览器下载'
+    }
+    return '网页版使用无 WebGL 的浏览器 DOM 离屏图集高速渲染 + WebCodecs 编码（匹配 DOM 排版与 3D 透视），完成后直接写入所选文件或触发浏览器下载'
   }
   if (effectiveUseWebgl.value) {
     if (effectiveEncoderMode.value === 'ffmpeg') {
-      return '已开启 WebGL 离屏渲染：通过 WebGL 渲染画面并直接管道送入 FFmpeg 软件编码'
+      return '已开启 WebGL 离屏渲染：通过 WebGL 渲染画面并直接管道送入 FFmpeg 软件编码（与浏览器 DOM 渲染略有差异）'
     }
-    return '已开启 WebGL 离屏渲染（默认开启，速度快数十倍；与浏览器 DOM 渲染略有差异）'
+    return '已开启 WebGL 离屏渲染（与 WebGL2 预览一致；与浏览器 DOM 渲染略有差异）'
   }
-  return '已关闭 WebGL：将使用独立桌面渲染窗口逐帧截图（匹配 DOM 渲染），但耗时将大幅增加'
+  if (effectiveEncoderMode.value === 'ffmpeg') {
+    return '使用无 WebGL 的浏览器 DOM 离屏图集高速渲染并管道送入 FFmpeg（匹配 DOM 排版与 3D 透视，不支持环境自动回退独立渲染窗口）'
+  }
+  return '使用无 WebGL 的浏览器 DOM 离屏图集高速渲染（匹配 DOM 排版与 3D 透视，不支持环境自动回退独立渲染窗口）'
 })
 const outputHint = computed(() => {
   const containerLabel = getExportContainerShortLabel(effectiveContainer.value)
@@ -541,6 +557,15 @@ watch(() => props.visible, (visible) => {
   window.addEventListener('keydown', handleKeyDown)
   canceling.value = false
   errorMessage.value = ''
+  if (!nativeRuntime && webDomOffscreenSupported.value === null) {
+    void probeDomSvgForeignObjectSupport({ requireVideoFrame: true })
+      .then((supported) => {
+        webDomOffscreenSupported.value = supported
+      })
+      .catch(() => {
+        webDomOffscreenSupported.value = false
+      })
+  }
   if (busy.value) {
     startMs.value = store.videoExport.startMs
     endMs.value = store.videoExport.endMs
@@ -560,6 +585,7 @@ watch(() => props.visible, (visible) => {
   }
   startMs.value = 0
   endMs.value = store.getDefaultVideoExportEndMs()
+  useWebglDraft.value = store.previewRenderer === 'webgl'
   width.value = Number.isFinite(store.screenWidth) && store.screenWidth > 0
     ? Math.min(7680, normalizeEvenVideoDimension(store.screenWidth))
     : 1920
@@ -567,6 +593,15 @@ watch(() => props.visible, (visible) => {
     ? Math.min(4320, normalizeEvenVideoDimension(store.screenHeight))
     : 1080
 })
+
+watch(
+  () => store.previewRenderer,
+  (mode) => {
+    if (!busy.value) {
+      useWebglDraft.value = mode === 'webgl'
+    }
+  }
+)
 
 watch(
   [
@@ -631,8 +666,8 @@ function stopDialogDrag(event?: PointerEvent) {
 }
 
 function onUseWebglChange(event: Event) {
-  if (!nativeRuntime) return
-  store.setUseWebglVideoExport((event.target as HTMLInputElement).checked)
+  if (!canToggleUseWebgl.value) return
+  useWebglDraft.value = (event.target as HTMLInputElement).checked
 }
 
 function onContainerChange(event: Event) {

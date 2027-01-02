@@ -300,21 +300,8 @@
           </section>
 
           <section class="settings-card">
-            <h4 class="card-title">实时预览渲染引擎</h4>
+            <h4 class="card-title">实时预览渲染引擎（随工程保存，视频导出默认跟随此设置）</h4>
             <div class="radio-cards">
-              <button
-                type="button"
-                class="radio-card"
-                :class="{ active: previewRenderer === 'webgl' }"
-                @click="selectPreviewRenderer('webgl')"
-              >
-                <div class="radio-card-head">
-                  <strong>WebGL2（推荐）</strong>
-                  <span class="radio-tag">高性能</span>
-                </div>
-                <p>GPU 纹理图集与实例化批处理，高密度场景帧率极高，且与默认 WebGL2 离屏视频导出渲染一致；不支持 WebGL2 时自动回退 DOM。</p>
-              </button>
-
               <button
                 type="button"
                 class="radio-card"
@@ -322,10 +309,23 @@
                 @click="selectPreviewRenderer('dom')"
               >
                 <div class="radio-card-head">
-                  <strong>浏览器 DOM</strong>
+                  <strong>浏览器 DOM（默认）</strong>
                   <span class="radio-tag">排版一致</span>
                 </div>
-                <p>对象池化原生 DOM 渲染，在小字号字间距、系统回退字体与描边上与浏览器排版、逐帧截图导出及测量完全一致。</p>
+                <p>对象池化原生 DOM 渲染，在小字号字间距、系统回退字体、描边与 3D 透视上与默认 DOM 离屏视频导出及工具栏测量完全一致。</p>
+              </button>
+
+              <button
+                type="button"
+                class="radio-card"
+                :class="{ active: previewRenderer === 'webgl' }"
+                @click="selectPreviewRenderer('webgl')"
+              >
+                <div class="radio-card-head">
+                  <strong>WebGL2</strong>
+                  <span class="radio-tag">高密度 GPU</span>
+                </div>
+                <p>GPU 纹理图集与实例化批处理，超高密度场景预览帧率更高，并与开启 WebGL 时的离屏视频导出一致；不支持 WebGL2 时自动回退 DOM。</p>
               </button>
             </div>
           </section>

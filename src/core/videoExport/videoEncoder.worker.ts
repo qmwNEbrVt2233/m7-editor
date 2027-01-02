@@ -17,6 +17,13 @@ import {
 } from 'mediabunny'
 import type { DanmakuSpriteSpec } from '../render/danmakuRenderer'
 import {
+  runDirectDomCanvasExportSession,
+} from './directDomExportSession'
+import type {
+  DirectDomLayerItem,
+  DomAtlasBatchResult,
+} from './domCanvasRenderer'
+import {
   runDirectVideoExportSession,
   type DirectExportSpritePayload,
   type DirectExportStartPayload
@@ -52,7 +59,7 @@ type StartMessage = {
 }
 
 type StartDirectMessage = DirectExportStartPayload & {
-  type: 'start-direct'
+  type: 'start-direct' | 'start-direct-dom'
   container?: ExportContainer
   codec?: ExportVideoCodec
   quality: ExportQuality
@@ -62,6 +69,18 @@ type SpritesResponseMessage = {
   type: 'sprites'
   requestId: number
   sprites: DirectExportSpritePayload[]
+}
+
+type DomAtlasResponseMessage = {
+  type: 'dom-atlas-response'
+  requestId: number
+  batch: DomAtlasBatchResult
+}
+
+type DomLayerResponseMessage = {
+  type: 'dom-layer-response'
+  requestId: number
+  bitmap: ImageBitmap
 }
 
 type FrameMessage = {
@@ -77,6 +96,8 @@ type IncomingMessage =
   | StartMessage
   | StartDirectMessage
   | SpritesResponseMessage
+  | DomAtlasResponseMessage
+  | DomLayerResponseMessage
   | FrameMessage
   | { type: 'finish' }
   | { type: 'cancel' }
@@ -108,12 +129,28 @@ const pendingSpriteRequests = new Map<
   number,
   { resolve: (sprites: DirectExportSpritePayload[]) => void; reject: (reason?: unknown) => void }
 >()
+const pendingDomAtlasRequests = new Map<
+  number,
+  { resolve: (batch: DomAtlasBatchResult) => void; reject: (reason?: unknown) => void }
+>()
+const pendingDomLayerRequests = new Map<
+  number,
+  { resolve: (bitmap: ImageBitmap) => void; reject: (reason?: unknown) => void }
+>()
 
 function rejectPendingSpriteRequests(reason: string) {
   for (const [, waiter] of pendingSpriteRequests) {
     waiter.reject(new Error(reason))
   }
   pendingSpriteRequests.clear()
+  for (const [, waiter] of pendingDomAtlasRequests) {
+    waiter.reject(new Error(reason))
+  }
+  pendingDomAtlasRequests.clear()
+  for (const [, waiter] of pendingDomLayerRequests) {
+    waiter.reject(new Error(reason))
+  }
+  pendingDomLayerRequests.clear()
 }
 
 function resetWorkerRefs() {
@@ -524,6 +561,70 @@ async function finishExport() {
   await finalizeAndCloseOutput(true)
 }
 
+function createDirectEncoderSink(
+  message: StartDirectMessage,
+  codec: ExportVideoCodec
+) {
+  return {
+    probeCanvas: async (offscreen: OffscreenCanvas) => {
+      let probe: VideoFrame | null = null
+      try {
+        probe = new VideoFrame(offscreen, {
+          timestamp: 0,
+          duration: Math.max(1, Math.round(1_000_000 / message.fps))
+        })
+      } catch {
+        throw new Error('webkit-videoframe-offscreen-unsupported')
+      } finally {
+        probe?.close()
+      }
+      if (webKitRuntime) {
+        const testEncoder = await createWebKitEncoder({
+          codec,
+          quality: message.quality,
+          width: message.width,
+          height: message.height,
+          fps: message.fps
+        })
+        try {
+          // Encoder configured successfully
+        } finally {
+          if (testEncoder.state !== 'closed') {
+            testEncoder.close()
+          }
+        }
+      }
+    },
+    startMuxer: async () => {
+      await initializeMuxerSession({ ...message, readyMessageType: 'direct-ready' })
+    },
+    encodeCanvasFrame: async (
+      offscreen: OffscreenCanvas,
+      frameIndex: number,
+      timestampMs: number,
+      durationMs: number
+    ) => {
+      if (isCanceled) return
+      if (webKitRuntime) {
+        const frame = new VideoFrame(offscreen, {
+          timestamp: Math.round(timestampMs * 1000),
+          duration: Math.max(1, Math.round(durationMs * 1000))
+        })
+        await encodeWebKitVideoFrame(frame, frameIndex)
+        return
+      }
+      const sample = new VideoSample(offscreen, {
+        timestamp: timestampMs / 1000,
+        duration: Math.max(0.000001, durationMs / 1000)
+      })
+      await addEncodedSample(sample, frameIndex)
+    },
+    finish: async () => {
+      await finalizeAndCloseOutput(true)
+    }
+  }
+}
+
 async function startDirectExport(message: StartDirectMessage) {
   isCanceled = false
   isFinishing = false
@@ -531,84 +632,72 @@ async function startDirectExport(message: StartDirectMessage) {
   webKitRuntime = isWebKitBrowserRuntime()
   const container: ExportContainer = message.container ?? 'mp4'
   const codec: ExportVideoCodec = message.codec ?? getDefaultCodecForContainer(container)
+  const encoderSink = createDirectEncoderSink(message, codec)
 
-  const outcome = await runDirectVideoExportSession(message, {
-    encoderSink: {
-      probeCanvas: async (offscreen) => {
-        let probe: VideoFrame | null = null
-        try {
-          probe = new VideoFrame(offscreen, {
-            timestamp: 0,
-            duration: Math.max(1, Math.round(1_000_000 / message.fps))
-          })
-        } catch {
-          throw new Error('webkit-videoframe-offscreen-unsupported')
-        } finally {
-          probe?.close()
-        }
-        if (webKitRuntime) {
-          const testEncoder = await createWebKitEncoder({
-            codec,
-            quality: message.quality,
-            width: message.width,
-            height: message.height,
-            fps: message.fps
-          })
-          try {
-            // Encoder configured successfully
-          } finally {
-            if (testEncoder.state !== 'closed') {
-              testEncoder.close()
-            }
+  const outcome = message.type === 'start-direct-dom'
+    ? await runDirectDomCanvasExportSession(message, {
+        encoderSink,
+        requestDomAtlas: (items: Array<{ key: string; spec: DanmakuSpriteSpec }>) => {
+          if (isCanceled) {
+            return Promise.reject(new Error('视频导出已取消'))
           }
-        }
-      },
-      startMuxer: async () => {
-        await initializeMuxerSession({ ...message, readyMessageType: 'direct-ready' })
-      },
-      encodeCanvasFrame: async (offscreen, frameIndex, timestampMs, durationMs) => {
-        if (isCanceled) return
-        if (webKitRuntime) {
-          const frame = new VideoFrame(offscreen, {
-            timestamp: Math.round(timestampMs * 1000),
-            duration: Math.max(1, Math.round(durationMs * 1000))
+          const requestId = nextSpriteRequestId++
+          return new Promise<DomAtlasBatchResult>((resolve, reject) => {
+            pendingDomAtlasRequests.set(requestId, { resolve, reject })
+            workerScope.postMessage({
+              type: 'request-dom-atlas',
+              requestId,
+              items
+            })
           })
-          await encodeWebKitVideoFrame(frame, frameIndex)
-          return
-        }
-        const sample = new VideoSample(offscreen, {
-          timestamp: timestampMs / 1000,
-          duration: Math.max(0.000001, durationMs / 1000)
-        })
-        await addEncodedSample(sample, frameIndex)
-      },
-      finish: async () => {
-        await finalizeAndCloseOutput(true)
-      }
-    },
-    requestSprites: (maxTextureSize, items: Array<{ key: string; spec: DanmakuSpriteSpec }>) => {
-      if (isCanceled) {
-        return Promise.reject(new Error('视频导出已取消'))
-      }
-      const requestId = nextSpriteRequestId++
-      return new Promise<DirectExportSpritePayload[]>((resolve, reject) => {
-        pendingSpriteRequests.set(requestId, { resolve, reject })
-        workerScope.postMessage({
-          type: 'request-sprites',
-          requestId,
-          maxTextureSize,
-          items
-        })
+        },
+        requestDomLayer: (items: DirectDomLayerItem[]) => {
+          if (isCanceled) {
+            return Promise.reject(new Error('视频导出已取消'))
+          }
+          const requestId = nextSpriteRequestId++
+          return new Promise<ImageBitmap>((resolve, reject) => {
+            pendingDomLayerRequests.set(requestId, { resolve, reject })
+            workerScope.postMessage({
+              type: 'request-dom-layer',
+              requestId,
+              items
+            })
+          })
+        },
+        onFallback: (reason) => {
+          workerScope.postMessage({ type: 'direct-fallback', reason })
+        },
+        onProgress: (phase, completedFrames, totalFrames) => {
+          workerScope.postMessage({ type: 'direct-progress', phase, completedFrames, totalFrames })
+        },
+        isAborted: () => isCanceled
       })
-    },
-    onFallback: (reason) => {
-      workerScope.postMessage({ type: 'direct-fallback', reason })
-    },
-    onProgress: (phase, completedFrames, totalFrames) => {
-      workerScope.postMessage({ type: 'direct-progress', phase, completedFrames, totalFrames })
-    },
-    isAborted: () => isCanceled
-  })
+    : await runDirectVideoExportSession(message, {
+        encoderSink,
+        requestSprites: (maxTextureSize, items: Array<{ key: string; spec: DanmakuSpriteSpec }>) => {
+          if (isCanceled) {
+            return Promise.reject(new Error('视频导出已取消'))
+          }
+          const requestId = nextSpriteRequestId++
+          return new Promise<DirectExportSpritePayload[]>((resolve, reject) => {
+            pendingSpriteRequests.set(requestId, { resolve, reject })
+            workerScope.postMessage({
+              type: 'request-sprites',
+              requestId,
+              maxTextureSize,
+              items
+            })
+          })
+        },
+        onFallback: (reason) => {
+          workerScope.postMessage({ type: 'direct-fallback', reason })
+        },
+        onProgress: (phase, completedFrames, totalFrames) => {
+          workerScope.postMessage({ type: 'direct-progress', phase, completedFrames, totalFrames })
+        },
+        isAborted: () => isCanceled
+      })
 
   if (outcome === 'aborted') {
     await cancelExport()
@@ -637,7 +726,7 @@ workerScope.onmessage = (event: MessageEvent<IncomingMessage>) => {
         workerScope.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) })
       }
     })
-  } else if (message.type === 'start-direct') {
+  } else if (message.type === 'start-direct' || message.type === 'start-direct-dom') {
     void startDirectExport(message).catch((error) => {
       if (!isCanceled) {
         workerScope.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) })
@@ -648,6 +737,24 @@ workerScope.onmessage = (event: MessageEvent<IncomingMessage>) => {
     if (waiter) {
       pendingSpriteRequests.delete(message.requestId)
       waiter.resolve(message.sprites)
+    }
+  } else if (message.type === 'dom-atlas-response') {
+    const waiter = pendingDomAtlasRequests.get(message.requestId)
+    if (waiter) {
+      pendingDomAtlasRequests.delete(message.requestId)
+      waiter.resolve(message.batch)
+    } else {
+      for (let i = 0; i < message.batch.pages.length; i += 1) {
+        message.batch.pages[i].bitmap.close()
+      }
+    }
+  } else if (message.type === 'dom-layer-response') {
+    const waiter = pendingDomLayerRequests.get(message.requestId)
+    if (waiter) {
+      pendingDomLayerRequests.delete(message.requestId)
+      waiter.resolve(message.bitmap)
+    } else {
+      message.bitmap.close()
     }
   } else if (message.type === 'frame') {
     frameQueue = frameQueue.then(() => addFrame(message)).catch((error) => {

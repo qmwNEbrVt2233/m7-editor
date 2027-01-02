@@ -32,14 +32,6 @@ pub(crate) struct AppConfig {
     pub(crate) global_settings: GlobalSettings,
 }
 
-fn default_true() -> bool {
-    true
-}
-
-fn default_preview_renderer() -> String {
-    "webgl".to_string()
-}
-
 fn default_video_export_encoder() -> String {
     "auto".to_string()
 }
@@ -84,13 +76,6 @@ fn normalize_video_export_codec(container: &str, value: &str) -> String {
         "vp9".to_string()
     } else {
         "avc".to_string()
-    }
-}
-
-fn normalize_preview_renderer(value: &str) -> String {
-    match value {
-        "dom" => "dom".to_string(),
-        _ => "webgl".to_string(),
     }
 }
 
@@ -141,16 +126,12 @@ pub(crate) struct GlobalSettings {
     pub(crate) selected_danmaku_template_name: Option<String>,
     #[serde(default)]
     pub(crate) replace_default_danmaku_with_template: bool,
-    #[serde(default = "default_true")]
-    pub(crate) use_webgl_video_export: bool,
     #[serde(default = "default_video_export_encoder")]
     pub(crate) video_export_encoder: String,
     #[serde(default = "default_video_export_container")]
     pub(crate) video_export_container: String,
     #[serde(default = "default_video_export_codec")]
     pub(crate) video_export_codec: String,
-    #[serde(default = "default_preview_renderer")]
-    pub(crate) preview_renderer: String,
     #[serde(default = "default_auto_save_interval")]
     pub(crate) auto_save_interval: serde_json::Value,
 }
@@ -162,11 +143,9 @@ impl Default for GlobalSettings {
             danmaku_duration: DanmakuDurationSettings::default(),
             selected_danmaku_template_name: None,
             replace_default_danmaku_with_template: false,
-            use_webgl_video_export: true,
             video_export_encoder: default_video_export_encoder(),
             video_export_container: default_video_export_container(),
             video_export_codec: default_video_export_codec(),
-            preview_renderer: default_preview_renderer(),
             auto_save_interval: default_auto_save_interval(),
         }
     }
@@ -252,16 +231,17 @@ fn with_app_config_lock<T>(
 
 fn read_and_clean_app_config(path: &Path) -> Result<(AppConfig, bool), String> {
     let raw = read_json::<serde_json::Value>(path)?;
-    let has_legacy_aggressive = raw
+    let has_legacy_global_fields = raw
         .get("globalSettings")
         .and_then(|value| value.as_object())
-        .is_some_and(|settings| settings.contains_key("aggressiveOptimization"));
+        .is_some_and(|settings| {
+            settings.contains_key("aggressiveOptimization")
+                || settings.contains_key("previewRenderer")
+                || settings.contains_key("useWebglVideoExport")
+        });
 
     let mut config: AppConfig = serde_json::from_value(raw)
         .map_err(|error| format!("无法解析应用配置 {}: {error}", path.display()))?;
-    let normalized_renderer = normalize_preview_renderer(&config.global_settings.preview_renderer);
-    let renderer_changed = config.global_settings.preview_renderer != normalized_renderer;
-    config.global_settings.preview_renderer = normalized_renderer;
     let normalized_encoder =
         normalize_video_export_encoder(&config.global_settings.video_export_encoder);
     let encoder_changed = config.global_settings.video_export_encoder != normalized_encoder;
@@ -281,8 +261,7 @@ fn read_and_clean_app_config(path: &Path) -> Result<(AppConfig, bool), String> {
     config.projects.dedup();
     Ok((
         config,
-        has_legacy_aggressive
-            || renderer_changed
+        has_legacy_global_fields
             || encoder_changed
             || container_changed
             || codec_changed
@@ -463,7 +442,6 @@ pub(crate) async fn update_global_settings(
         with_app_config_lock(&app, || {
             let mut config = load_app_config_unlocked(&app)?;
             let mut normalized = settings;
-            normalized.preview_renderer = normalize_preview_renderer(&normalized.preview_renderer);
             normalized.video_export_encoder =
                 normalize_video_export_encoder(&normalized.video_export_encoder);
             normalized.video_export_container =
@@ -507,22 +485,23 @@ mod tests {
     use crate::system::fs_utils::unique_test_dir;
 
     #[test]
-    fn global_settings_defaults_use_webgl_video_export_to_true_for_legacy_configs() {
+    fn global_settings_defaults_and_strips_legacy_fields() {
         let legacy_json = r#"{
             "playheadStepMs": 16.666667,
             "danmakuDuration": { "mode": "ms", "value": 5000 },
-            "aggressiveOptimization": true
+            "aggressiveOptimization": true,
+            "previewRenderer": "webgl",
+            "useWebglVideoExport": true
         }"#;
         let parsed: GlobalSettings = serde_json::from_str(legacy_json).unwrap();
-        assert!(parsed.use_webgl_video_export);
         assert_eq!(parsed.video_export_encoder, "auto");
         assert_eq!(parsed.video_export_container, "mp4");
         assert_eq!(parsed.video_export_codec, "avc");
-        assert_eq!(parsed.preview_renderer, "webgl");
         assert_eq!(parsed.auto_save_interval, serde_json::json!(60));
         let reserialized = serde_json::to_value(&parsed).unwrap();
         assert!(reserialized.get("aggressiveOptimization").is_none());
-        assert_eq!(reserialized.get("previewRenderer").and_then(|v| v.as_str()), Some("webgl"));
+        assert!(reserialized.get("previewRenderer").is_none());
+        assert!(reserialized.get("useWebglVideoExport").is_none());
         assert_eq!(reserialized.get("videoExportEncoder").and_then(|v| v.as_str()), Some("auto"));
         assert_eq!(reserialized.get("videoExportContainer").and_then(|v| v.as_str()), Some("mp4"));
         assert_eq!(reserialized.get("videoExportCodec").and_then(|v| v.as_str()), Some("avc"));
@@ -530,18 +509,15 @@ mod tests {
         assert_eq!(normalize_video_export_codec("webm", "avc"), "vp9");
         assert_eq!(normalize_video_export_codec("mov", "prores"), "prores");
 
-        let disabled_json = r#"{
+        let custom_json = r#"{
             "playheadStepMs": 16.666667,
             "danmakuDuration": { "mode": "ms", "value": 5000 },
-            "aggressiveOptimization": false,
-            "useWebglVideoExport": false,
-            "previewRenderer": "dom",
+            "videoExportEncoder": "ffmpeg",
             "autoSaveInterval": "off"
         }"#;
-        let disabled: GlobalSettings = serde_json::from_str(disabled_json).unwrap();
-        assert!(!disabled.use_webgl_video_export);
-        assert_eq!(disabled.preview_renderer, "dom");
-        assert_eq!(disabled.auto_save_interval, serde_json::json!("off"));
+        let custom: GlobalSettings = serde_json::from_str(custom_json).unwrap();
+        assert_eq!(custom.video_export_encoder, "ffmpeg");
+        assert_eq!(custom.auto_save_interval, serde_json::json!("off"));
         assert_eq!(normalize_auto_save_interval(&serde_json::json!(0)), serde_json::json!("off"));
         assert_eq!(normalize_auto_save_interval(&serde_json::json!("30")), serde_json::json!(30));
         assert_eq!(normalize_auto_save_interval(&serde_json::json!(180)), serde_json::json!(180));
@@ -549,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn read_and_clean_app_config_flags_and_strips_legacy_aggressive_optimization() {
+    fn read_and_clean_app_config_flags_and_strips_legacy_global_fields() {
         let root = unique_test_dir("m7_editor_config_cleanup_test");
         fs::create_dir_all(&root).unwrap();
         let config_path = root.join(APP_CONFIG_FILE);
@@ -561,6 +537,7 @@ mod tests {
                 "playheadStepMs": 20.0,
                 "danmakuDuration": { "mode": "ms", "value": 1500 },
                 "aggressiveOptimization": true,
+                "previewRenderer": "webgl",
                 "useWebglVideoExport": true
             }
         }"#;
@@ -577,6 +554,8 @@ mod tests {
 
         let raw_after = fs::read_to_string(&config_path).unwrap();
         assert!(!raw_after.contains("aggressiveOptimization"));
+        assert!(!raw_after.contains("previewRenderer"));
+        assert!(!raw_after.contains("useWebglVideoExport"));
 
         let _ = fs::remove_dir_all(&root);
     }

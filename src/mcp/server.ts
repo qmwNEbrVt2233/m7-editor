@@ -1449,11 +1449,12 @@ function createMcpServer() {
   registerTool(
     'update_editor_settings',
     '更新工程画布与导出/合规设置',
-    '更新工程画布宽高、最大轨道层数，以及工程级的 XML 导出与负值合规开关（exportXmlAsRatio / exportXmlDurationOffsetEnabled / allowNegativeValues）。',
+    '更新工程画布宽高、最大轨道层数、预览渲染引擎（previewRenderer: dom / webgl，随工程保存并作为视频导出默认渲染方式），以及工程级的 XML 导出与负值合规开关（exportXmlAsRatio / exportXmlDurationOffsetEnabled / allowNegativeValues）。',
     z.strictObject({
       screenWidth: z.number().finite().positive().max(16384).optional(),
       screenHeight: z.number().finite().positive().max(16384).optional(),
       maxLayers: z.number().finite().positive().max(10000).optional(),
+      previewRenderer: z.enum(['dom', 'webgl']).optional().describe('工程实时预览渲染引擎（dom 为默认，webgl 适合超高密度场景；视频导出默认跟随此设置）'),
       exportXmlAsRatio: z.boolean().optional().describe('是否开启 XML 按百分比（比例）导出'),
       exportXmlDurationOffsetEnabled: z.boolean().optional().describe('是否开启导出 XML 时生存时间 +50ms 处理'),
       allowNegativeValues: z.boolean().optional().describe('是否允许负值坐标与负数值（同时影响发送前体检中负坐标的严重等级）')
@@ -2356,7 +2357,7 @@ function createMcpServer() {
   registerTool(
     'export_video',
     '导出视频',
-    '将当前工程导出为视频文件（支持 .mp4 / .webm / .mkv / .mov）。outputPath 必填（绝对或相对路径，必须以 .mp4/.webm/.mkv/.mov 结尾，缺失父目录会自动创建）。container 默认由 outputPath 扩展名推断（若显式传入须与扩展名一致）；codec 可选 avc/hevc/vp9/av1/vp8/prores（需与封装容器兼容，默认沿用全局设置或容器默认编码）；encoder 可选 auto（默认，优先 WebCodecs，不支持时回退 FFmpeg）/ webcodecs / ffmpeg（使用本机 FFmpeg 软件编码器）。startMs/endMs 默认为 0 到源视频时长或弹幕最晚结束时间；width/height 默认使用工程画布尺寸（仅传单边时按画布比例自动计算另一边，均须为偶数且比例一致）；fps 默认 60（可选 24/30/60/120）；quality 默认 very-high；useWebgl 默认沿用全局设置（默认开启）。waitMs 默认 15000（0~60000 毫秒）：若在 waitMs 内完成则直接返回结果，超时则在后台继续运行并返回 status=running 与 jobId 供 get_video_export_status 查询。导出锁定开始时刻的弹幕快照，期间可继续编辑或截图。',
+    '将当前工程导出为视频文件（支持 .mp4 / .webm / .mkv / .mov）。outputPath 必填（绝对或相对路径，必须以 .mp4/.webm/.mkv/.mov 结尾，缺失父目录会自动创建）。container 默认由 outputPath 扩展名推断（若显式传入须与扩展名一致）；codec 可选 avc/hevc/vp9/av1/vp8/prores（需与封装容器兼容，默认沿用全局设置或容器默认编码）；encoder 可选 auto（默认，优先 WebCodecs，不支持时回退 FFmpeg）/ webcodecs / ffmpeg（使用本机 FFmpeg 软件编码器）。startMs/endMs 默认为 0 到源视频时长或弹幕最晚结束时间；width/height 默认使用工程画布尺寸（仅传单边时按画布比例自动计算另一边，均须为偶数且比例一致）；fps 默认 60（可选 24/30/60/120）；quality 默认 very-high；useWebgl 默认跟随当前工程的 previewRenderer（previewRenderer 默认为 dom，即默认 false，使用无 WebGL 的浏览器 DOM 离屏图集高速渲染）。waitMs 默认 15000（0~60000 毫秒）：若在 waitMs 内完成则直接返回结果，超时则在后台继续运行并返回 status=running 与 jobId 供 get_video_export_status 查询。导出锁定开始时刻的弹幕快照，期间可继续编辑或截图。',
     z.strictObject({
       outputPath: z.string().trim().min(1, 'outputPath 不能为空').refine(
         (value) => ['.mp4', '.webm', '.mkv', '.mov'].includes(extname(value).toLowerCase()),

@@ -824,13 +824,9 @@ function buildLocalGlobalSettings(): GlobalSettings {
     },
     selectedDanmakuTemplateName: saved.selectedDanmakuTemplateName || null,
     replaceDefaultDanmakuWithTemplate: Boolean(saved.replaceDefaultDanmakuWithTemplate),
-    useWebglVideoExport: typeof saved.useWebglVideoExport === 'boolean'
-      ? saved.useWebglVideoExport
-      : true,
     videoExportEncoder: normalizeExportEncoderMode(saved.videoExportEncoder),
     videoExportContainer,
     videoExportCodec: normalizeVideoCodecForContainer(videoExportContainer, saved.videoExportCodec),
-    previewRenderer: saved.previewRenderer === 'dom' ? 'dom' : 'webgl',
     autoSaveInterval: parseAutoSaveInterval(saved.autoSaveInterval)
   }
 }
@@ -1036,7 +1032,7 @@ export const useEditorStore = defineStore('editor', {
       timelineScrollTop: 0,
       playing: false,
       playbackRate: readSavedPlaybackRate(),
-      previewRenderer: (savedGlobalSettings?.previewRenderer === 'dom' ? 'dom' : 'webgl') as PreviewRendererMode,
+      previewRenderer: 'dom' as PreviewRendererMode,
       // 屏幕录制模式
       screenRecordingMode: false,
       // 快捷键配置：播放头移动的步长（毫秒）
@@ -1081,9 +1077,6 @@ export const useEditorStore = defineStore('editor', {
       danmakuTemplates: [] as DanmakuTemplateRecord[],
       selectedDanmakuTemplateName: savedGlobalSettings?.selectedDanmakuTemplateName || '',
       replaceDefaultDanmakuWithTemplate: savedGlobalSettings?.replaceDefaultDanmakuWithTemplate || false,
-      useWebglVideoExport: typeof savedGlobalSettings?.useWebglVideoExport === 'boolean'
-        ? savedGlobalSettings.useWebglVideoExport
-        : true,
       videoExportEncoder: normalizeExportEncoderMode(savedGlobalSettings?.videoExportEncoder) as ExportEncoderMode,
       videoExportContainer: normalizeExportContainer(savedGlobalSettings?.videoExportContainer) as ExportContainer,
       videoExportCodec: normalizeVideoCodecForContainer(
@@ -1100,7 +1093,7 @@ export const useEditorStore = defineStore('editor', {
         encoderMode: 'auto' as ExportEncoderMode,
         container: 'mp4' as ExportContainer,
         codec: 'avc' as ExportVideoCodec,
-        useWebgl: true,
+        useWebgl: false,
         startMs: 0,
         endMs: 0,
         fps: 60,
@@ -1383,16 +1376,21 @@ export const useEditorStore = defineStore('editor', {
           const settings = method as Record<string, unknown>
           const numericKeys = new Set(['screenWidth', 'screenHeight', 'maxLayers'])
           const booleanKeys = new Set(['exportXmlAsRatio', 'exportXmlDurationOffsetEnabled', 'allowNegativeValues'])
-          const unknownKey = Object.keys(settings).find((key) => !numericKeys.has(key) && !booleanKeys.has(key))
+          const enumKeys = new Set(['previewRenderer'])
+          const unknownKey = Object.keys(settings).find(
+            (key) => !numericKeys.has(key) && !booleanKeys.has(key) && !enumKeys.has(key)
+          )
           if (unknownKey) throw new Error(`不支持的编辑器设置：${unknownKey}`)
           if (!Object.keys(settings).length) {
-            throw new Error('请至少提供 screenWidth、screenHeight、maxLayers、exportXmlAsRatio、exportXmlDurationOffsetEnabled 或 allowNegativeValues')
+            throw new Error('请至少提供 screenWidth、screenHeight、maxLayers、previewRenderer、exportXmlAsRatio、exportXmlDurationOffsetEnabled 或 allowNegativeValues')
           }
           for (const [key, value] of Object.entries(settings)) {
             if (numericKeys.has(key)) {
               if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${key} 必须是有限数字`)
             } else if (booleanKeys.has(key)) {
               if (typeof value !== 'boolean') throw new Error(`${key} 必须是布尔值`)
+            } else if (key === 'previewRenderer') {
+              if (value !== 'dom' && value !== 'webgl') throw new Error('previewRenderer 必须是 dom 或 webgl')
             }
           }
 
@@ -1409,6 +1407,9 @@ export const useEditorStore = defineStore('editor', {
             if (this.maxLayers > Math.max(1, Math.round(settings.maxLayers))) {
               warnings.push(`当前已有弹幕使用到第 ${this.maxLayers} 层，最大层数未能调低到请求值`)
             }
+          }
+          if (settings.previewRenderer === 'dom' || settings.previewRenderer === 'webgl') {
+            this.setPreviewRenderer(settings.previewRenderer)
           }
           if (typeof settings.exportXmlAsRatio === 'boolean') {
             this.exportXmlAsRatio = settings.exportXmlAsRatio
@@ -1595,6 +1596,7 @@ export const useEditorStore = defineStore('editor', {
         screen: { width: this.screenWidth, height: this.screenHeight },
         maxLayers: this.maxLayers,
         projectSettings: {
+          previewRenderer: this.previewRenderer,
           exportXmlAsRatio: this.exportXmlAsRatio,
           exportXmlDurationOffsetEnabled: this.exportXmlDurationOffsetEnabled,
           allowNegativeValues: this.allowNegativeValues
@@ -1628,7 +1630,7 @@ export const useEditorStore = defineStore('editor', {
           filePath: this.mediaFilePath || null,
           durationMs: this.getCachedMediaDurationMs()
         },
-        useWebglVideoExport: this.useWebglVideoExport,
+        useWebglVideoExport: this.previewRenderer === 'webgl',
         videoExportEncoder: this.videoExportEncoder,
         videoExportContainer: this.videoExportContainer,
         videoExportCodec: this.videoExportCodec,
@@ -3006,10 +3008,7 @@ export const useEditorStore = defineStore('editor', {
         throw new Error('Apple ProRes 编码不支持 WebCodecs，请将 encoder 设为 ffmpeg 或 auto')
       }
 
-      const useWebgl = typeof options.useWebgl === 'boolean' ? options.useWebgl : this.useWebglVideoExport
-      if (!useWebgl && this.mediaUrl && !this.mediaFilePath) {
-        throw new Error('独立渲染窗口需要本地媒体文件路径，请从本地文件重新导入视频后再导出')
-      }
+      const useWebgl = typeof options.useWebgl === 'boolean' ? options.useWebgl : (this.previewRenderer === 'webgl')
       if (encoderMode === 'ffmpeg' && this.mediaUrl && !this.mediaFilePath) {
         throw new Error('FFmpeg 导出需要本地媒体文件路径，请从本地文件重新导入视频后再导出')
       }
@@ -3686,16 +3685,12 @@ export const useEditorStore = defineStore('editor', {
       }
       this.selectedDanmakuTemplateName = settings.selectedDanmakuTemplateName || ''
       this.replaceDefaultDanmakuWithTemplate = settings.replaceDefaultDanmakuWithTemplate || false
-      this.useWebglVideoExport = typeof settings.useWebglVideoExport === 'boolean'
-        ? settings.useWebglVideoExport
-        : true
       this.videoExportEncoder = normalizeExportEncoderMode(settings.videoExportEncoder)
       this.videoExportContainer = normalizeExportContainer(settings.videoExportContainer)
       this.videoExportCodec = normalizeVideoCodecForContainer(
         this.videoExportContainer,
         settings.videoExportCodec
       )
-      this.previewRenderer = settings.previewRenderer === 'dom' ? 'dom' : 'webgl'
       this.autoSaveInterval = parseAutoSaveInterval(settings.autoSaveInterval)
       this.globalSettingsLoaded = true
       if (this.danmakuTemplatesLoaded && !this.danmakuTemplates.some(
@@ -3712,11 +3707,9 @@ export const useEditorStore = defineStore('editor', {
         danmakuDuration: { ...this.danmakuDuration },
         selectedDanmakuTemplateName: this.selectedDanmakuTemplateName || null,
         replaceDefaultDanmakuWithTemplate: this.replaceDefaultDanmakuWithTemplate,
-        useWebglVideoExport: this.useWebglVideoExport,
         videoExportEncoder: this.videoExportEncoder,
         videoExportContainer: this.videoExportContainer,
         videoExportCodec: this.videoExportCodec,
-        previewRenderer: this.previewRenderer,
         autoSaveInterval: this.autoSaveInterval
       }
 
@@ -3834,6 +3827,7 @@ export const useEditorStore = defineStore('editor', {
         screenWidth: this.screenWidth,
         screenHeight: this.screenHeight,
         maxLayers: this.maxLayers,
+        previewRenderer: this.previewRenderer,
         allowNegativeValues: this.allowNegativeValues,
         showSpectrogram: this.showSpectrogram,
         spectrogramColorScheme: this.spectrogramColorScheme,
@@ -3869,6 +3863,7 @@ export const useEditorStore = defineStore('editor', {
         screenWidth: this.screenWidth,
         screenHeight: this.screenHeight,
         maxLayers: this.maxLayers,
+        previewRenderer: this.previewRenderer,
         allowNegativeValues: this.allowNegativeValues,
         showSpectrogram: this.showSpectrogram,
         spectrogramColorScheme: this.spectrogramColorScheme,
@@ -4455,6 +4450,11 @@ export const useEditorStore = defineStore('editor', {
       if (typeof project?.player?.maxLayers === 'number' && Number.isFinite(project.player.maxLayers)) {
         this.setMaxLayers(project.player.maxLayers)
       }
+      if (project?.player?.previewRenderer === 'webgl' || project?.player?.previewRenderer === 'dom') {
+        this.previewRenderer = project.player.previewRenderer
+      } else {
+        this.previewRenderer = 'dom'
+      }
       if (typeof project?.preprocess?.allowNegativeValues === 'boolean') {
         this.allowNegativeValues = project.preprocess.allowNegativeValues
       }
@@ -4573,7 +4573,8 @@ export const useEditorStore = defineStore('editor', {
           screenWidth: this.screenWidth,
           screenHeight: this.screenHeight,
           screenScale: this.screenScale,
-          maxLayers: this.maxLayers
+          maxLayers: this.maxLayers,
+          previewRenderer: this.previewRenderer
         },
         preprocess: {
           allowNegativeValues: this.allowNegativeValues
@@ -4649,11 +4650,6 @@ export const useEditorStore = defineStore('editor', {
       this.maxLayers = Math.max(normalized, minimumAllowed)
     },
 
-    setUseWebglVideoExport(enabled: boolean) {
-      this.useWebglVideoExport = enabled
-      this.persistGlobalSettings()
-    },
-
     setVideoExportEncoder(mode: ExportEncoderMode) {
       const normalized = normalizeExportEncoderMode(mode)
       if (this.videoExportEncoder === normalized) return
@@ -4683,10 +4679,9 @@ export const useEditorStore = defineStore('editor', {
     },
 
     setPreviewRenderer(mode: PreviewRendererMode) {
-      const normalized: PreviewRendererMode = mode === 'dom' ? 'dom' : 'webgl'
+      const normalized: PreviewRendererMode = mode === 'webgl' ? 'webgl' : 'dom'
       if (this.previewRenderer === normalized) return
       this.previewRenderer = normalized
-      this.persistGlobalSettings()
     },
 
     setShowSpectrogram(enabled: boolean) {

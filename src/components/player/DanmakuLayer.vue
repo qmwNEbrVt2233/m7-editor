@@ -1,16 +1,5 @@
 <template>
   <div class="layer">
-    <template v-if="isSnapshotRender">
-      <div
-        v-for="(d, index) in snapshotDanmakus"
-        :key="d.id"
-        class="danmaku"
-        :style="getSnapshotStyle(d, +index)"
-      >
-        <div class="danmaku-content">{{ d.content.text }}</div>
-      </div>
-    </template>
-
     <canvas
       v-if="shouldMountWebglCanvas"
       v-show="useWebglCanvas"
@@ -19,7 +8,7 @@
     />
 
     <div
-      v-show="!isSnapshotRender && !useWebglCanvas"
+      v-show="isSnapshotRender || !useWebglCanvas"
       ref="domFallbackLayerRef"
       class="domFallbackLayer"
     />
@@ -40,7 +29,7 @@
 
 <script setup lang="ts">
 import type { ComponentPublicInstance } from 'vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import type { DanmakuItem } from '@/core/danmaku/danmaku'
 import {
   resolveTimelineDragPreviewGeometry,
@@ -104,7 +93,6 @@ type FallbackNodeRecord = {
   seenStamp: number
 }
 
-const snapshotDanmakus = shallowRef<DanmakuItem[]>([])
 const ghostRequests = ref<ToolbarMeasureRequest[]>([])
 const selectionVisibilityMode = ref<PreviewVisibilityMode>(null)
 const glCanvasRef = ref<HTMLCanvasElement | null>(null)
@@ -122,95 +110,19 @@ let attachedCanvas: HTMLCanvasElement | null = null
 let hasLoggedWebglFallback = false
 let timelineIndex: DanmakuTimelineIndex = buildDanmakuTimelineIndex([])
 let indexDirty = true
+let snapshotTimelineIndex: DanmakuTimelineIndex | null = null
+let snapshotTimelineSource: DanmakuItem[] | null = null
 let viewportDirty = true
 let isMounted = false
 let pendingRenderRafId: number | null = null
 let unsubscribePlaybackTick: (() => void) | null = null
 let measureQueue: Promise<void> = Promise.resolve()
 
-// Optimized pooled DOM fallback state (used only when WebGL2 is unavailable or context-lost)
+// Optimized pooled DOM layer state (used for DOM preview, WebGL fallback, and render-window snapshots)
 const fallbackActiveNodes = new Map<string, FallbackNodeRecord>()
 const fallbackNodePool: HTMLDivElement[] = []
 let fallbackRenderStamp = 0
 const fallbackMotionScratch = { x: 0, y: 0, opacity: 1 }
-
-function sortDanmakus(danmakus: readonly DanmakuItem[]): DanmakuItem[] {
-  return [...danmakus].sort((a, b) => {
-    if (a.startTime !== b.startTime) {
-      return a.startTime - b.startTime
-    }
-    return (a.layer || 0) - (b.layer || 0)
-  })
-}
-
-function getDanmakuDuration(d: DanmakuItem): number {
-  const duration = Number(d.animation?.duration)
-  return Number.isFinite(duration) && duration > 0 ? duration : 0
-}
-
-function isVisibleAtTime(d: DanmakuItem, time: number): boolean {
-  const startTime = Number(d.startTime)
-  if (!Number.isFinite(startTime) || !Number.isFinite(time)) {
-    return false
-  }
-  return time >= startTime && time <= startTime + getDanmakuDuration(d)
-}
-
-function hasVisibleAppearance(d: DanmakuItem): boolean {
-  if (!d.content?.text) {
-    return false
-  }
-  const opacityFrom = Number(d.opacity?.from ?? 1)
-  const opacityTo = Number(d.opacity?.to ?? 1)
-  return !(opacityFrom <= 0 && opacityTo <= 0)
-}
-
-function clamp01(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) return 0
-  if (value >= 1) return 1
-  return value
-}
-
-function applyEasing(progress: number, easing: string): number {
-  if (easing === 'speedup') {
-    return progress * progress
-  }
-  return 1 - (1 - progress) * (1 - progress)
-}
-
-function getSnapshotRenderState(d: DanmakuItem, currentTime: number) {
-  const startTime = Number(d.startTime) || 0
-  const duration = getDanmakuDuration(d)
-  const t = currentTime - startTime
-  const moveDuration = Number(d.animation?.moveDuration) || 0
-  const delay = Number(d.animation?.delay) || 0
-  const easing = d.animation?.easing === 'speedup' ? 'speedup' : 'speeddown'
-
-  let progress = 0
-  if (t < delay) {
-    progress = 0
-  } else if (moveDuration <= 0) {
-    progress = 1
-  } else {
-    progress = (t - delay) / moveDuration
-  }
-  progress = applyEasing(clamp01(progress), easing)
-
-  const startX = Number(d.transform?.start?.x) || 0
-  const startY = Number(d.transform?.start?.y) || 0
-  const endX = Number(d.transform?.end?.x) || 0
-  const endY = Number(d.transform?.end?.y) || 0
-
-  const x = startX + (endX - startX) * progress
-  const y = startY + (endY - startY) * progress
-
-  const lifeProgress = duration > 0 ? clamp01(t / duration) : 1
-  const opacityFrom = Number(d.opacity?.from ?? 1)
-  const opacityTo = Number(d.opacity?.to ?? 1)
-  const opacity = clamp01(opacityFrom + (opacityTo - opacityFrom) * lifeProgress)
-
-  return { x, y, opacity }
-}
 
 function buildTransformString(x: number, y: number, zRotate: number, yRotate: number): string {
   const base = `translate3d(${x}px, ${y}px, 0)`
@@ -241,18 +153,6 @@ function buildBaseStyle(d: DanmakuItem, index: number) {
   }
 }
 
-function getSnapshotStyle(d: DanmakuItem, index: number) {
-  const time = props.renderTimeMs ?? store.currentTime
-  const { x, y, opacity } = getSnapshotRenderState(d, time)
-  const zRotate = Number(d.transform?.zRotate) || 0
-  const yRotate = Number(d.transform?.yRotate) || 0
-  return {
-    ...buildBaseStyle(d, index),
-    transform: buildTransformString(x, y, zRotate, yRotate),
-    opacity,
-  }
-}
-
 // 幽灵层复用同一套文本渲染样式，只去掉位移，便于测量真实包围盒
 function getGhostStyle(d: DanmakuItem, index: number) {
   return {
@@ -263,20 +163,44 @@ function getGhostStyle(d: DanmakuItem, index: number) {
   }
 }
 
-function syncSnapshotList() {
-  const time = props.renderTimeMs ?? 0
-  const source = props.renderDanmakus ? sortDanmakus(props.renderDanmakus) : sortDanmakus(toRaw(store.danmakus))
-  const nextVisible: DanmakuItem[] = []
-  for (let i = 0; i < source.length; i += 1) {
-    const d = source[i]
-    if ((Number(d.startTime) || 0) > time) {
-      break
+function ensureSnapshotTimelineIndex(): DanmakuTimelineIndex {
+  if (props.renderDanmakus) {
+    if (!snapshotTimelineIndex || snapshotTimelineSource !== props.renderDanmakus) {
+      snapshotTimelineSource = props.renderDanmakus
+      snapshotTimelineIndex = buildDanmakuTimelineIndex(props.renderDanmakus)
     }
-    if (isVisibleAtTime(d, time) && hasVisibleAppearance(d)) {
-      nextVisible.push(d)
+    return snapshotTimelineIndex
+  }
+  snapshotTimelineIndex = null
+  snapshotTimelineSource = null
+  return ensureTimelineIndex()
+}
+
+function syncSnapshotList() {
+  const container = domFallbackLayerRef.value
+  if (!container) return
+  const time = Number.isFinite(props.renderTimeMs) ? (props.renderTimeMs as number) : 0
+  const index = ensureSnapshotTimelineIndex()
+  const activeEntries = index.syncActiveEntries(time)
+
+  fallbackRenderStamp += 1
+  let order = 0
+  for (let i = 0; i < activeEntries.length; i += 1) {
+    upsertFallbackDomItem(container, activeEntries[i], order, time)
+    order += 1
+  }
+
+  for (const [id, record] of fallbackActiveNodes) {
+    if (record.seenStamp !== fallbackRenderStamp) {
+      fallbackActiveNodes.delete(id)
+      record.node.remove()
+      if (fallbackNodePool.length < MAX_FALLBACK_NODE_POOL) {
+        record.node.style.opacity = '0'
+        record.node.style.transform = 'translate3d(0px, 0px, 0)'
+        fallbackNodePool.push(record.node)
+      }
     }
   }
-  snapshotDanmakus.value = nextVisible
 }
 
 function ensureTimelineIndex(): DanmakuTimelineIndex {
@@ -342,10 +266,16 @@ function upsertFallbackDomItem(
   if (!evaluateDanmakuMotion(entry, timeMs, fallbackMotionScratch, startTimeOverride, durationOverride)) {
     return
   }
-  const id = entry.item.id
+  const baseId = entry.item.id
+  let id = baseId
+  let record = fallbackActiveNodes.get(id)
+  if (record && record.seenStamp === fallbackRenderStamp) {
+    id = `${baseId}\0${order}`
+    record = fallbackActiveNodes.get(id)
+  }
+
   const spec = entry.spriteSpec
   const styleKey = `${spec.color}\0${spec.size}\0${spec.font}\0${spec.stroke ? 1 : 0}\0${spec.text}`
-  let record = fallbackActiveNodes.get(id)
 
   if (!record) {
     const node = ensureFallbackNode()
@@ -545,6 +475,8 @@ function schedulePreviewRender() {
 
 function forceRefreshPreview(timeMs?: number) {
   indexDirty = true
+  snapshotTimelineIndex = null
+  snapshotTimelineSource = null
   viewportDirty = true
   glRenderer?.clearSprites()
   clearFallbackNodes()
@@ -737,6 +669,9 @@ watch(
       syncSnapshotList()
       return
     }
+    if (useWebglCanvas.value) {
+      clearFallbackNodes()
+    }
     viewportDirty = true
     renderPreviewNow(store.currentTime, false)
   },
@@ -871,7 +806,9 @@ onMounted(() => {
     renderPreviewNow(timeMs, !isSeek && store.playing)
   })
 
-  if (!isSnapshotRender.value) {
+  if (isSnapshotRender.value) {
+    syncSnapshotList()
+  } else {
     renderPreviewNow(store.currentTime, false)
   }
 })
@@ -884,6 +821,8 @@ onBeforeUnmount(() => {
 
   detachWebglCanvas()
 
+  snapshotTimelineIndex = null
+  snapshotTimelineSource = null
   clearFallbackNodes()
   fallbackNodePool.length = 0
   ghostElements.clear()

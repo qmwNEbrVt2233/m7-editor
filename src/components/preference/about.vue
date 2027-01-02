@@ -471,7 +471,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
     <ul><li>设置轨道数量，此选项影响自动分配层级的上限</li></ul>
     <p>自动保存间隔</p>
     <ul><li>仅当工作区存在未保存更改时按设定间隔将恢复快照写入浏览器 IndexedDB（不可用时自动回退至 localStorage）；显式保存或导出工程后自动清除，并在异常退出后重新进入编辑器时弹出非阻塞恢复横幅</li></ul>
-    <p>播放头移动步长、新建弹幕生存时间、预览渲染模式和自动保存间隔等会自动保存为全局设置；应用中保存在应用配置目录的 <code>config.json</code>，网页版保存在浏览器本地存储。</p>
+    <p>播放头移动步长、新建弹幕生存时间和自动保存间隔等会自动保存为全局设置；应用中保存在应用配置目录的 <code>config.json</code>，网页版保存在浏览器本地存储。预览渲染模式随工程保存在工程的播放器设置中。</p>
   `,
 
   'interface-player': `
@@ -482,17 +482,17 @@ const sectionContents = computed<Record<string, string>>(() => ({
         <tr><td>Screen Width</td><td>800</td></tr>
         <tr><td>Screen Height</td><td>450</td></tr>
         <tr><td>缩放</td><td>自动分配（百分比）</td></tr>
-        <tr><td>预览渲染</td><td>WebGL2</td></tr>
+        <tr><td>预览渲染</td><td>浏览器 DOM</td></tr>
         <tr><td>播放倍速</td><td>1x（支持 0.25x ~ 4x）</td></tr>
       </tbody>
     </table>
     <h3>功能详解</h3>
     <p>播放器宽高：单位像素</p>
     <p>播放器缩放：单位百分比</p>
-    <p>预览渲染</p>
+    <p>预览渲染（随工程保存在播放器设置中，视频导出默认跟随此设置）</p>
     <ul>
-      <li><code>WebGL2</code>：默认模式，使用 GPU 纹理图集与实例化批处理，高密度场景性能极高，且与 WebGL2 视频导出一致；当环境不支持 WebGL2 时会自动回退到浏览器 DOM 渲染</li>
-      <li><code>浏览器 DOM</code>：使用优化后的对象池化原生 DOM 渲染，在小字号字间距、回退字体与描边上与浏览器排版、逐帧截图导出及工具栏测量完全一致</li>
+      <li><code>浏览器 DOM</code>：默认模式，使用优化后的对象池化原生 DOM 渲染，在小字号字间距、回退字体、描边与 3D 透视上与默认 DOM 离屏视频导出及工具栏测量完全一致</li>
+      <li><code>WebGL2</code>：使用 GPU 纹理图集与实例化批处理，超高密度场景预览帧率更高，且与开启 WebGL 时的视频导出一致；当环境不支持 WebGL2 时会自动回退到浏览器 DOM 渲染</li>
     </ul>
     <p>播放倍速</p>
     <ul><li>位于预览画面下方状态栏，可在有或无背景媒体时独立调节实时预览倍速；点击"倍速"按钮可快速恢复 1x</li></ul>
@@ -1286,7 +1286,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li>画质，控制压缩程度（低质量 / 高质量 / 极高质量 / 近无损）</li>
       <li>封装格式与编码格式（写入全局配置）：支持 <code>MP4</code>（H.264 / H.265 / VP9 / AV1）、<code>WebM</code>（VP9 / AV1 / VP8）、<code>MKV</code>（全部编码）与 <code>MOV</code>（H.264 / H.265 / Apple ProRes）</li>
       <li>编码器选择（桌面版可用，写入全局配置）：支持 <code>自动</code>（优先 WebCodecs，不支持时自动回退 FFmpeg）、<code>WebCodecs</code>（硬件加速 / 浏览器原生）与 <code>FFmpeg</code>（软件编码，CRF 画质稳定一致，支持 ProRes 等全编码）；网页版固定使用 WebCodecs</li>
-      <li>使用 WebGL 渲染（默认开启，写入全局配置）：离屏极速渲染并支持后台导出（同时支持 WebCodecs 与 FFmpeg 管道）；桌面版取消勾选可切换为独立渲染窗口以实现“所见即所得”的字体排版一致性，但耗时显著增加</li>
+      <li>使用 WebGL 渲染（默认跟随当前工程的 <code>previewRenderer</code>，默认关闭即浏览器 DOM 模式）：取消勾选时在桌面版与支持无污染 DOM 离屏渲染的现代浏览器（如 Chrome / Edge 网页版）使用无 WebGL 的浏览器 DOM 离屏图集高速渲染，实现“所见即所得”的字体排版、描边与 3D 透视一致性（桌面端若运行环境不支持则自动回退独立渲染窗口；Safari 等不支持此特性的网页端浏览器自动保持 WebGL 模式）；勾选时切换为 WebGL2 GPU 离屏渲染（同时支持 WebCodecs 与 FFmpeg 管道）</li>
     </ul>
     <h3>流程：</h3>
     <ol>
@@ -1317,7 +1317,7 @@ const sectionContents = computed<Record<string, string>>(() => ({
       <li>本地缓存工程依赖浏览器 localStorage，清空缓存数据后会丢失缓存的工程</li>
       <li>XML 导入可能出现问题，请不要高估解析工具</li>
       <li>XML 比例坐标导入导出依赖当前播放器设置中的 screen width/height，<strong>若要使用请提前修改宽高！否则转为像素坐标时会与预期不符！</strong></li>
-      <li>预览窗口默认使用 WebGL2 实时渲染（不支持时自动回退至浏览器 DOM）；如需与逐帧截图导出或小字号原生浏览器排版严格一致，可在顶边栏"播放器"菜单将预览渲染切换为"浏览器 DOM"；若遇到字体刚加载完或渲染缓存异常，可按下 <kbd>Shift + Tab</kbd> 手动刷新渲染索引与纹理缓存</li>
+      <li>预览窗口默认使用浏览器 DOM 实时渲染（随工程保存在播放器设置中，视频导出默认跟随此设置）；在超高密度场景下可在设置面板「播放器与渲染」切换为 <code>WebGL2</code> 以获得更高预览帧率；若遇到字体刚加载完或渲染缓存异常，可按下 <kbd>Shift + Tab</kbd> 手动刷新渲染索引与纹理缓存</li>
       <li>若遇到问题可选择导出日志以排查</li>
     </ul>
   `,

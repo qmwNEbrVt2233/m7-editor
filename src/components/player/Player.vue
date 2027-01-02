@@ -682,7 +682,9 @@ async function renderAt(timeMs: number, snapshotDanmakus: DanmakuItem[]) {
     throw new Error('播放器尚未准备好，无法导出视频')
   }
 
-  exportDanmakus.value = snapshotDanmakus
+  if (exportDanmakus.value !== snapshotDanmakus) {
+    exportDanmakus.value = snapshotDanmakus
+  }
   exportTimeMs.value = timeMs
   video?.pause()
   await nextTick()

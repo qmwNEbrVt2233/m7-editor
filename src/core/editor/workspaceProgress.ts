@@ -20,6 +20,7 @@ export interface WorkspaceProgressState {
   screenWidth: number
   screenHeight: number
   maxLayers: number
+  previewRenderer?: string
   allowNegativeValues: boolean
   showSpectrogram: boolean
   spectrogramColorScheme: string
@@ -107,6 +108,7 @@ export function buildSettingsBaseline(
     | 'screenWidth'
     | 'screenHeight'
     | 'maxLayers'
+    | 'previewRenderer'
     | 'allowNegativeValues'
     | 'showSpectrogram'
     | 'spectrogramColorScheme'
@@ -161,6 +163,7 @@ export function buildSettingsBaseline(
     state.screenWidth,
     state.screenHeight,
     state.maxLayers,
+    state.previewRenderer === 'webgl' ? 'webgl' : 'dom',
     Boolean(state.allowNegativeValues),
     Boolean(state.showSpectrogram),
     state.spectrogramColorScheme || '',

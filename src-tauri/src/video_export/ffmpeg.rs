@@ -3,8 +3,8 @@ use std::{
     fs::OpenOptions,
     io::{Read, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex},
+    process::{Child, Command, Stdio},
+    sync::{mpsc, Arc, Mutex},
     thread,
 };
 
@@ -27,6 +27,13 @@ use crate::{
 };
 
 const MAX_FFMPEG_STDERR_BYTES: usize = 8192;
+const FFMPEG_WRITER_QUEUE_CAPACITY: usize = 4;
+const MAX_FFMPEG_REPEAT_COUNT: u32 = 10_000;
+
+enum FfmpegWriterCommand {
+    WriteFrame(Vec<u8>),
+    RepeatLastFrame(u32),
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,31 +46,96 @@ pub(crate) struct FfmpegEncoderCheckResult {
 }
 
 pub(crate) struct FfmpegSession {
-    stdin: Mutex<Option<ChildStdin>>,
+    writer_tx: Mutex<Option<mpsc::SyncSender<FfmpegWriterCommand>>>,
+    writer_thread: Mutex<Option<thread::JoinHandle<()>>>,
+    writer_error: Arc<Mutex<Option<String>>>,
     child: Mutex<Option<Child>>,
     stderr_tail: Arc<Mutex<String>>,
     stderr_thread: Mutex<Option<thread::JoinHandle<()>>>,
     expected_rgba_frame_bytes: Option<usize>,
-    flip_y_row_bytes: Option<usize>,
-    flip_buffer: Mutex<Vec<u8>>,
 }
 
 impl FfmpegSession {
+    fn last_writer_error(&self) -> Option<String> {
+        self.writer_error
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
     pub(crate) fn terminate(&self) {
-        // Kill the child first so any blocked stdin.write_all wakes with BrokenPipe.
+        // Kill the child first so any blocked stdin.write_all wakes with BrokenPipe,
+        // allowing the writer thread to exit and unblock any queued sender.
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
                 let _ = child.kill();
                 let _ = child.wait();
             }
         }
-        if let Ok(mut guard) = self.stdin.lock() {
+        if let Ok(mut guard) = self.writer_tx.lock() {
             guard.take();
+        }
+        if let Ok(mut guard) = self.writer_thread.lock() {
+            if let Some(handle) = guard.take() {
+                let _ = handle.join();
+            }
         }
         if let Ok(mut guard) = self.stderr_thread.lock() {
             if let Some(handle) = guard.take() {
                 let _ = handle.join();
             }
+        }
+    }
+}
+
+fn run_ffmpeg_writer_loop<W: Write>(
+    mut stdin: W,
+    rx: mpsc::Receiver<FfmpegWriterCommand>,
+    flip_y_row_bytes: Option<usize>,
+    writer_error: Arc<Mutex<Option<String>>>,
+) {
+    let mut last_frame: Vec<u8> = Vec::new();
+    while let Ok(command) = rx.recv() {
+        let write_result = match command {
+            FfmpegWriterCommand::WriteFrame(bytes) => {
+                if let Some(row_bytes) = flip_y_row_bytes {
+                    flip_rgba_rows(&bytes, row_bytes, &mut last_frame);
+                    stdin
+                        .write_all(&last_frame)
+                        .map_err(|error| format!("向 FFmpeg 写入视频帧失败: {error}"))
+                } else {
+                    let result = stdin
+                        .write_all(&bytes)
+                        .map_err(|error| format!("向 FFmpeg 写入视频帧失败: {error}"));
+                    if result.is_ok() {
+                        last_frame = bytes;
+                    }
+                    result
+                }
+            }
+            FfmpegWriterCommand::RepeatLastFrame(count) => {
+                if last_frame.is_empty() {
+                    Err("FFmpeg 帧复用失败：尚无已写入的上一帧".to_string())
+                } else {
+                    let mut result = Ok(());
+                    for _ in 0..count {
+                        if let Err(error) = stdin.write_all(&last_frame) {
+                            result = Err(format!("向 FFmpeg 写入复用视频帧失败: {error}"));
+                            break;
+                        }
+                    }
+                    result
+                }
+            }
+        };
+
+        if let Err(message) = write_result {
+            if let Ok(mut guard) = writer_error.lock() {
+                if guard.is_none() {
+                    *guard = Some(message);
+                }
+            }
+            break;
         }
     }
 }
@@ -743,7 +815,10 @@ pub(crate) async fn start_ffmpeg_video_export(
         let mut child = process
             .spawn()
             .map_err(|error| format!("无法启动 FFmpeg 编码器: {error}"))?;
-        let stdin = child.stdin.take();
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "无法获取 FFmpeg 标准输入管道".to_string())?;
         let stderr = child.stderr.take();
         let stderr_tail = Arc::new(Mutex::new(String::new()));
         let stderr_tail_clone = Arc::clone(&stderr_tail);
@@ -776,14 +851,34 @@ pub(crate) async fn start_ffmpeg_video_export(
             })
             .flatten();
 
+        let (writer_tx, writer_rx) =
+            mpsc::sync_channel::<FfmpegWriterCommand>(FFMPEG_WRITER_QUEUE_CAPACITY);
+        let writer_error = Arc::new(Mutex::new(None));
+        let writer_error_clone = Arc::clone(&writer_error);
+        let writer_thread = match thread::Builder::new()
+            .name("m7-ffmpeg-writer".to_string())
+            .spawn(move || {
+                run_ffmpeg_writer_loop(stdin, writer_rx, flip_y_row_bytes, writer_error_clone);
+            }) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(handle) = stderr_thread {
+                    let _ = handle.join();
+                }
+                return Err(format!("无法启动 FFmpeg 写入线程: {error}"));
+            }
+        };
+
         let session = Arc::new(FfmpegSession {
-            stdin: Mutex::new(stdin),
+            writer_tx: Mutex::new(Some(writer_tx)),
+            writer_thread: Mutex::new(Some(writer_thread)),
+            writer_error,
             child: Mutex::new(Some(child)),
             stderr_tail,
             stderr_thread: Mutex::new(stderr_thread),
             expected_rgba_frame_bytes,
-            flip_y_row_bytes,
-            flip_buffer: Mutex::new(Vec::new()),
         });
 
         let mut sessions = runtime
@@ -799,6 +894,44 @@ pub(crate) async fn start_ffmpeg_video_export(
     })
     .await
     .map_err(|error| format!("启动 FFmpeg 导出失败: {error}"))?
+}
+
+async fn enqueue_ffmpeg_writer_command(
+    session: Arc<FfmpegSession>,
+    command: FfmpegWriterCommand,
+) -> Result<(), String> {
+    if let Some(error) = session.last_writer_error() {
+        return Err(error);
+    }
+
+    let sender = {
+        let guard = session
+            .writer_tx
+            .lock()
+            .map_err(|_| "FFmpeg 帧输入锁不可用".to_string())?;
+        guard
+            .clone()
+            .ok_or_else(|| "FFmpeg 视频帧输入已关闭".to_string())?
+    };
+
+    match sender.try_send(command) {
+        Ok(()) => Ok(()),
+        Err(mpsc::TrySendError::Disconnected(_)) => Err(session
+            .last_writer_error()
+            .unwrap_or_else(|| "FFmpeg 视频帧写入通道已断开".to_string())),
+        Err(mpsc::TrySendError::Full(cmd)) => {
+            tauri::async_runtime::spawn_blocking(move || {
+                if sender.send(cmd).is_err() {
+                    return Err(session
+                        .last_writer_error()
+                        .unwrap_or_else(|| "FFmpeg 视频帧写入通道已断开".to_string()));
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|error| format!("FFmpeg 帧写入任务异常: {error}"))?
+        }
+    }
 }
 
 #[tauri::command]
@@ -848,32 +981,32 @@ pub(crate) async fn write_ffmpeg_video_frame(
         }
     }
 
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut stdin_guard = session
-            .stdin
-            .lock()
-            .map_err(|_| "FFmpeg 帧输入锁不可用".to_string())?;
-        let stdin = stdin_guard
-            .as_mut()
-            .ok_or_else(|| "FFmpeg 视频帧输入已关闭".to_string())?;
+    enqueue_ffmpeg_writer_command(session, FfmpegWriterCommand::WriteFrame(bytes)).await
+}
 
-        if let Some(row_bytes) = session.flip_y_row_bytes {
-            let mut flip_guard = session
-                .flip_buffer
-                .lock()
-                .map_err(|_| "FFmpeg 翻转缓冲区锁不可用".to_string())?;
-            flip_rgba_rows(&bytes, row_bytes, &mut flip_guard);
-            stdin
-                .write_all(&flip_guard)
-                .map_err(|error| format!("向 FFmpeg 写入视频帧失败: {error}"))
-        } else {
-            stdin
-                .write_all(&bytes)
-                .map_err(|error| format!("向 FFmpeg 写入视频帧失败: {error}"))
-        }
-    })
-    .await
-    .map_err(|error| format!("FFmpeg 帧写入任务异常: {error}"))?
+#[tauri::command]
+pub(crate) async fn repeat_ffmpeg_video_frame(
+    runtime: State<'_, VideoExportRuntime>,
+    output_path: String,
+    count: u32,
+) -> Result<(), String> {
+    if count == 0 || count > MAX_FFMPEG_REPEAT_COUNT {
+        return Err(format!(
+            "FFmpeg 帧复用次数必须在 1 到 {MAX_FFMPEG_REPEAT_COUNT} 之间"
+        ));
+    }
+
+    let path = validate_video_export_path(&output_path)?;
+    let key = normalized_export_key(&path);
+    let session = runtime
+        .ffmpeg_processes
+        .lock()
+        .map_err(|_| "FFmpeg 导出会话状态不可用".to_string())?
+        .get(&key)
+        .cloned()
+        .ok_or_else(|| "FFmpeg 导出会话不存在".to_string())?;
+
+    enqueue_ffmpeg_writer_command(session, FfmpegWriterCommand::RepeatLastFrame(count)).await
 }
 
 #[tauri::command]
@@ -892,8 +1025,14 @@ pub(crate) async fn finish_ffmpeg_video_export(
             .remove(&key)
             .ok_or_else(|| "FFmpeg 导出会话不存在".to_string())?;
 
-        if let Ok(mut stdin_guard) = session.stdin.lock() {
-            stdin_guard.take();
+        // Close the command channel so the writer thread flushes queued frames and closes stdin.
+        if let Ok(mut tx_guard) = session.writer_tx.lock() {
+            tx_guard.take();
+        }
+        if let Ok(mut writer_guard) = session.writer_thread.lock() {
+            if let Some(handle) = writer_guard.take() {
+                let _ = handle.join();
+            }
         }
         let status = {
             let mut child_guard = session
@@ -919,11 +1058,16 @@ pub(crate) async fn finish_ffmpeg_video_export(
                 .ok()
                 .map(|guard| guard.clone())
                 .unwrap_or_default();
-            return if detail.is_empty() {
-                Err(format!("FFmpeg 编码失败，退出状态: {status}"))
-            } else {
-                Err(format!("FFmpeg 编码失败（{status}）: {detail}"))
-            };
+            if !detail.is_empty() {
+                return Err(format!("FFmpeg 编码失败（{status}）: {detail}"));
+            }
+            if let Some(writer_err) = session.last_writer_error() {
+                return Err(writer_err);
+            }
+            return Err(format!("FFmpeg 编码失败，退出状态: {status}"));
+        }
+        if let Some(writer_err) = session.last_writer_error() {
+            return Err(writer_err);
         }
 
         OpenOptions::new()
@@ -1055,5 +1199,40 @@ Encoders:
                 1, 2, 3, 4, 5, 6, 7, 8,
             ]
         );
+    }
+
+    #[test]
+    fn ffmpeg_writer_loop_handles_write_flip_and_repeat() {
+        let (tx, rx) = mpsc::sync_channel::<FfmpegWriterCommand>(4);
+        let error = Arc::new(Mutex::new(None));
+        let mut sink = Vec::<u8>::new();
+        tx.send(FfmpegWriterCommand::WriteFrame(vec![
+            1, 2, 3, 4, 5, 6, 7, 8,
+        ]))
+        .unwrap();
+        tx.send(FfmpegWriterCommand::RepeatLastFrame(2)).unwrap();
+        drop(tx);
+        run_ffmpeg_writer_loop(&mut sink, rx, Some(4), Arc::clone(&error));
+        assert!(error.lock().unwrap().is_none());
+        assert_eq!(
+            sink,
+            vec![
+                5, 6, 7, 8, 1, 2, 3, 4,
+                5, 6, 7, 8, 1, 2, 3, 4,
+                5, 6, 7, 8, 1, 2, 3, 4,
+            ]
+        );
+    }
+
+    #[test]
+    fn ffmpeg_writer_loop_rejects_repeat_without_previous_frame() {
+        let (tx, rx) = mpsc::sync_channel::<FfmpegWriterCommand>(2);
+        let error = Arc::new(Mutex::new(None));
+        let mut sink = Vec::<u8>::new();
+        tx.send(FfmpegWriterCommand::RepeatLastFrame(1)).unwrap();
+        drop(tx);
+        run_ffmpeg_writer_loop(&mut sink, rx, None, Arc::clone(&error));
+        assert!(error.lock().unwrap().is_some());
+        assert!(sink.is_empty());
     }
 }

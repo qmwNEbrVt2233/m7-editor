@@ -12,12 +12,17 @@ import {
   finishVideoExportFile,
   isTauriRuntime,
   getVideoExportRenderJob,
+  repeatFfmpegVideoFrame,
   startFfmpegVideoExport,
   startVideoExportFile,
   writeFfmpegVideoFrame,
   writeVideoExportChunk
 } from '@/platform/tauriBackend'
-import { clonePlainDanmakus } from '../render/danmakuRenderer'
+import {
+  clonePlainDanmakus,
+  DanmakuTimelineIndex,
+  type ActiveDanmakuDrawState
+} from '../render/danmakuRenderer'
 import {
   getDefaultCodecForContainer,
   getExportContainerShortLabel,
@@ -36,6 +41,10 @@ import {
   type ResolvedVideoEncoder
 } from './quality'
 import { tryRunDirectFfmpegVideoExport, tryRunDirectVideoExport } from './directExportHost'
+import {
+  tryRunDirectDomCanvasFfmpegExport,
+  tryRunDirectDomCanvasVideoExport
+} from './directDomExportHost'
 import type { ExportOutputDelivery } from './outputSink'
 import {
   chooseBrowserExportOutputSink,
@@ -181,6 +190,58 @@ function resolveJobEncodingOptions(job: ExportJob): ResolvedExportEncodingOption
   return { container, codec, encoderMode }
 }
 
+type SnapshotDanmakuState = {
+  entry: ActiveDanmakuDrawState['entry']
+  x: number
+  y: number
+  opacity: number
+}
+
+function isSameDanmakuFrameState(
+  prev: readonly SnapshotDanmakuState[],
+  curr: readonly ActiveDanmakuDrawState[]
+): boolean {
+  if (prev.length !== curr.length) return false
+  for (let i = 0; i < curr.length; i += 1) {
+    const a = prev[i]
+    const b = curr[i]
+    if (
+      a.entry !== b.entry ||
+      Math.abs(a.x - b.x) > 1e-4 ||
+      Math.abs(a.y - b.y) > 1e-4 ||
+      Math.abs(a.opacity - b.opacity) > 1e-4
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function copyDanmakuFrameState(
+  dst: SnapshotDanmakuState[],
+  src: readonly ActiveDanmakuDrawState[]
+): void {
+  if (dst.length > src.length) {
+    dst.length = src.length
+  }
+  for (let i = 0; i < src.length; i += 1) {
+    const item = src[i]
+    if (i < dst.length) {
+      dst[i].entry = item.entry
+      dst[i].x = item.x
+      dst[i].y = item.y
+      dst[i].opacity = item.opacity
+    } else {
+      dst.push({
+        entry: item.entry,
+        x: item.x,
+        y: item.y,
+        opacity: item.opacity
+      })
+    }
+  }
+}
+
 async function runFfmpegExport(
   job: ExportJob,
   encoding: ResolvedExportEncodingOptions,
@@ -194,6 +255,12 @@ async function runFfmpegExport(
   let completed = false
   let onAbortFfmpeg: (() => void) | null = null
   const snapshotDanmakus = clonePlainDanmakus(job.danmakus)
+  const canDeduplicateFrames = !job.mediaUrl
+  const timeline = canDeduplicateFrames ? new DanmakuTimelineIndex(snapshotDanmakus) : null
+  const activeBuffer: ActiveDanmakuDrawState[] = []
+  const prevActiveStates: SnapshotDanmakuState[] = []
+  let hasCapturedFrame = false
+  let pendingRepeatCount = 0
   let frameCanvas: OffscreenCanvas | HTMLCanvasElement
   if (typeof OffscreenCanvas !== 'undefined') {
     frameCanvas = new OffscreenCanvas(job.width, job.height)
@@ -208,6 +275,19 @@ async function runFfmpegExport(
     | CanvasRenderingContext2D
     | null
   if (!frameContext) throw new Error('无法创建 FFmpeg 帧画布')
+
+  const flushPendingRepeats = async () => {
+    if (pendingRepeatCount <= 0) return
+    const count = pendingRepeatCount
+    pendingRepeatCount = 0
+    if (signal.aborted) throw makeAbortError()
+    try {
+      await repeatFfmpegVideoFrame(path, count)
+    } catch (error) {
+      if (signal.aborted) throw makeAbortError()
+      throw error
+    }
+  }
 
   try {
     await startFfmpegVideoExport({
@@ -242,6 +322,25 @@ async function runFfmpegExport(
       if (signal.aborted) throw makeAbortError()
       const frameOffsetMs = index * 1000 / job.fps
       const sourceTimeMs = Math.max(job.startMs, Math.min(job.startMs + frameOffsetMs, job.endMs - 0.001))
+
+      if (timeline) {
+        timeline.evaluateAt(sourceTimeMs, activeBuffer)
+        if (hasCapturedFrame && isSameDanmakuFrameState(prevActiveStates, activeBuffer)) {
+          pendingRepeatCount += 1
+          if (pendingRepeatCount >= 120) {
+            await flushPendingRepeats()
+          }
+          onProgress({
+            completedFrames: index + 1,
+            totalFrames,
+            percent: Math.min(1, (index + 1) / totalFrames),
+            stage: 'rendering'
+          })
+          continue
+        }
+        await flushPendingRepeats()
+      }
+
       const bounds = await stage.renderAt(sourceTimeMs, snapshotDanmakus)
       if (signal.aborted) throw makeAbortError()
       const png = await captureWebviewSnapshot()
@@ -262,6 +361,10 @@ async function runFfmpegExport(
       if (signal.aborted) throw makeAbortError()
       try {
         await writeFfmpegVideoFrame(path, rgba)
+        hasCapturedFrame = true
+        if (timeline) {
+          copyDanmakuFrameState(prevActiveStates, activeBuffer)
+        }
       } catch (error) {
         if (signal.aborted) throw makeAbortError()
         throw error
@@ -274,6 +377,9 @@ async function runFfmpegExport(
         stage: 'rendering'
       })
     }
+
+    await flushPendingRepeats()
+    if (signal.aborted) throw makeAbortError()
 
     onProgress({
       completedFrames: totalFrames,
@@ -1002,45 +1108,102 @@ export async function runVideoExport(
       })
     }
 
-    for (let index = 0; index < totalFrames; index += 1) {
-      if (signal.aborted) throw makeAbortError()
-      if (fatalError) throw fatalError
-      const frameOffsetMs = index * 1000 / job.fps
-      const sourceTimeMs = Math.max(job.startMs, Math.min(job.startMs + frameOffsetMs, job.endMs - 0.001))
-      const durationMs = Math.max(0.001, Math.min(1000 / job.fps, Math.max(0, job.endMs - job.startMs - frameOffsetMs)))
-      const bounds = await stage.renderAt(sourceTimeMs, snapshotDanmakus)
-      if (signal.aborted) throw makeAbortError()
-      if (fatalError) throw fatalError
-      const png = await captureWebviewSnapshot()
-      if (signal.aborted) throw makeAbortError()
-      if (fatalError) throw fatalError
-      const bitmap = await cropExportFrame(png, bounds, job.width, job.height)
-      if (signal.aborted || fatalError) {
-        bitmap.close()
-        if (signal.aborted) throw makeAbortError()
-        throw fatalError!
-      }
-      const frameAdded = waitFor('frame-added', index)
-      frameAdded.catch(() => undefined)
-      try {
-        worker.postMessage({
-          type: 'frame',
-          index,
-          timestampMs: frameOffsetMs,
-          durationMs,
-          bitmap
-        }, [bitmap])
-      } catch (error) {
-        bitmap.close()
-        throw error
-      }
-      pendingFrames.push({ completion: frameAdded })
+    const canDeduplicateFrames = !job.mediaUrl
+    const timeline = canDeduplicateFrames ? new DanmakuTimelineIndex(snapshotDanmakus) : null
+    const activeBuffer: ActiveDanmakuDrawState[] = []
+    const prevActiveStates: SnapshotDanmakuState[] = []
+    let cachedFrameCanvas: OffscreenCanvas | HTMLCanvasElement | null = null
+    let cachedFrameCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null
+    let hasCachedFrame = false
 
-      // Keep capture/seek ordered, while allowing the encoder worker to
-      // process one frame as the next frame is being rendered and captured.
-      if (pendingFrames.length >= 2) {
-        const oldestFrame = pendingFrames.shift()
-        if (oldestFrame) await completeFrame(oldestFrame)
+    const ensureCachedFrameCanvas = () => {
+      if (!cachedFrameCanvas) {
+        if (typeof OffscreenCanvas !== 'undefined') {
+          cachedFrameCanvas = new OffscreenCanvas(job.width, job.height)
+        } else {
+          const el = document.createElement('canvas')
+          el.width = job.width
+          el.height = job.height
+          cachedFrameCanvas = el
+        }
+        cachedFrameCtx = cachedFrameCanvas.getContext('2d', { alpha: false }) as
+          | OffscreenCanvasRenderingContext2D
+          | CanvasRenderingContext2D
+          | null
+      }
+      return { canvas: cachedFrameCanvas, ctx: cachedFrameCtx }
+    }
+
+    try {
+      for (let index = 0; index < totalFrames; index += 1) {
+        if (signal.aborted) throw makeAbortError()
+        if (fatalError) throw fatalError
+        const frameOffsetMs = index * 1000 / job.fps
+        const sourceTimeMs = Math.max(job.startMs, Math.min(job.startMs + frameOffsetMs, job.endMs - 0.001))
+        const durationMs = Math.max(0.001, Math.min(1000 / job.fps, Math.max(0, job.endMs - job.startMs - frameOffsetMs)))
+
+        let bitmap: ImageBitmap
+        if (timeline) {
+          timeline.evaluateAt(sourceTimeMs, activeBuffer)
+          if (hasCachedFrame && cachedFrameCanvas && isSameDanmakuFrameState(prevActiveStates, activeBuffer)) {
+            bitmap = await createImageBitmap(cachedFrameCanvas)
+          } else {
+            const bounds = await stage.renderAt(sourceTimeMs, snapshotDanmakus)
+            if (signal.aborted) throw makeAbortError()
+            if (fatalError) throw fatalError
+            const png = await captureWebviewSnapshot()
+            if (signal.aborted) throw makeAbortError()
+            if (fatalError) throw fatalError
+            bitmap = await cropExportFrame(png, bounds, job.width, job.height)
+            const { ctx } = ensureCachedFrameCanvas()
+            if (ctx) {
+              ctx.drawImage(bitmap, 0, 0, job.width, job.height)
+              hasCachedFrame = true
+              copyDanmakuFrameState(prevActiveStates, activeBuffer)
+            }
+          }
+        } else {
+          const bounds = await stage.renderAt(sourceTimeMs, snapshotDanmakus)
+          if (signal.aborted) throw makeAbortError()
+          if (fatalError) throw fatalError
+          const png = await captureWebviewSnapshot()
+          if (signal.aborted) throw makeAbortError()
+          if (fatalError) throw fatalError
+          bitmap = await cropExportFrame(png, bounds, job.width, job.height)
+        }
+
+        if (signal.aborted || fatalError) {
+          bitmap.close()
+          if (signal.aborted) throw makeAbortError()
+          throw fatalError!
+        }
+        const frameAdded = waitFor('frame-added', index)
+        frameAdded.catch(() => undefined)
+        try {
+          worker.postMessage({
+            type: 'frame',
+            index,
+            timestampMs: frameOffsetMs,
+            durationMs,
+            bitmap
+          }, [bitmap])
+        } catch (error) {
+          bitmap.close()
+          throw error
+        }
+        pendingFrames.push({ completion: frameAdded })
+
+        // Keep capture/seek ordered, while allowing the encoder worker to
+        // process one frame as the next frame is being rendered and captured.
+        if (pendingFrames.length >= 2) {
+          const oldestFrame = pendingFrames.shift()
+          if (oldestFrame) await completeFrame(oldestFrame)
+        }
+      }
+    } finally {
+      if (cachedFrameCanvas) {
+        cachedFrameCanvas.width = 0
+        cachedFrameCanvas.height = 0
       }
     }
 
@@ -1086,6 +1249,9 @@ function formatBrowserDirectExportUnsupportedError(reason: string): Error {
   if (reason === 'webcodecs-or-worker-unavailable') {
     return new Error('当前浏览器不支持 WebCodecs 离线视频编码，请使用最新版 Chrome、Edge 或 Safari。')
   }
+  if (reason === 'dom-svg-foreignobject-unsupported') {
+    return new Error('当前浏览器不支持无 WebGL 的 DOM 离屏导出，请开启 WebGL 渲染或改用桌面端导出。')
+  }
   return new Error(`当前浏览器暂不支持离线直出此视频（${reason}），请尝试更换浏览器或使用桌面端导出。`)
 }
 
@@ -1097,14 +1263,11 @@ export async function runVideoExportInRenderWindow(
   const jobSnapshot = { ...job, danmakus: clonePlainDanmakus(job.danmakus) }
   validateExportJob(jobSnapshot)
   const encoding = resolveJobEncodingOptions(jobSnapshot)
-  const useWebgl = jobSnapshot.useWebgl !== false
+  const useWebgl = jobSnapshot.useWebgl === true
 
   const suggestedFilename = jobSnapshot.defaultOutputFilename || formatDefaultVideoExportFilename(encoding.container)
 
   if (!isTauriRuntime()) {
-    if (!useWebgl) {
-      throw new Error('网页版不支持独立渲染窗口模式，请开启 WebGL 渲染后重试')
-    }
     await resolveEffectiveVideoEncoder(jobSnapshot, encoding)
     if (signal.aborted) throw makeAbortError()
 
@@ -1114,11 +1277,17 @@ export async function runVideoExportInRenderWindow(
     if (!outputSink) return { canceledByUser: true as const }
     if (signal.aborted) throw makeAbortError()
 
-    const directResult = await tryRunDirectVideoExport(
-      { ...jobSnapshot, container: encoding.container, codec: encoding.codec, outputSink },
-      signal,
-      onProgress
-    )
+    const directResult = useWebgl
+      ? await tryRunDirectVideoExport(
+          { ...jobSnapshot, container: encoding.container, codec: encoding.codec, outputSink },
+          signal,
+          onProgress
+        )
+      : await tryRunDirectDomCanvasVideoExport(
+          { ...jobSnapshot, container: encoding.container, codec: encoding.codec, outputSink },
+          signal,
+          onProgress
+        )
     if (directResult.status === 'completed') {
       return {
         canceledByUser: false as const,
@@ -1130,10 +1299,6 @@ export async function runVideoExportInRenderWindow(
     }
     if (signal.aborted) throw makeAbortError()
     throw formatBrowserDirectExportUnsupportedError(directResult.reason)
-  }
-
-  if (!useWebgl && jobSnapshot.mediaUrl && !jobSnapshot.mediaFilePath) {
-    throw new Error('独立渲染窗口需要本地媒体文件路径，请从本地文件重新导入视频后再导出。')
   }
 
   const resolvedEncoder = await resolveEffectiveVideoEncoder(jobSnapshot, encoding)
@@ -1190,6 +1355,52 @@ export async function runVideoExportInRenderWindow(
           delivery: directResult.delivery,
           encoder: 'webcodecs' as const,
           totalFrames: directResult.totalFrames
+        }
+      }
+      if (signal.aborted) throw makeAbortError()
+    }
+  } else {
+    // Non-WebGL fast path: offscreen Blink DOM SVG <foreignObject> atlas + Canvas2D compositing
+    // (zero WebGL, zero render window, zero CapturePreview PNG roundtrip, zero <video> seek).
+    if (resolvedEncoder === 'ffmpeg') {
+      const directDomFfmpegResult = await tryRunDirectDomCanvasFfmpegExport(
+        {
+          ...jobSnapshot,
+          container: encoding.container,
+          codec: encoding.codec,
+          outputPath
+        },
+        signal,
+        onProgress
+      )
+      if (directDomFfmpegResult.status === 'completed') {
+        return {
+          canceledByUser: false as const,
+          path: directDomFfmpegResult.path,
+          delivery: directDomFfmpegResult.delivery,
+          encoder: 'ffmpeg' as const,
+          totalFrames: directDomFfmpegResult.totalFrames
+        }
+      }
+      if (signal.aborted) throw makeAbortError()
+    } else {
+      const directDomResult = await tryRunDirectDomCanvasVideoExport(
+        {
+          ...jobSnapshot,
+          container: encoding.container,
+          codec: encoding.codec,
+          outputPath
+        },
+        signal,
+        onProgress
+      )
+      if (directDomResult.status === 'completed') {
+        return {
+          canceledByUser: false as const,
+          path: directDomResult.path,
+          delivery: directDomResult.delivery,
+          encoder: 'webcodecs' as const,
+          totalFrames: directDomResult.totalFrames
         }
       }
       if (signal.aborted) throw makeAbortError()
